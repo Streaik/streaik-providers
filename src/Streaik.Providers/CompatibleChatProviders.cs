@@ -3,7 +3,10 @@ using System.Runtime.CompilerServices;
 using System.Text.Json;
 using Microsoft.Extensions.DependencyInjection;
 using Streaik.ChatCompletions.Models;
+using Streaik.Messages;
 using Streaik.OpenAI.Models;
+using Streaik.Responses;
+using Streaik.Responses.Streaming;
 using static Streaik.Providers.MediaHttp;
 
 namespace Streaik.Providers;
@@ -11,13 +14,13 @@ namespace Streaik.Providers;
 public static class CompatibleChatProviderRegistration
 {
     public static IServiceCollection AddDeepSeek(this IServiceCollection services)
-        => Add<DeepSeek>(services, "deepseek", "https://api.deepseek.com/");
+        => Add<DeepSeek>(services, "deepseek", "https://api.deepseek.com/", "anthropic-version", "anthropic-beta");
 
     public static IServiceCollection AddGroq(this IServiceCollection services)
         => Add<GroqProvider>(services, "groq", "https://api.groq.com/openai/v1/");
 
     public static IServiceCollection AddTogether(this IServiceCollection services)
-        => Add<Together>(services, "together", "https://api.together.ai/v1/");
+        => Add<Together>(services, "together", "https://api.together.ai/v1/", "anthropic-version", "anthropic-beta");
 
     public static IServiceCollection AddCerebras(this IServiceCollection services)
         => Add<Cerebras>(services, "cerebras", "https://api.cerebras.ai/v1/");
@@ -58,15 +61,16 @@ public static class CompatibleChatProviderRegistration
     public static IServiceCollection AddXai(this IServiceCollection services)
         => Add<XaiProvider>(services, "xai", "https://api.x.ai/");
 
-    private static IServiceCollection Add<T>(IServiceCollection services, string id, string address) where T : CompatibleChatProvider
+    private static IServiceCollection Add<T>(IServiceCollection services, string id, string address, params string[] headers) where T : CompatibleChatProvider
     {
         ProviderServiceCollectionExtensions.AddClient(services, id, address);
-        return services.AddProvider<T>(id);
+        return services.AddProvider<T>(id, headers);
     }
 
-    private sealed class DeepSeek(IHttpClientFactory clients, IProviderCredentials credentials) : CompatibleChatProvider(clients, credentials, "deepseek");
+    private sealed class DeepSeek(IHttpClientFactory clients, IProviderCredentials credentials)
+        : CompatibleTextProvider(clients, credentials, "deepseek", "anthropic/v1/messages");
     private sealed class Together(IHttpClientFactory clients, IProviderCredentials credentials)
-        : CompatibleChatProvider(clients, credentials, "together"), INativeChatOptionsProvider;
+        : CompatibleTextProvider(clients, credentials, "together", "messages");
     private sealed class Cerebras(IHttpClientFactory clients, IProviderCredentials credentials)
         : CompatibleChatProvider(clients, credentials, "cerebras"), INativeChatOptionsProvider;
     private sealed class AskCodi(IHttpClientFactory clients, IProviderCredentials credentials)
@@ -121,6 +125,24 @@ public static class CompatibleChatProviderRegistration
                 && Property(pricing, "output").ValueKind is JsonValueKind.Number or JsonValueKind.String
                     ? pricing.Deserialize<ModelPricing>(Json) : null;
     }
+}
+
+internal abstract class CompatibleTextProvider(IHttpClientFactory clients, IProviderCredentials credentials, string id, string messagesPath)
+    : CompatibleChatProvider(clients, credentials, id), IResponsesProvider, IMessagesProvider, INativeChatOptionsProvider
+{
+    private readonly BearerTextEndpoints _text = new(clients, credentials, id, defaultAnthropicVersion: "2023-06-01", messagesPath: messagesPath);
+
+    public Task<ResponseResult> CreateResponseAsync(ResponseRequest request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
+        => _text.CreateResponseAsync(request, headers, ct);
+
+    public IAsyncEnumerable<ResponseStreamPart> StreamResponseAsync(ResponseRequest request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
+        => _text.StreamResponseAsync(request, headers, ct);
+
+    public Task<MessagesResponse> CreateMessageAsync(MessagesRequest request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
+        => _text.CreateMessageAsync(request, headers, ct);
+
+    public IAsyncEnumerable<MessageStreamPart> StreamMessageAsync(MessagesRequest request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
+        => _text.StreamMessageAsync(request, headers, ct);
 }
 
 internal abstract class CompatibleChatProvider(IHttpClientFactory clients, IProviderCredentials credentials, string id, string chatPrefix = "")

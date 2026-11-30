@@ -8,7 +8,7 @@ using Streaik.Responses.Streaming;
 namespace Streaik.Providers;
 
 internal class BearerTextEndpoints(IHttpClientFactory clients, IProviderCredentials credentials, string id, bool allowAnonymous = false,
-    string prefix = "", string? defaultAnthropicVersion = null)
+    string prefix = "", string? defaultAnthropicVersion = null, string messagesPath = "messages")
     : IResponsesProvider, IMessagesProvider, INativeChatOptionsProvider
 {
     public Task<ResponseResult> CreateResponseAsync(ResponseRequest request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
@@ -19,10 +19,10 @@ internal class BearerTextEndpoints(IHttpClientFactory clients, IProviderCredenti
             part => part.Type is "response.completed" or "response.failed" or "response.incomplete" or "error", ct);
 
     public Task<MessagesResponse> CreateMessageAsync(MessagesRequest request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
-        => PostAsync<MessagesRequest, MessagesResponse>("messages", request, headers, MessagesJson.Default, ct);
+        => PostAsync<MessagesRequest, MessagesResponse>(messagesPath, request, headers, MessagesJson.Default, ct);
 
     public IAsyncEnumerable<MessageStreamPart> StreamMessageAsync(MessagesRequest request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
-        => StreamAsync<MessagesRequest, MessageStreamPart>("messages", request, headers, MessagesJson.Default,
+        => StreamAsync<MessagesRequest, MessageStreamPart>(messagesPath, request, headers, MessagesJson.Default,
             part => part.Type is "message_stop" or "error", ct);
 
     private async Task<TResult> PostAsync<TRequest, TResult>(string path, TRequest request,
@@ -44,7 +44,7 @@ internal class BearerTextEndpoints(IHttpClientFactory clients, IProviderCredenti
     private Action<HttpRequestHeaders> Auth(string path, IReadOnlyDictionary<string, string> headers)
     {
         var authenticate = Auth();
-        if (path != "messages" || defaultAnthropicVersion is null
+        if (path != messagesPath || defaultAnthropicVersion is null
             || headers.Keys.Any(name => name.Equals("anthropic-version", StringComparison.OrdinalIgnoreCase))) return authenticate;
         return outbound =>
         {
