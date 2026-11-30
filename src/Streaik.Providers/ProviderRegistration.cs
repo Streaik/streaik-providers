@@ -47,6 +47,7 @@ public static class ProviderServiceCollectionExtensions
         Register<IEmbeddingMetadataProvider>();
         Register<IRerankingProvider>();
         Register<IContainerFilesProvider>();
+        Register<IGeneratedFilesProvider>();
         Register<ISkillReadProvider>();
         Register<ISkillUploadProvider>();
         Register<ILocalFixtureProvider>();

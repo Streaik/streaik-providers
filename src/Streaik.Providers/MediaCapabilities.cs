@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using Microsoft.AspNetCore.Http;
 using Streaik.OpenAI.Models;
 using Streaik.OpenAI.Model.Providers.OpenAI.Live;
@@ -133,6 +134,15 @@ public interface IContainerFilesProvider
 }
 
 public sealed record ContainerFileEntry(string Id, string? Path, string? Source, long? CreatedAt);
+
+public interface IGeneratedFilesProvider
+{
+    Task<GeneratedFileMetadata> GetGeneratedFileAsync(string fileId, IReadOnlyDictionary<string, string> headers, CancellationToken ct);
+    Task<HttpResponseMessage> DownloadGeneratedFileAsync(string fileId, IReadOnlyDictionary<string, string> headers, CancellationToken ct);
+}
+
+public sealed record GeneratedFileMetadata(string? Filename, [property: JsonPropertyName("mime_type")] string? MimeType,
+    [property: JsonPropertyName("size_bytes")] long? SizeBytes, bool? Downloadable);
 
 public sealed class ProviderRequestException(string message, int status = 400) : Exception(message)
 {

@@ -18,9 +18,10 @@ public static class AnthropicRegistration
 }
 
 public sealed class AnthropicProvider(IHttpClientFactory clients, IProviderCredentials credentials)
-    : IMessagesProvider, IModelListingProvider
+    : IMessagesProvider, IModelListingProvider, IGeneratedFilesProvider
 {
     public const string Id = "anthropic";
+    private const string FilesApiBeta = "files-api-2025-04-14";
 
     public async Task<MessagesResponse> CreateMessageAsync(MessagesRequest request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
     {
@@ -66,6 +67,33 @@ public sealed class AnthropicProvider(IHttpClientFactory clients, IProviderCrede
         }
     }
 
+    public async Task<GeneratedFileMetadata> GetGeneratedFileAsync(string fileId, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
+    {
+        using var client = clients.CreateClient(Id);
+        return await NativeHttp.GetAsync<GeneratedFileMetadata>(client, FilePath(fileId), h => AuthenticateFiles(h, headers), ct);
+    }
+
+    public async Task<HttpResponseMessage> DownloadGeneratedFileAsync(string fileId, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
+    {
+        using var client = clients.CreateClient(Id);
+        using var request = new HttpRequestMessage(HttpMethod.Get, FilePath(fileId) + "/content");
+        AuthenticateFiles(request.Headers, headers);
+        return await NativeHttp.SendAsync(client, request, ct);
+    }
+
+    public static bool IsGeneratedFileId(string? fileId) => fileId is { Length: > 5 and <= 160 }
+        && fileId.StartsWith("file_", StringComparison.Ordinal)
+        && fileId.All(c => char.IsAsciiLetterOrDigit(c) || c is '_' or '-');
+
+    private static string FilePath(string fileId) => IsGeneratedFileId(fileId) ? $"v1/files/{Uri.EscapeDataString(fileId)}"
+        : throw new ProviderRequestException("Invalid Anthropic file ID.");
+
+    private void AuthenticateFiles(HttpRequestHeaders target, IReadOnlyDictionary<string, string> headers)
+    {
+        Authenticate(target, RequireKey(), RequireVersion(headers));
+        target.Add("anthropic-beta", FilesApiBeta);
+    }
+
     private string RequireKey() => credentials.GetApiKey(Id) is { } key && !string.IsNullOrWhiteSpace(key)
         ? key : throw new ProviderCredentialException(Id);
 
@@ -75,6 +103,11 @@ public sealed class AnthropicProvider(IHttpClientFactory clients, IProviderCrede
     private static string RequireVersion(MessagesRequest request, IReadOnlyDictionary<string, string> headers)
     {
         if (request.MaxTokens <= 0) throw new ProviderRequestException("Anthropic requires a positive max_tokens value.");
+        return RequireVersion(headers);
+    }
+
+    private static string RequireVersion(IReadOnlyDictionary<string, string> headers)
+    {
         var version = headers.FirstOrDefault(header => header.Key.Equals("anthropic-version", StringComparison.OrdinalIgnoreCase)).Value;
         return !string.IsNullOrWhiteSpace(version) ? version : throw new ProviderRequestException("Anthropic requires the anthropic-version header.");
     }
