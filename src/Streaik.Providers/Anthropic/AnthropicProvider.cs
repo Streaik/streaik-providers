@@ -17,7 +17,7 @@ public static class AnthropicRegistration
     }
 }
 
-public sealed class AnthropicProvider(IHttpClientFactory clients, IProviderCredentials credentials)
+public sealed partial class AnthropicProvider(IHttpClientFactory clients, IProviderCredentials credentials)
     : IMessagesProvider, IModelListingProvider, IGeneratedFilesProvider
 {
     public const string Id = "anthropic";
@@ -43,7 +43,9 @@ public sealed class AnthropicProvider(IHttpClientFactory clients, IProviderCrede
             part => part.Type is "message_stop" or "error", ct)) yield return part;
     }
 
-    public async IAsyncEnumerable<Model> ListModelsAsync([EnumeratorCancellation] CancellationToken ct)
+    public IAsyncEnumerable<Model> ListModelsAsync(CancellationToken ct) => ListModelsAsync(null, ct);
+
+    public async IAsyncEnumerable<Model> ListModelsAsync(IReadOnlyDictionary<string, string>? headers, [EnumeratorCancellation] CancellationToken ct)
     {
         var key = credentials.GetApiKey(Id);
         if (string.IsNullOrWhiteSpace(key)) yield break;
@@ -60,11 +62,17 @@ public sealed class AnthropicProvider(IHttpClientFactory clients, IProviderCrede
                 yield return model;
             }
 
-            if (!page.HasMore) yield break;
+            if (!page.HasMore) break;
             if (page.LastId is not { Length: > 0 } cursor || !cursors.Add(cursor))
                 throw new HttpRequestException("Invalid Anthropic model list cursor.");
             path = $"v1/models?limit=100&after_id={Uri.EscapeDataString(cursor)}";
         }
+
+        IReadOnlyList<Model> agents;
+        try { agents = await ListManagedAgentModelsAsync(headers, ct); }
+        catch (Exception e) when (!ct.IsCancellationRequested && e is HttpRequestException or JsonException or IOException or OperationCanceledException)
+        { yield break; } // The beta is optional for ordinary Claude credentials.
+        foreach (var agent in agents) yield return agent;
     }
 
     public async Task<GeneratedFileMetadata> GetGeneratedFileAsync(string fileId, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
