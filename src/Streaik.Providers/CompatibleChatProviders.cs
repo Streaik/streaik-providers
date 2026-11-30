@@ -52,6 +52,9 @@ public static class CompatibleChatProviderRegistration
     public static IServiceCollection AddDandolo(this IServiceCollection services)
         => Add<Dandolo>(services, "dandolo", "https://api.dandolo.ai/api/v1/");
 
+    public static IServiceCollection AddDeepbricks(this IServiceCollection services)
+        => Add<Deepbricks>(services, "deepbricks", "https://api.deepbricks.ai/v1/");
+
     public static IServiceCollection AddASIOne(this IServiceCollection services)
         => Add<ASIOne>(services, "asione", "https://api.asi1.ai/v1/");
 
@@ -121,6 +124,12 @@ public static class CompatibleChatProviderRegistration
         : CompatibleChatProvider(clients, credentials, "chutes"), INativeChatOptionsProvider;
     private sealed class Dandolo(IHttpClientFactory clients, IProviderCredentials credentials)
         : CompatibleChatProvider(clients, credentials, "dandolo"), INativeChatOptionsProvider;
+    private sealed class Deepbricks(IHttpClientFactory clients, IProviderCredentials credentials)
+        : CompatibleChatProvider(clients, credentials, "deepbricks"), INativeChatOptionsProvider
+    {
+        public override IAsyncEnumerable<Model> ListModelsAsync(CancellationToken ct)
+            => StaticModelListing.ListAsync(ProviderId, ConfiguredApiKey(), ct);
+    }
     private sealed class ASIOne(IHttpClientFactory clients, IProviderCredentials credentials)
         : CompatibleChatProvider(clients, credentials, "asione"), INativeChatOptionsProvider
     {
