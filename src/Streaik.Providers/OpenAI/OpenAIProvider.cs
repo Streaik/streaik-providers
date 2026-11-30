@@ -39,8 +39,10 @@ public sealed partial class OpenAIProvider(IHttpClientFactory clients, IProvider
         => StreamAsync<ResponseRequest, ResponseStreamPart>("v1/responses", request, headers, ResponseJson.Default,
             part => part.Type is "response.completed" or "response.failed" or "response.incomplete" or "error", ct);
 
-    public async IAsyncEnumerable<Model> ListModelsAsync(
-    [EnumeratorCancellation] CancellationToken ct)
+    public IAsyncEnumerable<Model> ListModelsAsync(CancellationToken ct) => ListModelsAsync(new Dictionary<string, string>(), ct);
+
+    public async IAsyncEnumerable<Model> ListModelsAsync(IReadOnlyDictionary<string, string> headers,
+        [EnumeratorCancellation] CancellationToken ct)
     {
         var key = credentials.GetApiKey(Id);
         if (string.IsNullOrWhiteSpace(key)) yield break;
@@ -84,6 +86,7 @@ public sealed partial class OpenAIProvider(IHttpClientFactory clients, IProvider
         // Luna supports both endpoints, but upstream may list only its language model.
         // Don't advertise it to callers who can't see it, or duplicate a native Decision entry.
         if (!hasLunaDecision && lunaDecision is not null) yield return lunaDecision;
+        await foreach (var agent in ListManagedAgentModelsAsync(client, key, headers, ct)) yield return agent;
     }
 
     private async Task<TResult> PostAsync<TRequest, TResult>(string path, TRequest request, IReadOnlyDictionary<string, string> headers,
