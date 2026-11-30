@@ -44,6 +44,12 @@ internal static class NativeHttp
             || pair.Key.StartsWith("x-ratelimit-", StringComparison.OrdinalIgnoreCase))
             .ToDictionary(pair => pair.Key, pair => pair.Value, StringComparer.OrdinalIgnoreCase);
 
+    internal static Dictionary<string, string> SafeResponseMetadataHeaders(HttpResponseMessage response)
+        => SafeResponseMetadataHeaders(response.Headers.Concat(response.Content.Headers)
+                .GroupBy(header => header.Key, StringComparer.OrdinalIgnoreCase)
+                .ToDictionary(group => group.Key, group => (string?)string.Join(", ", group.SelectMany(header => header.Value)), StringComparer.OrdinalIgnoreCase))
+            .ToDictionary(pair => pair.Key, pair => pair.Value!, StringComparer.OrdinalIgnoreCase);
+
     public static async IAsyncEnumerable<TEvent> StreamAsync<TRequest, TEvent>(HttpClient client, string path, TRequest body,
         Action<HttpRequestHeaders> auth, IReadOnlyDictionary<string, string> headers, JsonSerializerOptions json,
         Func<TEvent, bool> terminal, [EnumeratorCancellation] CancellationToken ct, Func<bool>? endOnKeepaliveOrEof = null)
