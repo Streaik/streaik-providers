@@ -14,7 +14,7 @@ public static class CompatibleChatProviderRegistration
         => Add<DeepSeek>(services, "deepseek", "https://api.deepseek.com/");
 
     public static IServiceCollection AddGroq(this IServiceCollection services)
-        => Add<Groq>(services, "groq", "https://api.groq.com/openai/v1/");
+        => Add<GroqProvider>(services, "groq", "https://api.groq.com/openai/v1/");
 
     public static IServiceCollection AddTogether(this IServiceCollection services)
         => Add<Together>(services, "together", "https://api.together.ai/v1/");
@@ -65,7 +65,6 @@ public static class CompatibleChatProviderRegistration
     }
 
     private sealed class DeepSeek(IHttpClientFactory clients, IProviderCredentials credentials) : CompatibleChatProvider(clients, credentials, "deepseek");
-    private sealed class Groq(IHttpClientFactory clients, IProviderCredentials credentials) : CompatibleChatProvider(clients, credentials, "groq");
     private sealed class Together(IHttpClientFactory clients, IProviderCredentials credentials)
         : CompatibleChatProvider(clients, credentials, "together"), INativeChatOptionsProvider;
     private sealed class Cerebras(IHttpClientFactory clients, IProviderCredentials credentials)
