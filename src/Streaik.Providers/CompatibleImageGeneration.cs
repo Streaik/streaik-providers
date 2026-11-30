@@ -20,6 +20,20 @@ internal static class CompatibleImageGeneration
         return ReadResult(body, provider, request.OutputFormat ?? "png");
     }
 
+    internal static async Task<JsonElement> CompleteAsStreamAsync(HttpClient delivery, OpenAIImagesResponse result, bool edit, CancellationToken ct)
+    {
+#pragma warning disable CS0618 // Accept legacy upstream URLs; completed gateway events carry base64 only.
+        if (result.Data is [{ B64Json: null or "", Url: { Length: > 0 } url } image])
+#pragma warning restore CS0618
+        {
+            var (data, mime) = await PublicMediaDelivery.DownloadAsync(delivery, url,
+                $"image/{(result.OutputFormat is "jpg" ? "jpeg" : result.OutputFormat ?? "png")}", 20 * 1024 * 1024, ct);
+            image.B64Json = data;
+            result.OutputFormat = mime[6..];
+        }
+        return NativeMediaOptions.CompletedImage(result, edit);
+    }
+
     internal static OpenAIImagesResponse ReadResult(JsonElement body, string provider, string fallbackFormat)
     {
         var result = body.Deserialize<OpenAIImagesResponse>(Json) ?? throw new JsonException("Missing image response.");
