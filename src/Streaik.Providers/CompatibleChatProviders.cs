@@ -28,6 +28,12 @@ public static class CompatibleChatProviderRegistration
     public static IServiceCollection AddAskCodi(this IServiceCollection services)
         => Add<AskCodi>(services, "askcodi", "https://api.askcodi.com/v1/");
 
+    public static IServiceCollection AddCailos(this IServiceCollection services)
+        => Add<Cailos>(services, "cailos", "https://cailos.com/v1/");
+
+    public static IServiceCollection AddNvidia(this IServiceCollection services)
+        => Add<Nvidia>(services, "nvidia", "https://integrate.api.nvidia.com/v1/");
+
     public static IServiceCollection AddMoonshot(this IServiceCollection services)
         => Add<Moonshot>(services, "moonshot", "https://api.moonshot.ai/v1/");
 
@@ -75,6 +81,29 @@ public static class CompatibleChatProviderRegistration
         : CompatibleChatProvider(clients, credentials, "cerebras"), INativeChatOptionsProvider;
     private sealed class AskCodi(IHttpClientFactory clients, IProviderCredentials credentials)
         : CompatibleChatProvider(clients, credentials, "askcodi"), INativeChatOptionsProvider;
+    private sealed class Cailos(IHttpClientFactory clients, IProviderCredentials credentials)
+        : CompatibleChatProvider(clients, credentials, "cailos"), INativeChatOptionsProvider;
+    private sealed class Nvidia(IHttpClientFactory clients, IProviderCredentials credentials)
+        : CompatibleChatProvider(clients, credentials, "nvidia"), INativeChatOptionsProvider
+    {
+        public override async IAsyncEnumerable<Model> ListModelsAsync([EnumeratorCancellation] CancellationToken ct)
+        {
+            // Keep catalog discovery opt-in, as for other Streaik providers. NVIDIA's catalog is public upstream.
+            if (string.IsNullOrWhiteSpace(ConfiguredApiKey())) yield break;
+            using var client = CreateClient();
+            var catalog = await NativeHttp.GetAsync<JsonElement>(client, CompatiblePath("models"), static _ => { }, ct);
+            foreach (var item in Array(Property(catalog, "data"))
+                .Where(item => !string.IsNullOrWhiteSpace(String(item, "id")))
+                .DistinctBy(item => String(item, "id"))
+                .OrderByDescending(item => ProviderModelJson.ReadCreated(item)))
+            {
+                var model = String(item, "id")!;
+                yield return new Model { Id = model, Name = String(item, "display_name") ?? String(item, "name") ?? model,
+                    Type = "language", OwnedBy = String(item, "owned_by") ?? "NVIDIA", Created = ProviderModelJson.ReadCreated(item),
+                    Description = String(item, "description") };
+            }
+        }
+    }
     private sealed class ArkRoute(IHttpClientFactory clients, IProviderCredentials credentials)
         : CompatibleChatProvider(clients, credentials, "arkroute"), INativeChatOptionsProvider;
     private sealed class CloudRift(IHttpClientFactory clients, IProviderCredentials credentials)
