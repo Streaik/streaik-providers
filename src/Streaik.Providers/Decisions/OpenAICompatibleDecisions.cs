@@ -8,14 +8,16 @@ namespace Streaik.Providers.Decisions;
 public static class OpenAICompatibleDecisions
 {
     internal static async Task<OpenAIDecisionResponse> DecideAsync(HttpClient client, string path, string key,
-        OpenAIDecisionRequest request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
-        => (await SendAsync(client, path, key, request, null, headers, ct)).Result;
+        OpenAIDecisionRequest request, IReadOnlyDictionary<string, string> headers, CancellationToken ct,
+        Action<OpenAIDecisionRequest, JsonElement?>? validate = null, Func<JsonElement, JsonElement>? normalize = null)
+        => (await SendAsync(client, path, key, request, null, headers, ct, validate, normalize)).Result;
 
     internal static async Task<DecisionResponse> DecideAsync(HttpClient client, string path, string key, string provider,
-        DecisionRequest request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
+        DecisionRequest request, IReadOnlyDictionary<string, string> headers, CancellationToken ct,
+        Action<OpenAIDecisionRequest, JsonElement?>? validate = null, Func<JsonElement, JsonElement>? normalize = null)
     {
         var native = DecisionRequests.ToOpenAI(request, provider, out var rawInput);
-        var (result, body, upstreamHeaders) = await SendAsync(client, path, key, native, rawInput, headers, ct);
+        var (result, body, upstreamHeaders) = await SendAsync(client, path, key, native, rawInput, headers, ct, validate, normalize);
         var answers = request.Questions.Zip(result.Answers).ToDictionary(x => x.First.Key,
             x => MapAnswer(x.First.Value, x.Second), StringComparer.Ordinal);
         return DecisionResults.Sdk(provider, result.Model, body, upstreamHeaders, answers, result.Usage.InputTokens, result.Usage.OutputTokens);
@@ -23,23 +25,26 @@ public static class OpenAICompatibleDecisions
 
     private static async Task<(OpenAIDecisionResponse Result, JsonElement Body, Dictionary<string, string?> Headers)> SendAsync(
         HttpClient client, string path, string key, OpenAIDecisionRequest request, JsonElement? rawInput,
-        IReadOnlyDictionary<string, string> headers, CancellationToken ct)
+        IReadOnlyDictionary<string, string> headers, CancellationToken ct,
+        Action<OpenAIDecisionRequest, JsonElement?>? validate, Func<JsonElement, JsonElement>? normalize)
     {
         ct.ThrowIfCancellationRequested();
         DecisionRequests.Validate(request);
+        validate?.Invoke(request, rawInput);
         JsonObject payload;
         try { payload = JsonSerializer.SerializeToNode(request, DecisionRequests.Json)!.AsObject(); }
         catch (JsonException) { throw new ProviderRequestException("Invalid OpenAI Decisions input."); }
         if (rawInput is { } input) payload["input"] = JsonNode.Parse(input.GetRawText());
         var (body, upstreamHeaders) = await NativeHttp.PostJsonAsync(client, path, payload, h => h.Authorization = new("Bearer", key), headers, DecisionRequests.Json, ct);
 
-        DecisionResults.RequiredModel(body);
-        DecisionResults.Usage(body);
-        var usage = DecisionResults.Property(body, "usage");
+        var normalized = normalize is null ? body : normalize(body);
+        DecisionResults.RequiredModel(normalized);
+        DecisionResults.Usage(normalized);
+        var usage = DecisionResults.Property(normalized, "usage");
         DecisionResults.Integer(usage, "total_tokens");
         DecisionResults.ValidateDetails(usage, "input_tokens_details", "cached_tokens", "cache_write_tokens");
         DecisionResults.ValidateDetails(usage, "output_tokens_details", "reasoning_tokens");
-        var rawAnswers = DecisionResults.Property(body, "answers");
+        var rawAnswers = DecisionResults.Property(normalized, "answers");
         if (rawAnswers.ValueKind != JsonValueKind.Array || rawAnswers.GetArrayLength() != request.Questions.Count)
             throw new JsonException("Decisions requires one answer per question.");
         foreach (var (raw, question) in rawAnswers.EnumerateArray().Zip(request.Questions))
@@ -72,7 +77,7 @@ public static class OpenAICompatibleDecisions
                     break;
             }
         }
-        return (body.Deserialize<OpenAIDecisionResponse>(DecisionRequests.Json) ?? throw new JsonException("Missing Decisions response."), body, upstreamHeaders);
+        return (normalized.Deserialize<OpenAIDecisionResponse>(DecisionRequests.Json) ?? throw new JsonException("Missing Decisions response."), body, upstreamHeaders);
     }
 
     internal static DecisionAnswer MapAnswer(DecisionQuestion question, OpenAIDecisionAnswer answer)

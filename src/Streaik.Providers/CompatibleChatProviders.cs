@@ -25,6 +25,9 @@ public static class CompatibleChatProviderRegistration
     public static IServiceCollection AddCerebras(this IServiceCollection services)
         => Add<Cerebras>(services, "cerebras", "https://api.cerebras.ai/v1/");
 
+    public static IServiceCollection AddAPIyi(this IServiceCollection services)
+        => Add<APIyi>(services, "apiyi", "https://api.apiyi.com/v1/");
+
     public static IServiceCollection AddAskCodi(this IServiceCollection services)
         => Add<AskCodi>(services, "askcodi", "https://api.askcodi.com/v1/");
 
@@ -88,6 +91,8 @@ public static class CompatibleChatProviderRegistration
         : CompatibleTextProvider(clients, credentials, "together", "messages");
     private sealed class Cerebras(IHttpClientFactory clients, IProviderCredentials credentials)
         : CompatibleChatProvider(clients, credentials, "cerebras"), INativeChatOptionsProvider;
+    private sealed class APIyi(IHttpClientFactory clients, IProviderCredentials credentials)
+        : CompatibleChatEmbeddingProvider(clients, credentials, "apiyi", "");
     private sealed class AskCodi(IHttpClientFactory clients, IProviderCredentials credentials)
         : CompatibleChatProvider(clients, credentials, "askcodi"), INativeChatOptionsProvider;
     private sealed class Cailos(IHttpClientFactory clients, IProviderCredentials credentials)
