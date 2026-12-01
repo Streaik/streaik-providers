@@ -61,6 +61,12 @@ public static class CompatibleChatProviderRegistration
     public static IServiceCollection AddDeepbricks(this IServiceCollection services)
         => Add<Deepbricks>(services, "deepbricks", "https://api.deepbricks.ai/v1/");
 
+    public static IServiceCollection AddEdgee(this IServiceCollection services)
+        => Add<Edgee>(services, "edgee", "https://api.edgee.ai/v1/", "anthropic-version", "anthropic-beta");
+
+    public static IServiceCollection AddEAGM(this IServiceCollection services)
+        => Add<EAGM>(services, "eagm", "https://api.eagmgroup.com/v1/");
+
     public static IServiceCollection AddASIOne(this IServiceCollection services)
         => Add<ASIOne>(services, "asione", "https://api.asi1.ai/v1/");
 
@@ -89,6 +95,24 @@ public static class CompatibleChatProviderRegistration
         : CompatibleTextProvider(clients, credentials, "deepseek", "anthropic/v1/messages");
     private sealed class Together(IHttpClientFactory clients, IProviderCredentials credentials)
         : CompatibleTextProvider(clients, credentials, "together", "messages");
+    private sealed class Edgee(IHttpClientFactory clients, IProviderCredentials credentials)
+        : CompatibleTextProvider(clients, credentials, "edgee", "messages")
+    {
+        protected override async Task<JsonElement> FetchModelsAsync(string key, CancellationToken ct)
+        {
+            using var client = CreateClient();
+            return await NativeHttp.GetAsync<JsonElement>(client, "models", static _ => { }, ct);
+        }
+    }
+    private sealed class EAGM(IHttpClientFactory clients, IProviderCredentials credentials)
+        : CompatibleChatProvider(clients, credentials, "eagm"), INativeChatOptionsProvider
+    {
+        protected override async Task<JsonElement> FetchModelsAsync(string key, CancellationToken ct)
+        {
+            using var client = CreateClient();
+            return await NativeHttp.GetAsync<JsonElement>(client, "models", static _ => { }, ct);
+        }
+    }
     private sealed class Cerebras(IHttpClientFactory clients, IProviderCredentials credentials)
         : CompatibleChatProvider(clients, credentials, "cerebras"), INativeChatOptionsProvider;
     private sealed class APIyi(IHttpClientFactory clients, IProviderCredentials credentials)
