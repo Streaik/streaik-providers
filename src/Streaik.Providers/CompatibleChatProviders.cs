@@ -37,6 +37,9 @@ public static class CompatibleChatProviderRegistration
     public static IServiceCollection AddChatQT(this IServiceCollection services)
         => Add<ChatQT>(services, "chatqt", "https://api.chatqt.com/api/v1/");
 
+    public static IServiceCollection AddBrainiall(this IServiceCollection services)
+        => Add<Brainiall>(services, "brainiall", "https://api.brainiall.com/v1/");
+
     public static IServiceCollection AddClod(this IServiceCollection services)
         => Add<Clod>(services, "clod", "https://newapp.clod.io/v1/");
 
@@ -121,6 +124,8 @@ public static class CompatibleChatProviderRegistration
         : CompatibleChatProvider(clients, credentials, "askcodi"), INativeChatOptionsProvider;
     private sealed class Cailos(IHttpClientFactory clients, IProviderCredentials credentials)
         : CompatibleChatProvider(clients, credentials, "cailos"), INativeChatOptionsProvider;
+    private sealed class Brainiall(IHttpClientFactory clients, IProviderCredentials credentials)
+        : CompatibleChatProvider(clients, credentials, "brainiall"), INativeChatOptionsProvider;
     private sealed class Clod(IHttpClientFactory clients, IProviderCredentials credentials)
         : CompatibleChatProvider(clients, credentials, "clod"), INativeChatOptionsProvider;
     private sealed class ChatQT(IHttpClientFactory clients, IProviderCredentials credentials)
