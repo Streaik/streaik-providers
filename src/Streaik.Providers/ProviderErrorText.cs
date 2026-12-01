@@ -1,6 +1,6 @@
 using System.Net;
 using System.Text.Json;
-using System.Text.RegularExpressions;
+using Streaik.Responses;
 
 namespace Streaik.Providers;
 
@@ -15,7 +15,6 @@ internal sealed class UpstreamHttpException(HttpStatusCode status, string diagno
 internal static partial class ProviderErrorText
 {
     private const int MaxBodyBytes = 16 * 1024;
-    private const int MaxMessageLength = 2048;
 
     internal static async Task<string?> ReadAsync(HttpResponseMessage response, CancellationToken ct)
     {
@@ -59,42 +58,7 @@ internal static partial class ProviderErrorText
         catch (InvalidOperationException) { return null; } // Invalid UTF-8 or an unpaired Unicode escape.
     }
 
-    internal static bool IsCredentialHeader(string name) => name.Equals("Authorization", StringComparison.OrdinalIgnoreCase)
-        || name.Equals("Proxy-Authorization", StringComparison.OrdinalIgnoreCase)
-        || name.Equals("Cookie", StringComparison.OrdinalIgnoreCase)
-        || name.EndsWith("-key", StringComparison.OrdinalIgnoreCase) || name.EndsWith("-token", StringComparison.OrdinalIgnoreCase)
-        || name.EndsWith("-secret", StringComparison.OrdinalIgnoreCase) || name.EndsWith("-authorization", StringComparison.OrdinalIgnoreCase)
-        || name.EndsWith("-cookie", StringComparison.OrdinalIgnoreCase) || name.Equals("api_key", StringComparison.OrdinalIgnoreCase);
-
-    internal static IEnumerable<string> CredentialValues(string header)
-    {
-        yield return header;
-        // Authorization includes a scheme; providers often echo just the value.
-        var separator = header.IndexOf(' ');
-        if (separator > 0) yield return header[(separator + 1)..].Trim();
-    }
-
-    internal static string? Sanitize(string? message, IEnumerable<string> credentials)
-    {
-        if (string.IsNullOrWhiteSpace(message) || message.Length > MaxMessageLength
-            || message.Any(c => char.IsControl(c) && c is not ('\r' or '\n' or '\t'))
-            || TraceOrMarkup().IsMatch(message)) return null;
-
-        foreach (var value in credentials.Distinct(StringComparer.Ordinal).OrderByDescending(value => value.Length))
-        {
-            if (string.IsNullOrWhiteSpace(value)) continue;
-            // Do not distort diagnostics for a short key that occurs inside a word.
-            if (value.Length < 8)
-                message = Regex.Replace(message, $@"(?<![\w-]){Regex.Escape(value)}(?![\w-])", "[redacted]", RegexOptions.CultureInvariant);
-            else
-                message = message.Replace(value, "[redacted]", StringComparison.Ordinal);
-        }
-        return Token().Replace(message, "[redacted]");
-    }
-
-    [GeneratedRegex(@"<!doctype\s|<html(?:\s|>)|stack\s*trace|traceback \(most recent call last\)|(?:\r?\n)\s*at\s+[^\r\n]+\(", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
-    private static partial Regex TraceOrMarkup();
-
-    [GeneratedRegex(@"\bsk-[A-Za-z0-9_*\-]{8,}|\bBearer\s+[A-Za-z0-9_./+\-]{12,}=*", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
-    private static partial Regex Token();
+    internal static bool IsCredentialHeader(string name) => ResponseErrorDiagnostics.IsCredentialHeader(name);
+    internal static IEnumerable<string> CredentialValues(string header) => ResponseErrorDiagnostics.CredentialValues(header);
+    internal static string? Sanitize(string? message, IEnumerable<string> credentials) => ResponseErrorDiagnostics.Sanitize(message, credentials);
 }
