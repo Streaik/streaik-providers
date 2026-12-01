@@ -50,6 +50,9 @@ public sealed partial class AnthropicProvider
     public Task<JsonElement> CreateManagedAgentSessionAsync(JsonElement body, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
         => ManagedJsonAsync(SessionsPath, headers, ct, body);
 
+    public Task<JsonElement> GetManagedAgentSessionAsync(string sessionId, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
+        => ManagedJsonAsync($"{SessionsPath}/{ResourceId(sessionId, "sesn_")}", headers, ct);
+
     private async Task<JsonElement> ManagedJsonAsync(string path, IReadOnlyDictionary<string, string>? headers, CancellationToken ct, JsonElement? body = null)
     {
         using var client = clients.CreateClient(Id);
