@@ -28,6 +28,12 @@ public static class CompatibleChatProviderRegistration
     public static IServiceCollection AddAPIyi(this IServiceCollection services)
         => Add<APIyi>(services, "apiyi", "https://api.apiyi.com/v1/");
 
+    public static IServiceCollection AddAiApiWorld(this IServiceCollection services)
+        => Add<AiApiWorld>(services, "aiapiworld", "https://aiapi.world/v1/");
+
+    public static IServiceCollection AddCometAPI(this IServiceCollection services)
+        => Add<CometApiProvider>(services, "cometapi", "https://api.cometapi.com/v1/", "anthropic-version", "anthropic-beta");
+
     public static IServiceCollection AddAskCodi(this IServiceCollection services)
         => Add<AskCodi>(services, "askcodi", "https://api.askcodi.com/v1/");
 
@@ -120,6 +126,8 @@ public static class CompatibleChatProviderRegistration
         : CompatibleChatProvider(clients, credentials, "cerebras"), INativeChatOptionsProvider;
     private sealed class APIyi(IHttpClientFactory clients, IProviderCredentials credentials)
         : CompatibleChatEmbeddingProvider(clients, credentials, "apiyi", "");
+    private sealed class AiApiWorld(IHttpClientFactory clients, IProviderCredentials credentials)
+        : CompatibleChatEmbeddingProvider(clients, credentials, "aiapiworld", "");
     private sealed class AskCodi(IHttpClientFactory clients, IProviderCredentials credentials)
         : CompatibleChatProvider(clients, credentials, "askcodi"), INativeChatOptionsProvider;
     private sealed class Cailos(IHttpClientFactory clients, IProviderCredentials credentials)
