@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -30,6 +31,7 @@ internal sealed partial class GoogleGeminiProvider
         var last = groups.GetValueOrDefault("last");
         if (last is not null && first is null) throw new ProviderRequestException("A last frame requires a first frame.", 422);
         var references = request.InputReferences?.ToArray() ?? [];
+        var resolution = GoogleVideoResolution(request.Resolution);
         JsonElement created;
         string operation;
         if (omni)
@@ -41,7 +43,7 @@ internal sealed partial class GoogleGeminiProvider
             var format = new JsonObject { ["type"] = "video" };
             if (request.Duration is { } seconds) format["duration"] = $"{(int)seconds}s";
             if (request.AspectRatio is { } ratio) format["aspect_ratio"] = ratio;
-            if (request.Resolution is { } resolution) format["resolution"] = resolution;
+            if (resolution is not null) format["resolution"] = resolution;
             if (request.GenerateAudio is { } audio) format["generate_audio"] = audio;
             created = await RunInteractionAsync(new() { ["model"] = model, ["input"] = input, ["response_format"] = format,
                 ["background"] = true, ["store"] = true, ["stream"] = false }, ct);
@@ -59,7 +61,7 @@ internal sealed partial class GoogleGeminiProvider
                 foreach (var item in options.EnumerateObject())
                     if (item.Name is "negativePrompt" or "personGeneration") parameters[item.Name] = Copy(item.Value);
             if (request.AspectRatio is { } ratio) parameters["aspectRatio"] = ratio;
-            if (request.Resolution is { } resolution) parameters["resolution"] = resolution;
+            if (resolution is not null) parameters["resolution"] = resolution;
             if (request.Duration is { } seconds) parameters["durationSeconds"] = (int)seconds;
             if (request.N is { } n) parameters["sampleCount"] = n;
             if (request.GenerateAudio is { } audio) parameters["generateAudio"] = audio;
@@ -125,6 +127,19 @@ internal sealed partial class GoogleGeminiProvider
         if (name.Split('/') is not ["models", var model, "operations", var id] || !model.StartsWith("veo-", StringComparison.Ordinal))
             throw new ProviderRequestException("Invalid Google Veo operation name.");
         return $"v1beta/models/{ResourceId(model)}/operations/{ResourceId(id)}";
+    }
+
+    private static string? GoogleVideoResolution(string? resolution)
+    {
+        // The gateway accepts dimensions; Google's native presets use labels such as 720p.
+        if (resolution?.Split(['x', 'X'], StringSplitOptions.TrimEntries) is not [var width, var height]
+            || !int.TryParse(width, NumberStyles.None, CultureInfo.InvariantCulture, out var w)
+            || !int.TryParse(height, NumberStyles.None, CultureInfo.InvariantCulture, out var h)) return resolution;
+        return Math.Min(w, h) switch
+        {
+            480 => "480p", 540 => "540p", 720 => "720p", 1080 => "1080p", 1440 => "1440p", 2160 => "4k",
+            _ => resolution
+        };
     }
 
     private static JsonObject ToGoogleVideoImage(VideoFile file) => file is VideoFileUrl url
