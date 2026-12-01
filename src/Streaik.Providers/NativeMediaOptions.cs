@@ -43,6 +43,12 @@ internal static class NativeMediaOptions
         }
     }
 
+    internal static void Set<T>(Dictionary<string, JsonElement> payload, string name, T value)
+    {
+        foreach (var alias in payload.Keys.Where(key => key.Equals(name, StringComparison.OrdinalIgnoreCase)).ToArray()) payload.Remove(alias);
+        payload[name] = JsonSerializer.SerializeToElement(value, Json);
+    }
+
     internal static Dictionary<string, JsonElement> Metadata<T>(string id, T value)
         => new() { [id] = JsonSerializer.SerializeToElement(value, Json) };
 

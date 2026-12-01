@@ -19,7 +19,7 @@ internal sealed partial class CaseDevProvider
         var filename = new string(Path.GetFileName(fileName).Where(c => char.IsAsciiLetterOrDigit(c) || c is '.' or '-' or '_').Take(120).ToArray()).Trim('.');
         if (filename.Length == 0) filename = "audio";
         var payload = NativeMediaOptions.Read(Id, options, TranscriptionFields);
-        if (!string.IsNullOrWhiteSpace(language)) SetField(payload, "language_code", language);
+        if (!string.IsNullOrWhiteSpace(language)) NativeMediaOptions.Set(payload, "language_code", language);
         var warnings = new List<object>();
         using var client = CreateClient();
         var key = ApiKey();
@@ -46,9 +46,9 @@ internal sealed partial class CaseDevProvider
                 if (!uploaded.IsSuccessStatusCode) throw new IOException($"Case.dev transcription upload failed ({(int)uploaded.StatusCode}).");
             }
 
-            SetField(payload, "vault_id", String(created, "id"));
-            SetField(payload, "object_id", objectId);
-            SetField(payload, "speech_models", new[] { model });
+            NativeMediaOptions.Set(payload, "vault_id", String(created, "id"));
+            NativeMediaOptions.Set(payload, "object_id", objectId);
+            NativeMediaOptions.Set(payload, "speech_models", new[] { model });
             var started = await PostAsync("voice/transcription", payload);
             var job = Segment(String(started, "id"));
             JsonElement status;

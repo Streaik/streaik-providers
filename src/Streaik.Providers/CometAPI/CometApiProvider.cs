@@ -13,7 +13,11 @@ internal sealed class CometApiProvider(IHttpClientFactory clients, IProviderCred
         { "model", "input", "response_format", "stream_format", "stream" };
 
     bool IChatAudioRoutingProvider.IsSpeechModel(string model)
-        => model.Split('/')[^1].Split('-').Contains("tts", StringComparer.OrdinalIgnoreCase);
+    {
+        var name = model[(model.LastIndexOf('/') + 1)..].ToLowerInvariant();
+        return name.Split('-', '_', '.').Any(part => part is "tts" or "cartesia" or "orpheus" or "kokoro" or "chatterbox")
+            || name.Contains("text-to-speech", StringComparison.Ordinal);
+    }
 
     bool IChatAudioRoutingProvider.IsTranscriptionModel(string model) => false;
 
@@ -29,10 +33,10 @@ internal sealed class CometApiProvider(IHttpClientFactory clients, IProviderCred
         var format = string.IsNullOrWhiteSpace(request.ResponseFormat) ? "mp3" : request.ResponseFormat.Trim().ToLowerInvariant();
         payload["model"] = JsonSerializer.SerializeToElement(request.Model);
         payload["input"] = JsonSerializer.SerializeToElement(request.Input);
-        payload["voice"] = JsonSerializer.SerializeToElement(voice);
+        NativeMediaOptions.Set(payload, "voice", voice);
         payload["response_format"] = JsonSerializer.SerializeToElement(format);
-        if (request.Speed is { } speed) payload["speed"] = JsonSerializer.SerializeToElement(speed);
-        if (request.Instructions is { } instructions) payload["instructions"] = JsonSerializer.SerializeToElement(instructions);
+        if (request.Speed is { } speed) NativeMediaOptions.Set(payload, "speed", speed);
+        if (request.Instructions is { } instructions) NativeMediaOptions.Set(payload, "instructions", instructions);
 
         using var client = CreateClient();
         using var upstream = new HttpRequestMessage(HttpMethod.Post, "audio/speech") { Content = JsonContent.Create(payload) };
@@ -49,6 +53,8 @@ internal sealed class CometApiProvider(IHttpClientFactory clients, IProviderCred
                 "opus" => "audio/opus", "aac" => "audio/aac", "flac" => "audio/flac",
                 "wav" => "audio/wav", "pcm" => "audio/pcm", _ => "audio/mpeg"
             });
+        else if (!mime.StartsWith("audio/", StringComparison.OrdinalIgnoreCase))
+            throw new IOException("Unexpected CometAPI audio content type.");
         var metadata = NativeMediaOptions.Metadata(ProviderId, new { headers = NativeHttp.SafeResponseMetadataHeaders(response) });
         response.Content = null;
         return new SpeechProviderResponse(content, metadata);

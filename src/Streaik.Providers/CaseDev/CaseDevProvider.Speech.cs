@@ -42,13 +42,13 @@ internal sealed partial class CaseDevProvider
         // A voice qualified model is the route's selected voice. Otherwise prefer the typed voice over native options.
         var voice = modelVoice ?? request.Voice?.Trim() ?? Option(payload, "voice_id") ?? DefaultVoice;
         if (string.IsNullOrWhiteSpace(voice)) throw new ProviderRequestException("Case.dev speech requires a nonempty voice ID.");
-        SetField(payload, "model_id", model);
-        SetField(payload, "voice_id", voice);
-        SetField(payload, "output_format", format);
-        SetField(payload, "text", request.Input);
+        NativeMediaOptions.Set(payload, "model_id", model);
+        NativeMediaOptions.Set(payload, "voice_id", voice);
+        NativeMediaOptions.Set(payload, "output_format", format);
+        NativeMediaOptions.Set(payload, "text", request.Input);
         if (request.AdditionalProperties?.GetValueOrDefault("language") is { ValueKind: JsonValueKind.String } language
             && !string.IsNullOrWhiteSpace(language.GetString()))
-            SetField(payload, "language_code", language.GetString());
+            NativeMediaOptions.Set(payload, "language_code", language.GetString());
 
         using var client = CreateClient();
         using var response = await MediaHttp.SendAsync(client, HttpMethod.Post, streaming ? "voice/v1/speak/stream" : "voice/v1/speak",
@@ -64,10 +64,4 @@ internal sealed partial class CaseDevProvider
 
     private static string? Option(Dictionary<string, JsonElement> payload, string name)
         => payload.GetValueOrDefault(name) is { ValueKind: JsonValueKind.String } value ? value.GetString() : null;
-
-    private static void SetField<T>(Dictionary<string, JsonElement> payload, string name, T value)
-    {
-        foreach (var alias in payload.Keys.Where(key => key.Equals(name, StringComparison.OrdinalIgnoreCase)).ToArray()) payload.Remove(alias);
-        payload[name] = JsonSerializer.SerializeToElement(value);
-    }
 }
