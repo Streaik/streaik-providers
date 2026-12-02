@@ -53,7 +53,7 @@ internal sealed partial class ZebracatProvider(IHttpClientFactory clients, IProv
         {
             Id = $"chatcmpl-{Guid.NewGuid():N}", Created = DateTimeOffset.UtcNow.ToUnixTimeSeconds(), Model = request.Model,
             Choices = [new() { Index = 0, FinishReason = "stop", Message = new() { Role = "assistant", Content = script } }],
-            AdditionalProperties = ChatMetadata(raw)
+            AdditionalProperties = ProviderMetadataFields(raw)
         };
     }
 
@@ -83,11 +83,12 @@ internal sealed partial class ZebracatProvider(IHttpClientFactory clients, IProv
         var idea = LatestIdea(request);
         var payload = NativeMediaOptions.Read(Id, request.AdditionalProperties, ScriptFields);
         NativeMediaOptions.Set(payload, "idea", idea);
+        var key = RequiredKey(credentials, Id);
         using var client = clients.CreateClient(Id);
-        using var response = await SendAsync(client, HttpMethod.Post, "script_generator", payload, RequiredKey(credentials, Id), headers, ct);
+        using var response = await SendAsync(client, HttpMethod.Post, "script_generator", payload, key, headers, ct);
         var raw = await NativeHttp.ReadAsync<JsonElement>(response, Json, ct);
         var script = String(raw, "script");
-        return !string.IsNullOrWhiteSpace(script) ? (script, raw) : throw new JsonException("Zebracat returned no script.");
+        return !string.IsNullOrWhiteSpace(script) ? (script, NativeMediaOptions.SafeResult(raw, key)) : throw new JsonException("Zebracat returned no script.");
     }
 
     private static string LatestIdea(ChatCompletionOptions request)
@@ -105,7 +106,7 @@ internal sealed partial class ZebracatProvider(IHttpClientFactory clients, IProv
         throw new ProviderRequestException("Zebracat script generation requires text in the latest user message.");
     }
 
-    private static Dictionary<string, JsonElement> ChatMetadata(JsonElement raw)
+    private static Dictionary<string, JsonElement> ProviderMetadataFields(JsonElement raw)
         => new() { ["providerMetadata"] = JsonSerializer.SerializeToElement(NativeMediaOptions.Metadata(Id, raw), Json) };
 
     private static async Task<HttpResponseMessage> SendAsync(HttpClient client, HttpMethod method, string path,

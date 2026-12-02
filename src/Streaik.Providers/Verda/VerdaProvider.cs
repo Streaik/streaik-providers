@@ -1,4 +1,5 @@
 using System.Runtime.CompilerServices;
+using System.Text.Json;
 using Microsoft.Extensions.DependencyInjection;
 using Streaik.ChatCompletions.Models;
 using Streaik.OpenAI.Models;
@@ -40,12 +41,13 @@ internal sealed class VerdaProvider(IHttpClientFactory clients, IProviderCredent
             if (String(item, "id") is not { Length: > 0 } id) continue;
             if (id.StartsWith(Id + "/", StringComparison.OrdinalIgnoreCase)) id = id[(Id.Length + 1)..];
             if (id.Length == 0) continue;
-            yield return new()
-            {
-                Id = id, Type = String(item, "type") ?? "language", Name = String(item, "name") ?? id,
-                OwnedBy = String(item, "owned_by") ?? Id, Description = String(item, "description"),
-                Created = ProviderModelJson.ReadCreated(item)
-            };
+            var model = item.Deserialize<Model>(Json)!;
+            model.Id = id;
+            model.Type ??= "language";
+            model.Name ??= id;
+            model.OwnedBy ??= Id;
+            model.Tags = null;
+            yield return model;
         }
     }
 

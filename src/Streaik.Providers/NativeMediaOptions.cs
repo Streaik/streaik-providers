@@ -52,6 +52,40 @@ internal static class NativeMediaOptions
     internal static Dictionary<string, JsonElement> Metadata<T>(string id, T value)
         => new() { [id] = JsonSerializer.SerializeToElement(value, Json) };
 
+    // Keep the native structure intact, except for credentials and private asset URLs.
+    internal static JsonElement SafeResult(JsonElement result, string key, string? assetUrl = null)
+    {
+        var privateUrl = Uri.TryCreate(assetUrl, UriKind.Absolute, out var uri) && (uri.Query.Length > 0 || uri.Fragment.Length > 0)
+            ? assetUrl : null;
+        var copy = Rewrite(Copy(result));
+        return JsonSerializer.SerializeToElement(copy, Json);
+
+        JsonNode? Rewrite(JsonNode? node)
+        {
+            if (node is JsonObject obj)
+                foreach (var (name, value) in obj.ToArray())
+                {
+                    var canonical = name.Replace("-", "", StringComparison.Ordinal).Replace("_", "", StringComparison.Ordinal).ToLowerInvariant();
+                    if (canonical is "authorization" or "apikey" or "xapikey" or "accesstoken" or "clientsecret" or "setcookie" or "signedurl"
+                        || ProviderErrorText.IsCredentialHeader(name)) obj.Remove(name);
+                    else if (Rewrite(value) is var replacement && !ReferenceEquals(value, replacement)) obj[name] = replacement;
+                }
+            else if (node is JsonArray array)
+                for (var index = 0; index < array.Count; index++)
+                {
+                    var value = array[index];
+                    if (Rewrite(value) is var replacement && !ReferenceEquals(value, replacement)) array[index] = replacement;
+                }
+            else if (node is JsonValue scalar && scalar.TryGetValue<string>(out var text))
+            {
+                if (text == key || key.Length >= 8 && text.Contains(key, StringComparison.Ordinal)) return JsonValue.Create("[redacted]");
+                if (privateUrl is not null && text.Contains(privateUrl, StringComparison.Ordinal))
+                    return JsonValue.Create(text.Replace(privateUrl, uri!.GetLeftPart(UriPartial.Path), StringComparison.Ordinal));
+            }
+            return node;
+        }
+    }
+
     internal static JsonElement CompletedImage(OpenAIImagesResponse result, bool edit)
     {
         if (result.Data is not [{ B64Json: { Length: > 0 } image }])

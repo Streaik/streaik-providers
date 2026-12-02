@@ -84,14 +84,16 @@ internal sealed class VocalStackProvider(IHttpClientFactory clients, IProviderCr
                 }
 
             var fullText = String(transcript, "text");
+            var rawTranscript = NativeMediaOptions.SafeResult(transcript, key);
             return new()
             {
                 Text = string.IsNullOrWhiteSpace(fullText) ? string.Join(' ', segments.Select(segment => segment.Text)) : fullText,
                 Language = String(transcript, "spokenLanguage") ?? String(transcript, "language"),
                 DurationInSeconds = Number(transcript, "duration"), Segments = segments,
-                ProviderMetadata = NativeMediaOptions.Metadata(Id, new { recordingId, submission, job, transcript }),
+                ProviderMetadata = NativeMediaOptions.Metadata(Id, new { recordingId,
+                    submission = NativeMediaOptions.SafeResult(submission, key), job = NativeMediaOptions.SafeResult(job, key), transcript = rawTranscript }),
                 Request = settings.Count == 0 ? null : new() { Body = settings.ToJsonString(Json) },
-                Response = new() { Timestamp = started, ModelId = model, Body = transcript }
+                Response = new() { Timestamp = started, ModelId = model, Body = rawTranscript }
             };
         }
         catch (OperationCanceledException) when (deadline.IsCancellationRequested && !ct.IsCancellationRequested)
@@ -130,10 +132,14 @@ internal sealed class VocalStackProvider(IHttpClientFactory clients, IProviderCr
         else content = format switch
         {
             "text" => new StringContent(transcript.Text, Encoding.UTF8, "text/plain"),
-            "verbose_json" => JsonContent.Create(new { transcript.Text, language = transcript.Language ?? "",
-                duration = transcript.DurationInSeconds ?? 0,
-                segments = transcript.Segments.Select((segment, index) => new { id = index, start = segment.StartSecond, end = segment.EndSecond, segment.Text }) }, options: Json),
-            _ => JsonContent.Create(new { transcript.Text }, options: Json)
+            "verbose_json" => JsonContent.Create(new OpenAITranscriptionVerboseResponse
+            {
+                Text = transcript.Text, Language = transcript.Language ?? "", Duration = transcript.DurationInSeconds ?? 0,
+                Segments = transcript.Segments.Select((segment, index) => new OpenAITranscriptionSegment
+                    { Id = index, Start = segment.StartSecond, End = segment.EndSecond, Text = segment.Text, Tokens = [] }).ToArray(),
+                Words = []
+            }, options: Json),
+            _ => JsonContent.Create(new OpenAITranscriptionResponse { Text = transcript.Text }, options: Json)
         };
         return new(HttpStatusCode.OK) { Content = content };
     }

@@ -78,9 +78,10 @@ internal sealed partial class ZebracatProvider
         var (data, mime) = await PublicMediaDelivery.DownloadAsync(assets, url, fallback, 20 * 1024 * 1024, ct);
         if (data.Length == 0 || !mime.StartsWith("image/", StringComparison.OrdinalIgnoreCase))
             throw new IOException("Zebracat did not return an image asset.");
-        var metadata = ChatMetadata(raw);
+        var metadata = ProviderMetadataFields(NativeMediaOptions.SafeResult(raw, key, url));
         if (count is > 1) metadata["warnings"] = JsonSerializer.SerializeToElement(new[] { Unsupported("n") }, Json);
-        return new() { Created = DateTimeOffset.UtcNow.ToUnixTimeSeconds(), OutputFormat = mime[6..], Data = [new() { B64Json = data }], AdditionalProperties = metadata };
+        return new() { Created = DateTimeOffset.UtcNow.ToUnixTimeSeconds(), OutputFormat = mime == "image/svg+xml" ? "svg" : mime[6..],
+            Data = [new() { B64Json = data }], AdditionalProperties = metadata };
     }
 
     internal static bool IsVideoModel(string model) => model.ToLowerInvariant() is "idea" or "script" or "blog";
@@ -95,7 +96,7 @@ internal sealed partial class ZebracatProvider
         if (request.Duration is { } duration && !payload.ContainsKey("duration")) NativeMediaOptions.Set(payload, "duration", duration);
         if (!string.IsNullOrWhiteSpace(request.AspectRatio) && !payload.ContainsKey("aspect_ratio"))
             NativeMediaOptions.Set(payload, "aspect_ratio", request.AspectRatio.Trim().ToLowerInvariant() switch
-            { "9:16" => "vertical", "1:1" => "square", "16:9" => "horizontal", var ratio => ratio });
+            { "9:16" or "vertical" => "vertical", "1:1" or "square" => "square", "16:9" or "horizontal" => "horizontal", _ => request.AspectRatio });
         if (!payload.ContainsKey("should_render")) NativeMediaOptions.Set(payload, "should_render", true);
         if (!payload.TryGetValue("language", out var language) || language.ValueKind != JsonValueKind.String || string.IsNullOrWhiteSpace(language.GetString()))
             throw new ProviderRequestException("Zebracat requires providerOptions.zebracat.language.");
@@ -110,13 +111,15 @@ internal sealed partial class ZebracatProvider
         if (request.Image is not null || request.InputReferences?.Any() == true || request.FrameImages?.Any() == true)
             warnings.Add(Unsupported("image_references"));
 
+        var key = RequiredKey(credentials, Id);
         using var client = clients.CreateClient(Id);
-        using var response = await SendAsync(client, HttpMethod.Post, $"video/{model}", payload, RequiredKey(credentials, Id), headers, ct);
+        using var response = await SendAsync(client, HttpMethod.Post, $"video/{model}", payload, key, headers, ct);
         var raw = await NativeHttp.ReadAsync<JsonElement>(response, Json, ct);
         var taskId = String(raw, "task_id");
         if (!ValidTaskId(taskId)) throw new JsonException("Zebracat returned no valid video task ID.");
         var operation = OperationPrefix + WebEncoders.Base64UrlEncode(JsonSerializer.SerializeToUtf8Bytes(new VideoJob(taskId!, model), Json));
-        return new() { Operation = operation, Warnings = warnings, ProviderMetadata = NativeMediaOptions.Metadata(Id, raw), Response = ResponseInfo(model, response) };
+        return new() { Operation = operation, Warnings = warnings,
+            ProviderMetadata = NativeMediaOptions.Metadata(Id, NativeMediaOptions.SafeResult(raw, key)), Response = ResponseInfo(model, response) };
     }
 
     public async Task<VideoOperationStatusResult> GetVideoAsync(string operation, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
@@ -127,12 +130,13 @@ internal sealed partial class ZebracatProvider
         using var response = await SendAsync(client, HttpMethod.Get, $"video/status?task_id={Uri.EscapeDataString(job.TaskId)}", null, key, headers, ct);
         var raw = await NativeHttp.ReadAsync<JsonElement>(response, Json, ct);
         var info = ResponseInfo(job.Model, response);
-        var metadata = NativeMediaOptions.Metadata(Id, raw);
+        var url = String(raw, "video_url");
+        var metadata = NativeMediaOptions.Metadata(Id, NativeMediaOptions.SafeResult(raw, key, url));
         var state = String(raw, "status")?.ToLowerInvariant() ?? throw new JsonException("Zebracat returned no video status.");
         if (state is "failed" or "avatar_render_failed" or "render_failed" or "cancelled" or "canceled")
             return Error(ProviderErrorText.Sanitize(String(raw, "error"), [key]) ?? $"Zebracat video job {state}.");
         if (state != "completed") return new VideoOperationPendingResult { ProviderMetadata = metadata, Response = info };
-        if (String(raw, "video_url") is not { Length: > 0 } url) return Error("Zebracat completed the task without a video URL.");
+        if (string.IsNullOrWhiteSpace(url)) return Error("Zebracat completed the task without a video URL.");
 
         using var assets = clients.CreateClient(Assets);
         var (data, mime) = await PublicMediaDelivery.DownloadAsync(assets, url, "video/mp4", 64 * 1024 * 1024, ct);
