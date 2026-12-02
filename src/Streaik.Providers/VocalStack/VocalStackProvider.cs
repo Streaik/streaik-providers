@@ -136,7 +136,10 @@ internal sealed class VocalStackProvider(IHttpClientFactory clients, IProviderCr
             {
                 Text = transcript.Text, Language = transcript.Language ?? "", Duration = transcript.DurationInSeconds ?? 0,
                 Segments = transcript.Segments.Select((segment, index) => new OpenAITranscriptionSegment
-                    { Id = index, Start = segment.StartSecond, End = segment.EndSecond, Text = segment.Text, Tokens = [] }).ToArray(),
+                {
+                    Id = index, Seek = 0, Start = segment.StartSecond, End = segment.EndSecond, Text = segment.Text,
+                    Tokens = [], Temperature = 0, AverageLogprob = 0, CompressionRatio = 0, NoSpeechProbability = 0
+                }).ToArray(),
                 Words = []
             }, options: Json),
             _ => JsonContent.Create(new OpenAITranscriptionResponse { Text = transcript.Text }, options: Json)

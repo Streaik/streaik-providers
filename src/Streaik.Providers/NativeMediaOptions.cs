@@ -68,13 +68,18 @@ internal static class NativeMediaOptions
                     var canonical = name.Replace("-", "", StringComparison.Ordinal).Replace("_", "", StringComparison.Ordinal).ToLowerInvariant();
                     if (canonical is "authorization" or "apikey" or "xapikey" or "accesstoken" or "clientsecret" or "setcookie" or "signedurl"
                         || ProviderErrorText.IsCredentialHeader(name)) obj.Remove(name);
-                    else if (Rewrite(value) is var replacement && !ReferenceEquals(value, replacement)) obj[name] = replacement;
+                    else
+                    {
+                        var replacement = Rewrite(value);
+                        if (!ReferenceEquals(value, replacement)) obj[name] = replacement;
+                    }
                 }
             else if (node is JsonArray array)
                 for (var index = 0; index < array.Count; index++)
                 {
                     var value = array[index];
-                    if (Rewrite(value) is var replacement && !ReferenceEquals(value, replacement)) array[index] = replacement;
+                    var replacement = Rewrite(value);
+                    if (!ReferenceEquals(value, replacement)) array[index] = replacement;
                 }
             else if (node is JsonValue scalar && scalar.TryGetValue<string>(out var text))
             {
