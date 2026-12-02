@@ -37,7 +37,7 @@ public sealed partial class AnthropicProvider
             models.TryAdd(id, new Model
             {
                 Id = id, Name = $"{Field(agent, "name") ?? agentId} @ {Field(environment, "name") ?? environmentId}",
-                Description = Field(agent, "description"), Type = "language", Tags = ["agent"],
+                Description = Field(agent, "description"), Type = "language", Tags = ["agent", "steering"],
                 Created = new[] { ProviderModelJson.ReadCreated(agent), ProviderModelJson.ReadCreated(environment) }.Max()
             });
         }
@@ -52,6 +52,15 @@ public sealed partial class AnthropicProvider
 
     public Task<JsonElement> GetManagedAgentSessionAsync(string sessionId, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
         => ManagedJsonAsync($"{SessionsPath}/{ResourceId(sessionId, "sesn_")}", headers, ct);
+
+    public async Task<string> SubmitManagedAgentEventsAsync(string sessionId, IReadOnlyList<JsonElement> events,
+        IReadOnlyDictionary<string, string> headers, CancellationToken ct)
+    {
+        var sent = await ManagedJsonAsync($"{SessionsPath}/{ResourceId(sessionId, "sesn_")}/events", headers, ct,
+            JsonSerializer.SerializeToElement(new { events }));
+        return Array(sent, "data").Select(item => Field(item, "id")).LastOrDefault() is { Length: > 0 } marker ? marker
+            : throw new JsonException("Anthropic did not acknowledge the submitted events.");
+    }
 
     private async Task<JsonElement> ManagedJsonAsync(string path, IReadOnlyDictionary<string, string>? headers, CancellationToken ct, JsonElement? body = null)
     {
@@ -73,9 +82,7 @@ public sealed partial class AnthropicProvider
         var token = turn.Token;
         using var client = clients.CreateClient(Id);
         using var live = await TryOpenManagedStreamAsync(client, path, headers, token);
-        var sent = await ManagedJsonAsync(path, headers, token, JsonSerializer.SerializeToElement(new { events }));
-        var marker = Array(sent, "data").Select(item => Field(item, "id")).LastOrDefault();
-        if (string.IsNullOrEmpty(marker)) throw new JsonException("Anthropic did not acknowledge the submitted events.");
+        var marker = await SubmitManagedAgentEventsAsync(sessionId, events, headers, token);
 
         var seen = new HashSet<string>(StringComparer.Ordinal);
         var active = false;

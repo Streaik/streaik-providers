@@ -33,7 +33,7 @@ public sealed partial class OpenAIProvider
                 Name = AgentString(agent, "name") is { Length: > 0 } name ? name : id!,
                 Description = AgentString(agent, "description") ?? "OpenAI managed agent",
                 Created = created.ValueKind == JsonValueKind.Number && created.TryGetInt64(out var epoch) ? epoch : null,
-                OwnedBy = Id, Type = "language", Tags = ["agent"]
+                OwnedBy = Id, Type = "language", Tags = ["agent", "steering"]
             };
         }
     }
@@ -77,6 +77,16 @@ public sealed partial class OpenAIProvider
     public IAsyncEnumerable<JsonElement> ContinueManagedAgentSessionAsync(string id, JsonElement body, string idempotencyKey,
         IReadOnlyDictionary<string, string> headers, CancellationToken ct)
         => ReadAgentEventsAsync(HttpMethod.Get, SessionsPath + "/" + AgentPathSegment(id) + "/events", body, idempotencyKey, headers, ct);
+
+    public async Task SubmitManagedAgentEventsAsync(string id, JsonElement body, string idempotencyKey,
+        IReadOnlyDictionary<string, string> headers, CancellationToken ct)
+    {
+        using var client = clients.CreateClient(Id);
+        using var submit = AgentRequest(HttpMethod.Post, SessionsPath + "/" + AgentPathSegment(id) + "/events", RequireKey(), headers);
+        submit.Headers.Add("Idempotency-Key", idempotencyKey);
+        submit.Content = JsonContent.Create(body, options: AgentJson);
+        using var accepted = await SendAgentRequestAsync(client, submit, ct);
+    }
 
     private async Task<JsonElement> GetAgentResourceAsync(string path, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
     {
