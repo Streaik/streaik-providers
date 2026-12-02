@@ -17,7 +17,7 @@ internal sealed class CompatibleTranscriptionEndpoints(IHttpClientFactory client
     private static readonly HashSet<string> Controls = new(StringComparer.OrdinalIgnoreCase) { "model", "file", "stream" };
 
     public async Task<HttpResponseMessage> NativeAsync(string model, IFormCollection request, IReadOnlyDictionary<string, string> headers, CancellationToken ct,
-        bool emulateStreaming = false)
+        bool emulateStreaming = false, bool bracketArrays = false)
     {
         var options = new Dictionary<string, JsonElement>(StringComparer.OrdinalIgnoreCase);
         foreach (var (name, values) in request)
@@ -35,7 +35,7 @@ internal sealed class CompatibleTranscriptionEndpoints(IHttpClientFactory client
         var file = request.Files.GetFile("file") ?? throw new ProviderRequestException("'file' is required.");
         var stream = request["stream"] == "true";
         var emulate = stream && (emulateStreaming || IsBatchOnly(model));
-        using var form = Form(model, NativeMediaOptions.Read(id, options, Controls), stream: stream && !emulate);
+        using var form = Form(model, NativeMediaOptions.Read(id, options, Controls), stream: stream && !emulate, bracketArrays: bracketArrays);
         AddFile(form, "file", file);
         var upstream = await SendAsync(form, headers, ct);
         if (!emulate) return upstream;
