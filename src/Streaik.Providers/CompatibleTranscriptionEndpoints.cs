@@ -10,7 +10,8 @@ using static Streaik.Providers.MediaHttp;
 namespace Streaik.Providers;
 
 internal sealed class CompatibleTranscriptionEndpoints(IHttpClientFactory clients, IProviderCredentials credentials, string id,
-    string path = "v1/audio/transcriptions", string? batchOnlyModel = null, bool includeResponseMetadata = false)
+    string path = "v1/audio/transcriptions", string? batchOnlyModel = null, bool includeResponseMetadata = false,
+    string? batchResponseFormat = "verbose_json")
 {
     private const int MaxAudioBytes = 25 * 1024 * 1024;
     private static readonly HashSet<string> Controls = new(StringComparer.OrdinalIgnoreCase) { "model", "file", "stream" };
@@ -56,7 +57,7 @@ internal sealed class CompatibleTranscriptionEndpoints(IHttpClientFactory client
     {
         var fields = NativeMediaOptions.Read(id, options, Controls);
         if (!string.IsNullOrWhiteSpace(language)) NativeMediaOptions.Set(fields, "language", language);
-        using var form = Form(model, fields, stream: false, defaultFormat: "verbose_json", bracketArrays: includeResponseMetadata);
+        using var form = Form(model, fields, stream: false, defaultFormat: batchResponseFormat, bracketArrays: includeResponseMetadata);
         AddFile(form, "file", audio, mediaType, fileName);
         using var response = await SendAsync(form, headers, ct);
         var body = await NativeHttp.ReadAsync<JsonElement>(response, Json, ct);
@@ -71,7 +72,7 @@ internal sealed class CompatibleTranscriptionEndpoints(IHttpClientFactory client
     }
 
     public async IAsyncEnumerable<StreamingTranscriptionPart> StreamAsync(StreamingTranscriptionRequest request,
-        IReadOnlyDictionary<string, string> headers, [EnumeratorCancellation] CancellationToken ct)
+        IReadOnlyDictionary<string, string> headers, [EnumeratorCancellation] CancellationToken ct, bool emulateStreaming = false)
     {
         var (ext, mime) = request.InputAudioFormat.Type switch
         {
@@ -87,9 +88,9 @@ internal sealed class CompatibleTranscriptionEndpoints(IHttpClientFactory client
         catch (FormatException) { throw new ProviderRequestException("Invalid base64 audio."); }
         if (bytes.Length is 0 or > MaxAudioBytes) throw new ProviderRequestException("Invalid audio length.", 413);
 
-        var emulate = IsBatchOnly(request.Model);
+        var emulate = emulateStreaming || IsBatchOnly(request.Model);
         using var form = Form(request.Model, NativeMediaOptions.ReadScoped(id, request.ProviderOptions, Controls), stream: !emulate,
-            defaultFormat: emulate ? "verbose_json" : null, bracketArrays: includeResponseMetadata);
+            defaultFormat: emulate ? batchResponseFormat : null, bracketArrays: includeResponseMetadata);
         AddFile(form, "file", new MemoryStream(bytes, writable: false), mime, $"audio.{ext}");
         using var response = await SendAsync(form, headers, ct);
         yield return new TranscriptionStreamStartPart();
