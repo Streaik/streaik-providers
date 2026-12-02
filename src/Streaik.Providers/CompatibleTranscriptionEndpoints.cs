@@ -1,14 +1,17 @@
+using System.Net;
 using System.Runtime.CompilerServices;
+using System.Text;
 using System.Text.Json;
 using Microsoft.AspNetCore.Http;
+using Streaik.Core.Models;
 using Streaik.Vercel.Models;
 using static Streaik.Providers.MediaHttp;
 
 namespace Streaik.Providers;
 
-internal sealed class CompatibleTranscriptionEndpoints(IHttpClientFactory clients, IProviderCredentials credentials, string id)
+internal sealed class CompatibleTranscriptionEndpoints(IHttpClientFactory clients, IProviderCredentials credentials, string id,
+    string path = "v1/audio/transcriptions", string? batchOnlyModel = null, bool includeResponseMetadata = false)
 {
-    private const string Path = "v1/audio/transcriptions";
     private const int MaxAudioBytes = 25 * 1024 * 1024;
     private static readonly HashSet<string> Controls = new(StringComparer.OrdinalIgnoreCase) { "model", "file", "stream" };
 
@@ -28,25 +31,42 @@ internal sealed class CompatibleTranscriptionEndpoints(IHttpClientFactory client
         }
 
         var file = request.Files.GetFile("file") ?? throw new ProviderRequestException("'file' is required.");
-        using var form = Form(model, NativeMediaOptions.Read(id, options, Controls), stream: request["stream"] == "true");
+        var stream = request["stream"] == "true";
+        var emulate = stream && IsBatchOnly(model);
+        using var form = Form(model, NativeMediaOptions.Read(id, options, Controls), stream: stream && !emulate);
         AddFile(form, "file", file);
-        return await SendAsync(form, headers, ct);
+        var upstream = await SendAsync(form, headers, ct);
+        if (!emulate) return upstream;
+
+        using (upstream)
+        {
+            var text = upstream.Content.Headers.ContentType?.MediaType == "text/plain"
+                ? await upstream.Content.ReadAsStringAsync(ct)
+                : TranscriptText(await NativeHttp.ReadAsync<JsonElement>(upstream, Json, ct));
+            var delta = text.Length > 0 ? Event(new OpenAITranscriptionTextDelta { Delta = text }) : "";
+            return new(HttpStatusCode.OK) { Content = new StringContent(delta + Event(new OpenAITranscriptionTextDone { Text = text }), Encoding.UTF8, "text/event-stream") };
+        }
+
+        static string Event<T>(T value) => $"data: {JsonSerializer.Serialize(value, Json)}\n\n";
     }
 
     public async Task<TranscriptionResponse> TranscribeAsync(string model, Stream audio, string mediaType, string fileName, string? language,
         IReadOnlyDictionary<string, JsonElement>? options, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
     {
         var fields = NativeMediaOptions.Read(id, options, Controls);
-        if (!string.IsNullOrWhiteSpace(language)) fields["language"] = JsonSerializer.SerializeToElement(language);
-        using var form = Form(model, fields, stream: false, defaultFormat: "verbose_json");
+        if (!string.IsNullOrWhiteSpace(language)) NativeMediaOptions.Set(fields, "language", language);
+        using var form = Form(model, fields, stream: false, defaultFormat: "verbose_json", bracketArrays: includeResponseMetadata);
         AddFile(form, "file", audio, mediaType, fileName);
         using var response = await SendAsync(form, headers, ct);
         var body = await NativeHttp.ReadAsync<JsonElement>(response, Json, ct);
-        return new() { Text = String(body, "text") ?? throw new JsonException("Missing transcription text."),
+        var result = new TranscriptionResponse { Text = TranscriptText(body),
             Language = String(body, "language"), DurationInSeconds = Number(body, "duration"),
             Segments = Array(Property(body, "segments")).Select(part => new TranscriptionSegment { Text = String(part, "text") ?? "",
                 StartSecond = Number(part, "start") ?? 0, EndSecond = Number(part, "end") ?? 0 }).ToArray(),
             ProviderMetadata = NativeMediaOptions.Metadata(id, body) };
+        if (includeResponseMetadata)
+            result.Response = new() { ModelId = model, Body = body, Timestamp = DateTime.UtcNow, Headers = NativeHttp.SafeResponseMetadataHeaders(response) };
+        return result;
     }
 
     public async IAsyncEnumerable<StreamingTranscriptionPart> StreamAsync(StreamingTranscriptionRequest request,
@@ -66,11 +86,23 @@ internal sealed class CompatibleTranscriptionEndpoints(IHttpClientFactory client
         catch (FormatException) { throw new ProviderRequestException("Invalid base64 audio."); }
         if (bytes.Length is 0 or > MaxAudioBytes) throw new ProviderRequestException("Invalid audio length.", 413);
 
-        using var form = Form(request.Model, NativeMediaOptions.ReadScoped(id, request.ProviderOptions, Controls), stream: true);
+        var emulate = IsBatchOnly(request.Model);
+        using var form = Form(request.Model, NativeMediaOptions.ReadScoped(id, request.ProviderOptions, Controls), stream: !emulate,
+            defaultFormat: emulate ? "verbose_json" : null, bracketArrays: includeResponseMetadata);
         AddFile(form, "file", new MemoryStream(bytes, writable: false), mime, $"audio.{ext}");
         using var response = await SendAsync(form, headers, ct);
         yield return new TranscriptionStreamStartPart();
-        yield return new TranscriptionResponseMetadataPart { Timestamp = DateTime.UtcNow, ModelId = request.Model };
+        yield return new TranscriptionResponseMetadataPart { Timestamp = DateTime.UtcNow, ModelId = request.Model,
+            Headers = includeResponseMetadata ? NativeHttp.SafeResponseMetadataHeaders(response) : null };
+        if (emulate)
+        {
+            var body = await NativeHttp.ReadAsync<JsonElement>(response, Json, ct);
+            var text = TranscriptText(body);
+            if (request.IncludeRawChunks == true) yield return new TranscriptionRawPart { RawValue = body };
+            if (text.Length > 0) yield return new TranscriptionDeltaPart { Delta = text };
+            yield return new TranscriptionFinishPart { Text = text, ProviderMetadata = NativeMediaOptions.Metadata(id, body) };
+            yield break;
+        }
         await foreach (var part in NativeHttp.ReadSseAsync<JsonElement>(response, Json, part => String(part, "type") is "transcript.text.done" or "error", ct))
         {
             if (request.IncludeRawChunks == true) yield return new TranscriptionRawPart { RawValue = part };
@@ -78,7 +110,10 @@ internal sealed class CompatibleTranscriptionEndpoints(IHttpClientFactory client
             {
                 case "transcript.text.delta": yield return new TranscriptionDeltaPart { Delta = String(part, "delta") ?? "" }; break;
                 case "transcript.text.done":
-                    yield return new TranscriptionFinishPart { Text = String(part, "text") ?? throw new JsonException("Missing transcription text.") };
+                    yield return new TranscriptionFinishPart { Text = TranscriptText(part),
+                        ProviderMetadata = includeResponseMetadata ? NativeMediaOptions.Metadata(id, part) : null,
+                        Usage = includeResponseMetadata && Property(part, "usage") is { ValueKind: JsonValueKind.Object } usage
+                            ? usage.EnumerateObject().ToDictionary(property => property.Name, property => property.Value) : null };
                     yield break;
                 case "error": throw new IOException("Provider transcription stream failed.");
             }
@@ -89,10 +124,11 @@ internal sealed class CompatibleTranscriptionEndpoints(IHttpClientFactory client
     private async Task<HttpResponseMessage> SendAsync(MultipartFormDataContent form, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
     {
         using var client = clients.CreateClient(id);
-        return await MediaHttp.SendAsync(client, HttpMethod.Post, Path, form, "Bearer", RequiredKey(credentials, id), headers, ct);
+        return await MediaHttp.SendAsync(client, HttpMethod.Post, path, form, "Bearer", RequiredKey(credentials, id), headers, ct);
     }
 
-    private static MultipartFormDataContent Form(string model, Dictionary<string, JsonElement> fields, bool stream, string? defaultFormat = null)
+    private static MultipartFormDataContent Form(string model, Dictionary<string, JsonElement> fields, bool stream,
+        string? defaultFormat = null, bool bracketArrays = false)
     {
         var form = new MultipartFormDataContent();
         try
@@ -107,8 +143,11 @@ internal sealed class CompatibleTranscriptionEndpoints(IHttpClientFactory client
             foreach (var (name, value) in fields)
             {
                 if (value.ValueKind is JsonValueKind.Null or JsonValueKind.Undefined) continue;
-                if (value.ValueKind == JsonValueKind.Array && name is "timestamp_granularities" or "timestamp_granularities[]")
-                    foreach (var item in value.EnumerateArray()) Add(name, item);
+                if (value.ValueKind == JsonValueKind.Array && (bracketArrays || name is "timestamp_granularities" or "timestamp_granularities[]"))
+                {
+                    var field = bracketArrays && !name.EndsWith("[]", StringComparison.Ordinal) ? name + "[]" : name;
+                    foreach (var item in value.EnumerateArray()) Add(field, item);
+                }
                 else Add(name, value);
             }
             return form;
@@ -120,4 +159,11 @@ internal sealed class CompatibleTranscriptionEndpoints(IHttpClientFactory client
 
     private static double? Number(JsonElement body, string name)
         => Property(body, name) is { ValueKind: JsonValueKind.Number } n ? n.GetDouble() : null;
+
+    private bool IsBatchOnly(string model) => batchOnlyModel is not null && model.Equals(batchOnlyModel, StringComparison.OrdinalIgnoreCase);
+
+    private static string TranscriptText(JsonElement body) => String(body, "text")
+        ?? (Property(body, "segments").ValueKind == JsonValueKind.Array
+            ? string.Join(" ", Array(Property(body, "segments")).Select(part => String(part, "text")).Where(text => !string.IsNullOrWhiteSpace(text)))
+            : throw new JsonException("Missing transcription text."));
 }

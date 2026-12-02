@@ -37,6 +37,9 @@ public static class CompatibleChatProviderRegistration
     public static IServiceCollection AddAskCodi(this IServiceCollection services)
         => Add<AskCodi>(services, "askcodi", "https://api.askcodi.com/v1/");
 
+    public static IServiceCollection AddDedalusLabs(this IServiceCollection services)
+        => Add<DedalusLabs>(services, "dedaluslabs", "https://api.dedaluslabs.ai/v1/");
+
     public static IServiceCollection AddCailos(this IServiceCollection services)
         => Add<Cailos>(services, "cailos", "https://cailos.com/v1/");
 
@@ -130,6 +133,18 @@ public static class CompatibleChatProviderRegistration
         : CompatibleChatEmbeddingProvider(clients, credentials, "aiapiworld", "");
     private sealed class AskCodi(IHttpClientFactory clients, IProviderCredentials credentials)
         : CompatibleChatProvider(clients, credentials, "askcodi"), INativeChatOptionsProvider;
+    private sealed class DedalusLabs(IHttpClientFactory clients, IProviderCredentials credentials)
+        : CompatibleChatProvider(clients, credentials, "dedaluslabs"), INativeChatOptionsProvider
+    {
+        public override async IAsyncEnumerable<Model> ListModelsAsync([EnumeratorCancellation] CancellationToken ct)
+        {
+            await foreach (var model in base.ListModelsAsync(ct))
+            {
+                if (model.Type == "model") model.Type = "language";
+                yield return model;
+            }
+        }
+    }
     private sealed class Cailos(IHttpClientFactory clients, IProviderCredentials credentials)
         : CompatibleChatProvider(clients, credentials, "cailos"), INativeChatOptionsProvider;
     private sealed class Brainiall(IHttpClientFactory clients, IProviderCredentials credentials)
