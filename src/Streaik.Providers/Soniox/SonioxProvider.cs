@@ -83,6 +83,9 @@ internal sealed partial class SonioxProvider(IHttpClientFactory clients, IProvid
     public async Task<RealtimeTokenResponse> CreateRealtimeTokenAsync(string model, RealtimeTokenRequest request,
         IReadOnlyDictionary<string, string> headers, CancellationToken ct)
     {
+        if (!model.StartsWith("stt-rt-", StringComparison.Ordinal))
+            throw new ProviderRequestException("Select a Soniox realtime transcription model.");
+        RealtimeOptions.ValidateNativeConfig(request.SessionConfig);
         var options = NativeMediaOptions.Read(Id, ScopedOptions(request.SessionConfig?.ProviderOptions), NoReservedOptions);
         var expirySeconds = OptionInt(options, "expires_in_seconds", 3600) ?? 1800;
         var duration = OptionInt(options, "max_session_duration_seconds", 18000);
@@ -96,9 +99,10 @@ internal sealed partial class SonioxProvider(IHttpClientFactory clients, IProvid
         var payload = new { usage_type = "transcribe_websocket", expires_in_seconds = expirySeconds,
             client_reference_id = reference, single_use = true, max_session_duration_seconds = duration };
         using var client = clients.CreateClient(Id);
+        var key = ApiKey();
         var raw = await JsonAsync<JsonElement>(client, HttpMethod.Post, "v1/auth/temporary-api-key", JsonContent.Create(payload, options: Json),
-            "Bearer", ApiKey(), headers, ct);
-        if (String(raw, "api_key") is not { Length: > 0 } token) throw new JsonException("Soniox returned no temporary API key.");
+            "Bearer", key, headers, ct);
+        var token = RealtimeOptions.Required(raw, "api_key", key);
         var expires = DateTimeOffset.TryParse(String(raw, "expires_at"), CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var expiry)
             ? expiry : DateTimeOffset.UtcNow.AddSeconds(expirySeconds);
         return new() { Token = token, Url = "wss://stt-rt.soniox.com/transcribe-websocket", ExpiresAt = expires.ToUnixTimeSeconds() };
