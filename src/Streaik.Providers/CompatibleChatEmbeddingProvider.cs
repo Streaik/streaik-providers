@@ -14,7 +14,7 @@ internal abstract class CompatibleChatEmbeddingProvider(IHttpClientFactory clien
         using var client = CreateClient();
         PrepareCompatibleRequest(request);
         return await NativeHttp.PostAsync<Dictionary<string, JsonElement>, ChatCompletion>(client, CompatiblePath("chat/completions"),
-            NativeOptionsPayload.Build(request, ProviderId, Json, false), Bearer(ApiKey()), headers, Json, ct);
+            ChatPayload(request, false), Bearer(ApiKey()), headers, Json, ct);
     }
 
     public override async IAsyncEnumerable<ChatCompletionUpdate> StreamChatAsync(ChatCompletionOptions request,
@@ -23,9 +23,12 @@ internal abstract class CompatibleChatEmbeddingProvider(IHttpClientFactory clien
         using var client = CreateClient();
         PrepareCompatibleRequest(request);
         await foreach (var part in NativeHttp.StreamAsync<Dictionary<string, JsonElement>, ChatCompletionUpdate>(client, CompatiblePath("chat/completions"),
-            NativeOptionsPayload.Build(request, ProviderId, Json, true), Bearer(ApiKey()), headers, Json,
+            ChatPayload(request, true), Bearer(ApiKey()), headers, Json,
             part => part.AdditionalProperties?.ContainsKey("error") == true, ct)) yield return part;
     }
+
+    protected virtual Dictionary<string, JsonElement> ChatPayload(ChatCompletionOptions request, bool stream)
+        => NativeOptionsPayload.Build(request, ProviderId, Json, stream);
 
     public async Task<OpenAIEmbeddingResponse> EmbedAsync(OpenAIEmbeddingRequest request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
         => (await EmbedWithMetadataAsync(request, headers, ct)).Result;

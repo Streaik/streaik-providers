@@ -31,6 +31,12 @@ public static class CompatibleChatProviderRegistration
     public static IServiceCollection AddAiApiWorld(this IServiceCollection services)
         => Add<AiApiWorld>(services, "aiapiworld", "https://aiapi.world/v1/");
 
+    public static IServiceCollection AddAndyAPI(this IServiceCollection services)
+        => Add<AndyAPI>(services, "andyapi", "https://andy.mindcraft-ce.com/api/v1/");
+
+    public static IServiceCollection AddARWriter(this IServiceCollection services)
+        => Add<ARWriter>(services, "arwriter", "https://api.arwriter.ai/v1/");
+
     public static IServiceCollection AddCometAPI(this IServiceCollection services)
         => Add<CometApiProvider>(services, "cometapi", "https://api.cometapi.com/v1/", "anthropic-version", "anthropic-beta");
 
@@ -131,6 +137,30 @@ public static class CompatibleChatProviderRegistration
         : CompatibleChatEmbeddingProvider(clients, credentials, "apiyi", "");
     private sealed class AiApiWorld(IHttpClientFactory clients, IProviderCredentials credentials)
         : CompatibleChatEmbeddingProvider(clients, credentials, "aiapiworld", "");
+    private sealed class AndyAPI(IHttpClientFactory clients, IProviderCredentials credentials)
+        : CompatibleChatProvider(clients, credentials, "andyapi"), INativeChatOptionsProvider
+    {
+        protected override bool HasPublicCatalog => true;
+        protected override Action<HttpRequestHeaders> ChatAuth()
+            => ConfiguredApiKey() is { } key && !string.IsNullOrWhiteSpace(key) ? Bearer(key) : static _ => { };
+
+        protected override async Task<JsonElement> FetchModelsAsync(string key, CancellationToken ct)
+        {
+            using var client = CreateClient();
+            return await NativeHttp.GetAsync<JsonElement>(client, "models", static _ => { }, ct);
+        }
+
+        protected override void PrepareCompatibleRequest(ChatCompletionOptions request)
+        {
+            base.PrepareCompatibleRequest(request);
+            foreach (var message in request.Messages)
+                if (message.Content is { Kind: ChatMessageContentKind.Parts, Parts: { } parts }
+                    && parts.All(part => part is ChatMessageTextPart))
+                    message.Content = ChatMessageContentExtensions.ToText(message.Content)!;
+        }
+    }
+    private sealed class ARWriter(IHttpClientFactory clients, IProviderCredentials credentials)
+        : CompatibleChatProvider(clients, credentials, "arwriter"), INativeChatOptionsProvider;
     private sealed class AskCodi(IHttpClientFactory clients, IProviderCredentials credentials)
         : CompatibleChatProvider(clients, credentials, "askcodi"), INativeChatOptionsProvider;
     private sealed class DedalusLabs(IHttpClientFactory clients, IProviderCredentials credentials)
@@ -263,6 +293,7 @@ internal abstract class CompatibleChatProvider(IHttpClientFactory clients, IProv
     protected string ProviderId => id;
     protected string CompatiblePath(string endpoint) => chatPrefix + endpoint;
     protected virtual string ChatEndpointPath => CompatiblePath("chat/completions");
+    protected virtual bool HasPublicCatalog => false;
 
     public virtual async Task<ChatCompletion> CompleteChatAsync(ChatCompletionOptions request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
     {
@@ -295,8 +326,8 @@ internal abstract class CompatibleChatProvider(IHttpClientFactory clients, IProv
     public virtual async IAsyncEnumerable<Model> ListModelsAsync([EnumeratorCancellation] CancellationToken ct)
     {
         var key = credentials.GetApiKey(id);
-        if (string.IsNullOrWhiteSpace(key)) yield break;
-        var result = await FetchModelsAsync(key, ct);
+        if (string.IsNullOrWhiteSpace(key) && !HasPublicCatalog) yield break;
+        var result = await FetchModelsAsync(key ?? "", ct);
         // Together uses a bare array; the others use the OpenAI-style data envelope.
         foreach (var item in Array(result.ValueKind == JsonValueKind.Array ? result : Property(result, "data")))
         {
