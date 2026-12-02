@@ -1,5 +1,8 @@
 using System.Net.Http.Json;
+using System.Runtime.CompilerServices;
 using System.Text.Json;
+using System.Text.Json.Nodes;
+using Microsoft.AspNetCore.Http;
 using Streaik.OpenAI.Models;
 using static Streaik.Providers.MediaHttp;
 
@@ -7,6 +10,61 @@ namespace Streaik.Providers;
 
 internal static class CompatibleImageGeneration
 {
+    internal static async Task<string> DataImageAsync(IFormFile file, CancellationToken ct)
+    {
+        using var input = file.OpenReadStream();
+        var mime = System.Net.Http.Headers.MediaTypeHeaderValue.TryParse(file.ContentType, out var type)
+            && type.MediaType is { } mediaType && mediaType.StartsWith("image/", StringComparison.OrdinalIgnoreCase) ? mediaType : "image/png";
+        return $"data:{mime};base64,{await BoundedBase64Async(input, 25 * 1024 * 1024, ct)}";
+    }
+
+    internal static async IAsyncEnumerable<JsonElement> CompleteBatchAsync(Task<OpenAIImagesResponse> pending, bool edit,
+        [EnumeratorCancellation] CancellationToken ct)
+    {
+        var result = await pending;
+        foreach (var image in result.Data ?? [])
+        {
+            ct.ThrowIfCancellationRequested();
+            yield return NativeMediaOptions.CompletedImage(new()
+            {
+                Data = [image], Created = result.Created, Background = result.Background, OutputFormat = result.OutputFormat,
+                Quality = result.Quality, Size = result.Size, Usage = result.Usage, AdditionalProperties = result.AdditionalProperties
+            }, edit);
+        }
+    }
+
+    internal static OpenAIImagesResponse ReadInlineResult(JsonElement body, string provider, string fallbackFormat, JsonObject? native = null)
+    {
+        var result = body.Deserialize<OpenAIImagesResponse>(Json) ?? throw new JsonException("Missing image response.");
+        result.Data = (result.Data ?? []).Where(item => !string.IsNullOrWhiteSpace(item?.B64Json)).ToList();
+        if (result.Data.Count == 0) throw new JsonException("The provider returned no inline images.");
+#pragma warning disable CS0618 // Never expose provider URLs from these inline adapters.
+        foreach (var image in result.Data) image.Url = null;
+#pragma warning restore CS0618
+        result.OutputFormat ??= fallbackFormat;
+        if (Property(body, "created").ValueKind == JsonValueKind.Undefined)
+            result.Created = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+
+        if (native is null)
+        {
+            native = ToObject(body);
+            foreach (var item in native["data"]!.AsArray().OfType<JsonObject>())
+            {
+                item.Remove("b64_json");
+                item.Remove("url");
+            }
+        }
+        (result.AdditionalProperties ??= [])["providerMetadata"] = JsonSerializer.SerializeToElement(NativeMediaOptions.Metadata(provider, native), Json);
+        if (Property(body, "usage") is { ValueKind: JsonValueKind.Object } usage && result.Usage is { } mapped)
+        {
+            if (mapped.InputTokens is null && Property(usage, "prompt_tokens") is { ValueKind: JsonValueKind.Number } input && input.TryGetInt32(out var inputs))
+                mapped.InputTokens = inputs;
+            if (mapped.OutputTokens is null && Property(usage, "completion_tokens") is { ValueKind: JsonValueKind.Number } output && output.TryGetInt32(out var outputs))
+                mapped.OutputTokens = outputs;
+        }
+        return result;
+    }
+
     public static async Task<OpenAIImagesResponse> GenerateAsync(HttpClient client, string provider, string key,
         OpenAIImageGenerationRequest request, IReadOnlyDictionary<string, string> headers, CancellationToken ct,
         string path = "v1/images/generations")
