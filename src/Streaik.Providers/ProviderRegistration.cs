@@ -61,9 +61,12 @@ public static class ProviderServiceCollectionExtensions
     }
 
     internal static void AddClient(IServiceCollection services, string id, string address)
+        => AddClient(services, id, (_, client) => client.BaseAddress = new Uri(address));
+
+    internal static void AddClient(IServiceCollection services, string id, Action<IServiceProvider, HttpClient> configure)
     {
         services.TryAddScoped<IProviderCredentials, ConfigurationProviderCredentials>();
-        services.AddHttpClient(id, client => client.BaseAddress = new Uri(address))
+        services.AddHttpClient(id, configure)
             .ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler { UseCookies = false, AllowAutoRedirect = false });
     }
 

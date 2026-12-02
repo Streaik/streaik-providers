@@ -8,14 +8,14 @@ using Streaik.Responses.Streaming;
 namespace Streaik.Providers;
 
 internal class BearerTextEndpoints(IHttpClientFactory clients, IProviderCredentials credentials, string id, bool allowAnonymous = false,
-    string prefix = "", string? defaultAnthropicVersion = null, string messagesPath = "messages")
+    string prefix = "", string? defaultAnthropicVersion = null, string messagesPath = "messages", string responsesPath = "responses")
     : IResponsesProvider, IMessagesProvider, INativeChatOptionsProvider
 {
     public Task<ResponseResult> CreateResponseAsync(ResponseRequest request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
-        => PostAsync<ResponseRequest, ResponseResult>("responses", request, headers, ResponseJson.Default, ct);
+        => PostAsync<ResponseRequest, ResponseResult>(responsesPath, request, headers, ResponseJson.Default, ct);
 
     public IAsyncEnumerable<ResponseStreamPart> StreamResponseAsync(ResponseRequest request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
-        => StreamAsync<ResponseRequest, ResponseStreamPart>("responses", request, headers, ResponseJson.Default,
+        => StreamAsync<ResponseRequest, ResponseStreamPart>(responsesPath, request, headers, ResponseJson.Default,
             part => part.Type is "response.completed" or "response.failed" or "response.incomplete" or "error", ct);
 
     public Task<MessagesResponse> CreateMessageAsync(MessagesRequest request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
