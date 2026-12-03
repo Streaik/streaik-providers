@@ -71,16 +71,9 @@ public sealed partial class CopilotProvider
         if (request.Tools?.Count > 0 || request.ToolChoice is not (null or "none" or "auto")
             || request.Reasoning is not null || request.ResponseFormat is not null) throw Unsupported();
         var options = ReadOptions(request.ProviderMetadata);
-        var messages = request.Messages;
+        var messages = request.Messages ?? [];
         var latestPrompt = messages.FindLastIndex(message => message.Role == Role.user);
-        // Only replay the last assistant reply before this prompt; switching models starts a new Graph thread.
-        if (options.Continuation is null && latestPrompt > 0
-            && messages.Take(latestPrompt).LastOrDefault(message => message.Role == Role.assistant)?.Metadata is { } metadata
-            && metadata.GetValueOrDefault("model") is JsonElement { ValueKind: JsonValueKind.String } previous && previous.GetString() == ModelId
-            && metadata.GetValueOrDefault("providerMetadata") is JsonElement { ValueKind: JsonValueKind.Object } providers
-            && providers.TryGetProperty(Id, out var copilot) && copilot.ValueKind == JsonValueKind.Object
-            && copilot.TryGetProperty("continuation", out var reference))
-            options = options with { Continuation = ReadReference(reference) };
+        if (options.Continuation is null) options = options with { Continuation = VercelContinuation(messages, latestPrompt) };
 
         return BuildPrompt(model, messages.Select((message, index) =>
         {
@@ -89,6 +82,36 @@ public sealed partial class CopilotProvider
             return (message.Role.ToString(), string.Join("\n", message.Parts.OfType<TextUIPart>().Select(part => part.Text)));
         }), options);
     }
+
+    private static string? VercelContinuation(List<UIMessage> messages, int latestPrompt)
+    {
+        for (var index = latestPrompt - 1; index >= 0; index--)
+        {
+            var message = messages[index];
+            if (message.Role != Role.assistant) continue;
+            var metadata = message.Metadata;
+            // A different model starts a new thread. A failed Copilot answer may have no finish
+            // metadata, so keep looking for a completed reference or the earlier creation receipt.
+            if (metadata?.GetValueOrDefault("model") is not JsonElement { ValueKind: JsonValueKind.String } model
+                || model.GetString() != ModelId) break;
+            if (metadata.GetValueOrDefault("providerMetadata") is JsonElement { ValueKind: JsonValueKind.Object } providers
+                && providers.TryGetProperty(Id, out var copilot) && copilot.ValueKind == JsonValueKind.Object
+                && copilot.TryGetProperty("continuation", out var reference)) return ReadReference(reference);
+            var receipt = message.Parts.OfType<ToolInvocationPart>().LastOrDefault(tool => IsCreationActivity(tool)
+                && tool is { State: "output-available", Approval: null });
+            if (receipt is not null)
+            {
+                if (receipt.Output is JsonElement { ValueKind: JsonValueKind.Object } output && output.TryGetProperty("continuation", out reference))
+                    return ReadReference(reference);
+                throw new ProviderRequestException("Invalid Microsoft 365 Copilot continuation reference.");
+            }
+        }
+        return null;
+    }
+
+    internal static bool IsCreationActivity(UIMessagePart part) => part is ToolInvocationPart { ProviderExecuted: true } tool
+        && tool.ToolCallId?.StartsWith(CreationCallPrefix, StringComparison.Ordinal) == true
+        && (tool.Type == $"tool-{CreationTool}" || tool.Type == "dynamic-tool" && tool.ToolName == CreationTool);
 
     private static Prompt BuildPrompt(string? model, IEnumerable<(string Role, string Text)> messages, Options options, string? instructions = null)
     {

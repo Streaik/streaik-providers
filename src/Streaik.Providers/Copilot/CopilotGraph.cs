@@ -1,10 +1,11 @@
 using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
-using System.Net.ServerSentEvents;
 using System.Runtime.CompilerServices;
+using System.Text;
 using System.Text.Json;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using Streaik.OpenAI.Models;
 
 namespace Streaik.Providers.Copilot;
@@ -27,12 +28,15 @@ public static class CopilotRegistration
     }
 }
 
-public sealed partial class CopilotProvider(IHttpClientFactory clients, ICopilotDelegation delegation) :
+public sealed partial class CopilotProvider(IHttpClientFactory clients, ICopilotDelegation delegation, ILogger<CopilotProvider> logger) :
     IModelListingProvider, IChatCompletionsProvider, IResponsesProvider, IMessagesProvider
 {
     public const string Id = "copilot";
     private const string ModelId = "copilot/copilot";
     private const string Conversations = "https://graph.microsoft.com/beta/copilot/conversations";
+    private const string CreationTool = "create_conversation", CreationTitle = "Create Copilot conversation";
+    private const string CreationCallPrefix = "copilot_create_";
+    private const string ActivityKey = "streaik_copilot_activity";
     private static readonly JsonSerializerOptions Json = JsonSerializerOptions.Web;
 
     public async IAsyncEnumerable<Model> ListModelsAsync([EnumeratorCancellation] CancellationToken ct)
@@ -48,7 +52,8 @@ public sealed partial class CopilotProvider(IHttpClientFactory clients, ICopilot
     private sealed record Conversation(string Id, int TurnCount = 0, string? LastAssistantId = null);
     private sealed record Source(string Url, string Title);
     private sealed record Answer(string Text, Source[] Sources, string Continuation);
-    private sealed record Update(string? Delta = null, Answer? Completed = null);
+    private sealed record ConversationActivity(string CallId, string Continuation);
+    private sealed record Update(string? Delta = null, Answer? Completed = null, ConversationActivity? Created = null);
 
     private async IAsyncEnumerable<Update> SendTurnAsync(Prompt prompt, bool stream, [EnumeratorCancellation] CancellationToken ct)
     {
@@ -65,6 +70,7 @@ public sealed partial class CopilotProvider(IHttpClientFactory clients, ICopilot
             var id = String(result, "id");
             if (string.IsNullOrWhiteSpace(id) || id is "." or ".." || id.Length > 1024) throw InvalidGraphReply();
             thread = new(id);
+            yield return new(Created: new(CreationCallPrefix + Guid.NewGuid().ToString("N"), Protect(thread)));
         }
 
         var body = new Dictionary<string, object> { ["message"] = new { text = prompt.Text },
@@ -86,36 +92,49 @@ public sealed partial class CopilotProvider(IHttpClientFactory clients, ICopilot
         await using var input = await response.Content.ReadAsStreamAsync(ct);
         var emitted = "";
         Snapshot? terminal = null;
-        await foreach (var frame in SseParser.Create(input).EnumerateAsync(ct))
+        string? assistantId = null;
+        var frames = 0;
+        // A creation receipt tells us the thread, but not whether a previously interrupted
+        // turn was committed upstream. Wait for the new committed pair instead of replaying a draft.
+        var recovering = prompt.Options.Continuation is not null && thread.TurnCount == 0;
+        await foreach (var frame in ReadGraphEventsAsync(input, ct))
         {
-            if (frame.EventType == "error") throw InvalidGraphReply();
-            if (frame.Data is "[DONE]") break;
-            using var json = ParseJson(frame.Data);
-            if (ReadSnapshot(json.RootElement, thread, prompt.Text) is not { } snapshot) continue;
+            frames++;
+            if (frame.Type == "error") throw InvalidStream("upstream_error_event", frames);
+            if (frame.Data.Trim() is "[DONE]") break;
+            if (string.IsNullOrWhiteSpace(frame.Data)) continue;
+            using var json = ParseJson(frame.Data, frames);
+            if (json.RootElement.ValueKind == JsonValueKind.Object && json.RootElement.TryGetProperty("error", out _))
+                throw InvalidStream("upstream_error_payload", frames);
+            if (ReadSnapshot(json.RootElement, thread, prompt.Text, assistantId) is not { } snapshot) continue;
             if (snapshot.IsFinal) terminal = snapshot;
+            else if (terminal is not null || recovering) continue;
             if (snapshot.Text.StartsWith(emitted, StringComparison.Ordinal) && snapshot.Text.Length > emitted.Length)
             {
                 var previous = emitted.Length;
                 emitted = snapshot.Text;
+                assistantId ??= snapshot.AssistantId;
                 yield return new(Delta: emitted[previous..]);
             }
         }
 
-        // Graph ends a successful stream with the committed user/assistant pair, not a finish reason.
-        // A truncated stream or a final rewrite cannot be represented as a successful append-only answer.
-        if (terminal is null || terminal.Text != emitted) throw InvalidGraphReply();
-        yield return new(Completed: Complete(thread, terminal));
+        // EOF can terminate a committed snapshot, but does not commit an intermediate answer on its own.
+        if (terminal is null) throw InvalidStream("missing_committed_snapshot", frames);
+        if (terminal.Text.TrimEnd() != emitted.TrimEnd()) throw InvalidStream("rewritten_answer", frames);
+        yield return new(Completed: Complete(thread, terminal with { Text = emitted }));
     }
 
+    private string Protect(Conversation thread) => delegation.ProtectConversation(JsonSerializer.Serialize(thread, Json));
+
     private Answer Complete(Conversation thread, Snapshot snapshot) => new(snapshot.Text, snapshot.Sources,
-        delegation.ProtectConversation(JsonSerializer.Serialize(new Conversation(thread.Id, snapshot.TurnCount, snapshot.AssistantId), Json)));
+        Protect(new Conversation(thread.Id, snapshot.TurnCount, snapshot.AssistantId)));
 
     private Conversation RestoreConversation(string reference)
     {
         var state = delegation.UnprotectConversation(reference);
         try
         {
-            if (JsonSerializer.Deserialize<Conversation>(state, Json) is { Id: { Length: > 0 and <= 1024 } id, TurnCount: > 0 } thread
+            if (JsonSerializer.Deserialize<Conversation>(state, Json) is { Id: { Length: > 0 and <= 1024 } id, TurnCount: >= 0 } thread
                 && !string.IsNullOrWhiteSpace(id) && id is not ("." or "..")) return thread;
         }
         catch (JsonException) { }
@@ -143,22 +162,30 @@ public sealed partial class CopilotProvider(IHttpClientFactory clients, ICopilot
 
     private sealed record Snapshot(string Text, string? AssistantId, int TurnCount, bool IsFinal, Source[] Sources);
 
-    private static Snapshot? ReadSnapshot(JsonElement result, Conversation thread, string prompt)
+    private static Snapshot? ReadSnapshot(JsonElement result, Conversation thread, string prompt, string? currentAssistantId = null)
     {
         if (result.ValueKind != JsonValueKind.Object || result.TryGetProperty("error", out _)
             || String(result, "id") is { } id && id != thread.Id) throw InvalidGraphReply();
         if (!result.TryGetProperty("messages", out var messages) || messages.ValueKind != JsonValueKind.Array) return null;
         var items = messages.EnumerateArray().ToArray();
+        if (items.Length == 0) return null;
         var count = result.TryGetProperty("turnCount", out var turns) && turns.ValueKind == JsonValueKind.Number && turns.TryGetInt32(out var value) ? value : 0;
-        var final = count > thread.TurnCount && items.Length >= 2 && String(items[^2], "text") == prompt;
-        if (!final && (items.Length != 1 || count != 0 || String(items[0], "text") == prompt)) return null;
         var assistant = items[^1];
         var assistantId = String(assistant, "id");
         if (assistantId is not null && assistantId == thread.LastAssistantId || String(assistant, "role") is "user" or "system") return null;
         var text = String(assistant, "text");
         if (string.IsNullOrEmpty(text)) return null;
+        var sameAssistant = currentAssistantId is not null && assistantId == currentAssistantId;
+        var pair = items.Length >= 2 && (MatchesPrompt(String(items[^2], "text"), prompt)
+            || String(items[^2], "role") == "user" && String(assistant, "role") == "assistant");
+        var final = count > thread.TurnCount && (sameAssistant || pair);
+        if (!final && (items.Length != 1 || count != 0 || MatchesPrompt(text, prompt)
+            || currentAssistantId is not null && assistantId is not null && !sameAssistant)) return null;
         return new(text, assistantId, count, final, final ? Sources(assistant) : []);
     }
+
+    private static bool MatchesPrompt(string? echo, string prompt) => echo is not null
+        && echo.ReplaceLineEndings("\n").Trim().Equals(prompt.ReplaceLineEndings("\n").Trim(), StringComparison.Ordinal);
 
     private static Source[] Sources(JsonElement assistant)
     {
@@ -190,10 +217,41 @@ public sealed partial class CopilotProvider(IHttpClientFactory clients, ICopilot
         catch (JsonException) { throw InvalidGraphReply(); }
     }
 
-    private static JsonDocument ParseJson(string data)
+    private async IAsyncEnumerable<(string Type, string Data)> ReadGraphEventsAsync(Stream input, [EnumeratorCancellation] CancellationToken ct)
+    {
+        using var reader = new StreamReader(input, leaveOpen: true);
+        var data = new StringBuilder();
+        var type = "";
+        while (await reader.ReadLineAsync(ct) is { } line)
+        {
+            if (line.Length == 0)
+            {
+                if (data.Length > 0 || type == "error") yield return (type, data.ToString());
+                type = "";
+                data.Clear();
+                continue;
+            }
+            if (line.StartsWith("event:", StringComparison.Ordinal)) type = line[6..].TrimStart(' ');
+            if (!line.StartsWith("data:", StringComparison.Ordinal)) continue;
+            if ((long)data.Length + line.Length > 16 * 1024 * 1024) throw InvalidStream("oversized_event", null);
+            if (data.Length > 0) data.Append('\n');
+            data.Append(line.AsSpan(line.Length > 5 && line[5] == ' ' ? 6 : 5));
+        }
+        // Microsoft Graph may close after the last event without a blank separator. Only a complete
+        // JSON snapshot can be committed; a truncated JSON frame still fails validation.
+        if (data.Length > 0 || type == "error") yield return (type, data.ToString());
+    }
+
+    private JsonDocument ParseJson(string data, int frames)
     {
         try { return JsonDocument.Parse(data); }
-        catch (JsonException) { throw InvalidGraphReply(); }
+        catch (JsonException) { throw InvalidStream("malformed_event", frames); }
+    }
+
+    private ProviderRequestException InvalidStream(string reason, int? frames)
+    {
+        logger.LogWarning("Microsoft 365 Copilot stream failed: {Reason}; Graph events read: {EventCount}.", reason, frames);
+        return InvalidGraphReply();
     }
 
     private static ProviderRequestException InvalidGraphReply() => new("Microsoft Graph did not return a valid Copilot turn.", 502);
