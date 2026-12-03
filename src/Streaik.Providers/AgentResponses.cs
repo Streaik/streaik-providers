@@ -1,0 +1,101 @@
+using System.Text.Json;
+using Streaik.Responses;
+using Streaik.Responses.Streaming;
+
+namespace Streaik.Providers;
+
+// Helpers for providers that expose a single agent turn through the Responses wire contract.
+internal sealed class AgentResponses(string model, string provider)
+{
+    private readonly string id = $"resp_{Guid.NewGuid():N}";
+    private readonly long created = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+    private readonly List<object> output = [];
+    private int sequence;
+
+    internal static string? LatestText(ResponseRequest request)
+    {
+        var choice = request.ToolChoice is JsonElement { ValueKind: JsonValueKind.String } value ? value.GetString() : request.ToolChoice as string;
+        if (request.Tools?.Any() == true || request.ToolChoice is not null && choice is not ("none" or "auto"))
+            throw new ProviderRequestException("This agent executes its configured tools, not client tools.", 422);
+        if (request.Input?.Items?.LastOrDefault() is { } last)
+        {
+            if (last is not ResponseInputMessage { Role: ResponseRole.User } message)
+                throw new ProviderRequestException("This agent requires a new user turn.");
+            return message.Content.Text ?? string.Join('\n', (message.Content.Parts ?? []).Select(part => part is InputTextPart text
+                ? text.Text : throw new ProviderRequestException("This agent accepts only text input.", 422)));
+        }
+        return request.Input?.Text;
+    }
+
+    internal static Dictionary<string, JsonElement> Options(ResponseRequest request, string provider)
+        => NativeMediaOptions.Read(provider, request.AdditionalProperties, new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+            { "model", "stream", "agent" });
+
+    internal ResponseCreated Created() => new() { SequenceNumber = sequence++, Response = Result("in_progress") };
+
+    internal ResponseResult Complete(object metadata, ResponseUsage? usage = null) => Result("completed", metadata, usage);
+
+    internal ResponseCompleted Finished(object metadata, ResponseUsage? usage = null)
+        => new() { SequenceNumber = sequence++, Response = Complete(metadata, usage) };
+
+    private ResponseResult Result(string status, object? metadata = null, ResponseUsage? usage = null) => new()
+    {
+        Id = id, Model = model, Status = status, CreatedAt = created, Usage = usage,
+        CompletedAt = status == "completed" ? DateTimeOffset.UtcNow.ToUnixTimeSeconds() : null,
+        Output = [.. output], AdditionalProperties = metadata is null ? null : new()
+        { ["providerMetadata"] = JsonSerializer.SerializeToElement(new Dictionary<string, object> { [provider] = metadata }, MediaHttp.Json) }
+    };
+
+    internal void Add(object item) => output.Add(item);
+
+    internal ResponseInputMessage Message(string text) => new()
+    {
+        Id = id + "_message", Role = ResponseRole.Assistant, Status = "completed",
+        Content = new ResponseMessageContent([new OutputTextPart(text)])
+    };
+
+    internal IEnumerable<ResponseStreamPart> StartText()
+    {
+        var item = Message("");
+        var index = output.Count;
+        output.Add(item);
+        yield return new ResponseOutputItemAdded { SequenceNumber = sequence++, OutputIndex = index,
+            Item = new() { Id = item.Id, Role = "assistant", Type = "message", Status = "in_progress" } };
+        yield return new ResponseContentPartAdded { SequenceNumber = sequence++, OutputIndex = index, ItemId = item.Id!, ContentIndex = 0,
+            Part = WirePart("") };
+    }
+
+    internal ResponseOutputTextDelta TextDelta(int index, string delta) => new()
+    { SequenceNumber = sequence++, Outputindex = index, ItemId = id + "_message", ContentIndex = 0, Delta = delta };
+
+    internal int NextIndex => output.Count;
+
+    internal IEnumerable<ResponseStreamPart> EndText(int index, string text)
+    {
+        var item = Message(text);
+        output[index] = item;
+        yield return new ResponseOutputTextDone { SequenceNumber = sequence++, Outputindex = index, ItemId = item.Id!, ContentIndex = 0, Text = text };
+        yield return new ResponseContentPartDone { SequenceNumber = sequence++, OutputIndex = index, ItemId = item.Id!, ContentIndex = 0, Part = WirePart(text) };
+        yield return new ResponseOutputItemDone { SequenceNumber = sequence++, OutputIndex = index, Item = WireItem(item) };
+    }
+
+    internal ResponseOutputItemAdded StartTool(ResponseMcpCallItem item)
+    {
+        var index = output.Count;
+        output.Add(item);
+        return new() { SequenceNumber = sequence++, OutputIndex = index, Item = WireItem(item) };
+    }
+
+    internal ResponseOutputItemDone EndTool(int index, ResponseMcpCallItem item)
+    {
+        output[index] = item;
+        return new() { SequenceNumber = sequence++, OutputIndex = index, Item = WireItem(item) };
+    }
+
+    private static ResponseStreamItem WireItem(ResponseInputItem item)
+        => JsonSerializer.SerializeToElement(item, ResponseJson.Default).Deserialize<ResponseStreamItem>(ResponseJson.Default)!;
+
+    private static ResponseStreamContentPart WirePart(string text)
+        => JsonSerializer.SerializeToElement<ResponseContentPart>(new OutputTextPart(text), ResponseJson.Default)
+            .Deserialize<ResponseStreamContentPart>(ResponseJson.Default)!;
+}
