@@ -1,0 +1,127 @@
+using System.Buffers.Binary;
+using System.Runtime.CompilerServices;
+using System.Text.Json;
+using Microsoft.Extensions.DependencyInjection;
+using Streaik.OpenAI.Models;
+using static Streaik.Providers.MediaHttp;
+using static Streaik.Providers.NativeMediaOptions;
+
+namespace Streaik.Providers;
+
+public static class TwelveLabsRegistration
+{
+    public static IServiceCollection AddTwelveLabs(this IServiceCollection services)
+    {
+        ProviderServiceCollectionExtensions.AddClient(services, "twelvelabs", "https://api.twelvelabs.io/v1.3/");
+        return services.AddProvider<TwelveLabsProvider>("twelvelabs");
+    }
+}
+
+internal sealed class TwelveLabsProvider(IHttpClientFactory clients, IProviderCredentials credentials) : IModelListingProvider, IEmbeddingMetadataProvider
+{
+    private const string Id = "twelvelabs";
+
+    public async IAsyncEnumerable<Model> ListModelsAsync([EnumeratorCancellation] CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        if (string.IsNullOrWhiteSpace(credentials.GetApiKey(Id))) yield break;
+        await Task.CompletedTask;
+        foreach (var id in new[] { "marengo3.5", "marengo3.0" })
+            yield return new Model { Id = id, Name = id, Type = "embedding", OwnedBy = "TwelveLabs" };
+    }
+
+    public async Task<OpenAIEmbeddingResponse> EmbedAsync(OpenAIEmbeddingRequest request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
+        => (await EmbedWithMetadataAsync(request, headers, ct)).Result;
+
+    public async Task<(OpenAIEmbeddingResponse Result, JsonElement Body, Dictionary<string, string?> Headers)> EmbedWithMetadataAsync(
+        OpenAIEmbeddingRequest request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
+    {
+        var inputType = request.Model switch
+        {
+            "marengo3.0" => "text",
+            "marengo3.5" => "multi_input",
+            _ => throw new ProviderRequestException("Unsupported TwelveLabs embedding model.")
+        };
+        if (request.User is not null) throw new ProviderRequestException("TwelveLabs does not support the user field.");
+        var encoding = request.EncodingFormat?.ToLowerInvariant() ?? "float";
+        if (encoding is not ("float" or "base64")) throw new ProviderRequestException("Expected float or base64 encoding_format.");
+        var inputs = request.Input.ValueKind == JsonValueKind.String ? [request.Input] : Array(request.Input).ToArray();
+        if (inputs.Length == 0 || inputs.Any(input => input.ValueKind != JsonValueKind.String || string.IsNullOrEmpty(input.GetString())))
+            throw new ProviderRequestException("TwelveLabs embeddings require a nonempty string or array of nonempty strings.");
+
+        var native = NativeOptionsPayload.Build(request, Id, Json);
+        foreach (var field in new[] { "input", "model", "encoding_format", "dimensions", "user", "text", "multi_input" }.Where(field => field != inputType))
+            native.Remove(field);
+        var dimensions = request.Dimensions;
+        if (dimensions is null && native.TryGetValue("embedding_dimension", out var dimension))
+        {
+            if (dimension.ValueKind != JsonValueKind.Number || !dimension.TryGetInt32(out var value))
+                throw new ProviderRequestException("embedding_dimension must be an integer.");
+            dimensions = value;
+        }
+        if (dimensions is not null)
+        {
+            if (inputType == "text") throw new ProviderRequestException("Marengo 3.0 does not support dimensions.");
+            if (dimensions is not (128 or 256 or 512)) throw new ProviderRequestException("Marengo 3.5 dimensions must be 128, 256, or 512.");
+            Set(native, "embedding_dimension", dimensions.Value);
+        }
+        Set(native, "model_name", request.Model);
+        Set(native, "input_type", inputType);
+        var inputFields = new Dictionary<string, JsonElement>(StringComparer.Ordinal);
+        if (native.TryGetValue(inputType, out var existing))
+        {
+            if (existing.ValueKind != JsonValueKind.Object) throw new ProviderRequestException($"{inputType} must be an object.");
+            foreach (var field in existing.EnumerateObject()) inputFields[field.Name] = field.Value;
+        }
+
+        var key = RequiredKey(credentials, Id);
+        using var client = clients.CreateClient(Id);
+        var vectors = new List<OpenAIEmbeddingData>(inputs.Length);
+        var upstream = new List<JsonElement>(inputs.Length);
+        var responseHeaders = new Dictionary<string, string?>();
+        var tokens = 0;
+        var hasCompleteUsage = true;
+        foreach (var input in inputs)
+        {
+            ct.ThrowIfCancellationRequested();
+            Set(inputFields, "input_text", input);
+            Set(native, inputType, inputFields);
+            var (body, resultHeaders) = await NativeHttp.PostJsonAsync(client, "embed-v2", native,
+                auth => auth.Add("x-api-key", key), headers, Json, ct);
+            var data = Property(body, "data");
+            if (data.ValueKind != JsonValueKind.Array || data.GetArrayLength() != 1)
+                throw new JsonException("Expected one TwelveLabs embedding per input.");
+            var vector = Property(data[0], "embedding");
+            if (vector.ValueKind != JsonValueKind.Array || vector.GetArrayLength() == 0)
+                throw new JsonException("Expected a nonempty TwelveLabs vector.");
+            var bytes = encoding == "base64" ? new byte[vector.GetArrayLength() * sizeof(float)] : null;
+            var offset = 0;
+            foreach (var item in vector.EnumerateArray())
+            {
+                if (item.ValueKind != JsonValueKind.Number || !item.TryGetSingle(out var value) || !float.IsFinite(value))
+                    throw new JsonException("Expected finite TwelveLabs vector values.");
+                if (bytes is not null) BinaryPrimitives.WriteSingleLittleEndian(bytes.AsSpan(offset), value);
+                offset += sizeof(float);
+            }
+            vectors.Add(new() { Index = vectors.Count, Embedding = bytes is null ? vector : JsonSerializer.SerializeToElement(Convert.ToBase64String(bytes)) });
+            var usage = Property(body, "usage");
+            if (usage.ValueKind is JsonValueKind.Undefined or JsonValueKind.Null) hasCompleteUsage = false;
+            else
+            {
+                var modalities = Property(usage, "input_tokens");
+                if (modalities.ValueKind != JsonValueKind.Object) throw new JsonException("Invalid TwelveLabs token usage.");
+                foreach (var modality in modalities.EnumerateObject())
+                {
+                    if (modality.Value.ValueKind != JsonValueKind.Number || !modality.Value.TryGetInt32(out var count)
+                        || count < 0 || count > int.MaxValue - tokens) throw new JsonException("Invalid TwelveLabs token count.");
+                    tokens += count;
+                }
+            }
+            upstream.Add(SafeResult(body, key));
+            responseHeaders = NativeHttp.SafeResponseMetadataHeaders(resultHeaders);
+        }
+        return (new OpenAIEmbeddingResponse { Model = request.Model, Data = vectors,
+            Usage = hasCompleteUsage ? new() { PromptTokens = tokens, TotalTokens = tokens } : null! },
+            JsonSerializer.SerializeToElement(new { results = upstream }), responseHeaders);
+    }
+}
