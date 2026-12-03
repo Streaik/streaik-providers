@@ -50,8 +50,8 @@ internal sealed partial class GoogleGeminiProvider : IChatBridgeProvider
         finally { if (body.Store == true) await CleanUpAgentRunAsync(id); }
     }
 
-    private async IAsyncEnumerable<ChatCompletionUpdate> StreamInteractionChatAsync(ChatCompletionOptions request, bool includeUsage,
-        [EnumeratorCancellation] CancellationToken ct)
+    internal async IAsyncEnumerable<ChatCompletionUpdate> StreamInteractionChatAsync(ChatCompletionOptions request, bool includeUsage,
+        [EnumeratorCancellation] CancellationToken ct, JsonElement? nativeOptions = null)
     {
         var body = ChatInteraction(request, true);
         var completionId = "chatcmpl-" + Guid.NewGuid().ToString("N");
@@ -63,7 +63,7 @@ internal sealed partial class GoogleGeminiProvider : IChatBridgeProvider
         ChatCompletionUsage? usageFromStream = null;
         try
         {
-            using (var response = await CreateInteractionAsync(body, ct))
+            using (var response = await CreateInteractionAsync(body, ct, nativeOptions))
             {
                 if (response.Content.Headers.ContentType?.MediaType == "application/json")
                 {
@@ -117,6 +117,44 @@ internal sealed partial class GoogleGeminiProvider : IChatBridgeProvider
 
         ChatCompletionUpdate Chunk(string text) => new() { Id = completionId, Created = created, Model = request.Model,
             Choices = [new() { Index = 0, Delta = new() { Role = "assistant", Content = text } }] };
+    }
+
+    private static readonly HashSet<string> OwnedInteractionFields = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "model", "agent", "input", "messages", "system_instruction", "stream", "store", "background", "previous_interaction_id",
+        "continuation_token", "webhook_config", "authorization", "api_key", "apiKey", "x-api-key", "x-goog-api-key", "headers"
+    };
+
+    private static JsonObject WithChatOptions(InteractionRequest request, JsonElement options)
+    {
+        var body = JsonObject.Create(JsonSerializer.SerializeToElement(request, InteractionJson.Default))!;
+        foreach (var property in options.EnumerateObject())
+        {
+            if (OwnedInteractionFields.Contains(property.Name)) continue;
+            if (property.Name.Equals("tools", StringComparison.OrdinalIgnoreCase))
+            {
+                if (property.Value.ValueKind != JsonValueKind.Array)
+                    throw new ProviderRequestException("Google chat tools must be an array.");
+                if (property.Value.GetArrayLength() == 0) continue;
+                var tools = body["tools"] as JsonArray ?? new JsonArray();
+                foreach (var tool in property.Value.EnumerateArray())
+                {
+                    // Client functions and MCP must go through the gateway's existing tool policies.
+                    if (String(tool, "type") is not { Length: > 0 } type || type.Equals("function", StringComparison.OrdinalIgnoreCase)
+                        || type.Equals("mcp_server", StringComparison.OrdinalIgnoreCase))
+                        throw new ProviderRequestException("Google chat metadata must contain only provider-native tools.");
+                    tools.Add(Copy(tool));
+                }
+                if (tools.Parent is null) body["tools"] = tools;
+            }
+            else if (property.NameEquals("generation_config") && property.Value.ValueKind == JsonValueKind.Object
+                && body["generation_config"] is JsonObject generation)
+            {
+                foreach (var field in property.Value.EnumerateObject()) generation[field.Name] = Copy(field.Value);
+            }
+            else body[property.Name] = Copy(property.Value);
+        }
+        return body;
     }
 
     private static InteractionRequest ChatInteraction(ChatCompletionOptions request, bool stream)

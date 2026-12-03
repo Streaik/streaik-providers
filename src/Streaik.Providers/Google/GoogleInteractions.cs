@@ -20,8 +20,10 @@ internal sealed partial class GoogleGeminiProvider
         if (revision) headers.Add("Api-Revision", InteractionRevision);
     };
 
-    private Task<HttpResponseMessage> CreateInteractionAsync(InteractionRequest request, CancellationToken ct)
-        => SendGoogleAsync(HttpMethod.Post, InteractionsPath, ct, JsonContent.Create(request, options: InteractionJson.Default), request.Stream == true);
+    private Task<HttpResponseMessage> CreateInteractionAsync(InteractionRequest request, CancellationToken ct, JsonElement? chatOptions = null)
+        => SendGoogleAsync(HttpMethod.Post, InteractionsPath, ct, chatOptions is { } options && options.EnumerateObject().Any()
+            ? JsonContent.Create(WithChatOptions(request, options), options: InteractionJson.Default)
+            : JsonContent.Create(request, options: InteractionJson.Default), request.Stream == true);
 
     private Task<HttpResponseMessage> GetInteractionAsync(string id, CancellationToken ct)
         => SendGoogleAsync(HttpMethod.Get, $"{InteractionsPath}/{ResourceId(id)}", ct);
