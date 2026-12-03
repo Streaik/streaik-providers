@@ -55,6 +55,22 @@ internal sealed class AsticaProvider(IHttpClientFactory clients, IProviderCreden
             yield return new() { Id = id, Name = String(voice, "name") ?? id, OwnedBy = "Astica", Type = "speech",
                 Description = String(voice, "desc") ?? String(voice, "description"), Tags = tags.Where(x => !string.IsNullOrWhiteSpace(x)).Distinct().ToArray() };
         }
+
+        var cloneResponse = await PostAsync(client, "api/voice_clone_list", new() { ["tkn"] = key }, new Dictionary<string, string>(), ct);
+        foreach (var clone in Array(Property(cloneResponse, "clones")))
+        {
+            var status = Property(clone, "status");
+            if (status.ValueKind != JsonValueKind.Number || !status.TryGetInt32(out var numericStatus) || numericStatus != 1) continue;
+            var cloneId = Property(clone, "clone_id");
+            var idValue = cloneId.ValueKind == JsonValueKind.Number ? cloneId.GetRawText()
+                : cloneId.ValueKind == JsonValueKind.String ? cloneId.GetString() : null;
+            if (!int.TryParse(idValue, out var number) || number <= 0) continue;
+            var id = $"clone_{number}";
+            if (!seen.Add(id)) continue;
+            var name = String(clone, "nickname") ?? id;
+            yield return new() { Id = id, Name = name, OwnedBy = "Astica", Type = "speech",
+                Description = $"Astica custom voice clone {id}.", Tags = ["voice", "clone"] };
+        }
     }
 
     public async Task<OpenAIImagesResponse> GenerateImageAsync(OpenAIImageGenerationRequest request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
