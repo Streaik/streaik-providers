@@ -58,8 +58,6 @@ internal sealed partial class ApertisProvider(IHttpClientFactory clients, IProvi
             if (type == "language" && !model.EndsWith(":free", StringComparison.OrdinalIgnoreCase) && !model.EndsWith(":web", StringComparison.OrdinalIgnoreCase))
                 web.Add(new() { Id = $"{model}:web", Name = $"{name} Web Search", OwnedBy = owner, Type = type });
         }
-        await foreach (var model in StaticModelListing.ListAsync(Id, key, ct))
-            if (!UnavailableModel(model.Id, model.Type) && seen.Add(model.Id)) yield return model;
         foreach (var model in web) if (seen.Add(model.Id)) yield return model;
     }
 
