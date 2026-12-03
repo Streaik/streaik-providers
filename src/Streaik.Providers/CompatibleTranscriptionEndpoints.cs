@@ -11,7 +11,7 @@ namespace Streaik.Providers;
 
 internal sealed class CompatibleTranscriptionEndpoints(IHttpClientFactory clients, IProviderCredentials credentials, string id,
     string path = "v1/audio/transcriptions", string? batchOnlyModel = null, bool includeResponseMetadata = false,
-    string? batchResponseFormat = "verbose_json")
+    string? batchResponseFormat = "verbose_json", string? translationPath = null)
 {
     private const int MaxAudioBytes = 25 * 1024 * 1024;
     private static readonly HashSet<string> Controls = new(StringComparer.OrdinalIgnoreCase) { "model", "file", "stream" };
@@ -35,9 +35,10 @@ internal sealed class CompatibleTranscriptionEndpoints(IHttpClientFactory client
         var file = request.Files.GetFile("file") ?? throw new ProviderRequestException("'file' is required.");
         var stream = request["stream"] == "true";
         var emulate = stream && (emulateStreaming || IsBatchOnly(model));
-        using var form = Form(model, NativeMediaOptions.Read(id, options, Controls), stream: stream && !emulate, bracketArrays: bracketArrays);
+        var (endpoint, upstreamModel) = Route(model);
+        using var form = Form(upstreamModel, NativeMediaOptions.Read(id, options, Controls), stream: stream && !emulate, bracketArrays: bracketArrays);
         AddFile(form, "file", file);
-        var upstream = await SendAsync(form, headers, ct);
+        var upstream = await SendAsync(endpoint, form, headers, ct);
         if (!emulate) return upstream;
 
         using (upstream)
@@ -57,9 +58,10 @@ internal sealed class CompatibleTranscriptionEndpoints(IHttpClientFactory client
     {
         var fields = NativeMediaOptions.Read(id, options, Controls);
         if (!string.IsNullOrWhiteSpace(language)) NativeMediaOptions.Set(fields, "language", language);
-        using var form = Form(model, fields, stream: false, defaultFormat: batchResponseFormat, bracketArrays: includeResponseMetadata);
+        var (endpoint, upstreamModel) = Route(model);
+        using var form = Form(upstreamModel, fields, stream: false, defaultFormat: batchResponseFormat, bracketArrays: includeResponseMetadata);
         AddFile(form, "file", audio, mediaType, fileName);
-        using var response = await SendAsync(form, headers, ct);
+        using var response = await SendAsync(endpoint, form, headers, ct);
         var body = await NativeHttp.ReadAsync<JsonElement>(response, Json, ct);
         var result = new TranscriptionResponse { Text = TranscriptText(body),
             Language = String(body, "language"), DurationInSeconds = Number(body, "duration"),
@@ -89,10 +91,11 @@ internal sealed class CompatibleTranscriptionEndpoints(IHttpClientFactory client
         if (bytes.Length is 0 or > MaxAudioBytes) throw new ProviderRequestException("Invalid audio length.", 413);
 
         var emulate = emulateStreaming || IsBatchOnly(request.Model);
-        using var form = Form(request.Model, NativeMediaOptions.ReadScoped(id, request.ProviderOptions, Controls), stream: !emulate,
+        var (endpoint, upstreamModel) = Route(request.Model);
+        using var form = Form(upstreamModel, NativeMediaOptions.ReadScoped(id, request.ProviderOptions, Controls), stream: !emulate,
             defaultFormat: emulate ? batchResponseFormat : null, bracketArrays: includeResponseMetadata);
         AddFile(form, "file", new MemoryStream(bytes, writable: false), mime, $"audio.{ext}");
-        using var response = await SendAsync(form, headers, ct);
+        using var response = await SendAsync(endpoint, form, headers, ct);
         yield return new TranscriptionStreamStartPart();
         yield return new TranscriptionResponseMetadataPart { Timestamp = DateTime.UtcNow, ModelId = request.Model,
             Headers = includeResponseMetadata ? NativeHttp.SafeResponseMetadataHeaders(response) : null };
@@ -123,10 +126,10 @@ internal sealed class CompatibleTranscriptionEndpoints(IHttpClientFactory client
         throw new IOException("Provider transcription stream ended without completion.");
     }
 
-    private async Task<HttpResponseMessage> SendAsync(MultipartFormDataContent form, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
+    private async Task<HttpResponseMessage> SendAsync(string endpoint, MultipartFormDataContent form, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
     {
         using var client = clients.CreateClient(id);
-        return await MediaHttp.SendAsync(client, HttpMethod.Post, path, form, "Bearer", RequiredKey(credentials, id), headers, ct);
+        return await MediaHttp.SendAsync(client, HttpMethod.Post, endpoint, form, "Bearer", RequiredKey(credentials, id), headers, ct);
     }
 
     private static MultipartFormDataContent Form(string model, Dictionary<string, JsonElement> fields, bool stream,
@@ -162,7 +165,13 @@ internal sealed class CompatibleTranscriptionEndpoints(IHttpClientFactory client
     private static double? Number(JsonElement body, string name)
         => Property(body, name) is { ValueKind: JsonValueKind.Number } n ? n.GetDouble() : null;
 
-    private bool IsBatchOnly(string model) => batchOnlyModel is not null && model.Equals(batchOnlyModel, StringComparison.OrdinalIgnoreCase);
+    private bool IsTranslation(string model) => translationPath is not null && model.EndsWith("/translate", StringComparison.OrdinalIgnoreCase);
+
+    private (string Endpoint, string Model) Route(string model) => IsTranslation(model)
+        ? (translationPath!, model[..^"/translate".Length]) : (path, model);
+
+    private bool IsBatchOnly(string model) => IsTranslation(model)
+        || batchOnlyModel is not null && model.Equals(batchOnlyModel, StringComparison.OrdinalIgnoreCase);
 
     private static string TranscriptText(JsonElement body) => String(body, "text")
         ?? (Property(body, "segments").ValueKind == JsonValueKind.Array
