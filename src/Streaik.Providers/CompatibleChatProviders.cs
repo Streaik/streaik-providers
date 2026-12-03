@@ -67,6 +67,9 @@ public static class CompatibleChatProviderRegistration
     public static IServiceCollection AddChutes(this IServiceCollection services)
         => Add<Chutes>(services, "chutes", "https://llm.chutes.ai/v1/");
 
+    public static IServiceCollection AddCheapGrok(this IServiceCollection services)
+        => Add<CheapGrok>(services, "cheapgrok", "https://cheapgrok.com/v1/");
+
     public static IServiceCollection AddCloudRift(this IServiceCollection services)
         => Add<CloudRift>(services, "cloudrift", "https://inference.cloudrift.ai/v1/");
 
@@ -214,6 +217,17 @@ public static class CompatibleChatProviderRegistration
         : CompatibleChatProvider(clients, credentials, "cloudrift"), INativeChatOptionsProvider;
     private sealed class Chutes(IHttpClientFactory clients, IProviderCredentials credentials)
         : CompatibleChatProvider(clients, credentials, "chutes"), INativeChatOptionsProvider;
+    private sealed class CheapGrok(IHttpClientFactory clients, IProviderCredentials credentials)
+        : CompatibleChatProvider(clients, credentials, "cheapgrok"), INativeChatOptionsProvider
+    {
+        protected override bool HasPublicCatalog => true;
+
+        protected override async Task<JsonElement> FetchModelsAsync(string key, CancellationToken ct)
+        {
+            using var client = CreateClient();
+            return await NativeHttp.GetAsync<JsonElement>(client, "models", static _ => { }, ct);
+        }
+    }
     private sealed class Dandolo(IHttpClientFactory clients, IProviderCredentials credentials)
         : CompatibleChatProvider(clients, credentials, "dandolo"), INativeChatOptionsProvider;
     private sealed class Deepbricks(IHttpClientFactory clients, IProviderCredentials credentials)
