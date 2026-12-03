@@ -55,6 +55,22 @@ internal sealed class AsticaProvider(IHttpClientFactory clients, IProviderCreden
             yield return new() { Id = id, Name = String(voice, "name") ?? id, OwnedBy = "Astica", Type = "speech",
                 Description = String(voice, "desc") ?? String(voice, "description"), Tags = tags.Where(x => !string.IsNullOrWhiteSpace(x)).Distinct().ToArray() };
         }
+
+        var cloneResponse = await PostAsync(client, "api/voice_clone_list", new() { ["tkn"] = key }, new Dictionary<string, string>(), ct);
+        foreach (var clone in Array(Property(cloneResponse, "clones")))
+        {
+            var status = Property(clone, "status");
+            if (status.ValueKind != JsonValueKind.Number || !status.TryGetInt32(out var numericStatus) || numericStatus != 1) continue;
+            var cloneId = Property(clone, "clone_id");
+            var idValue = cloneId.ValueKind == JsonValueKind.Number ? cloneId.GetRawText()
+                : cloneId.ValueKind == JsonValueKind.String ? cloneId.GetString() : null;
+            if (!int.TryParse(idValue, out var number) || number <= 0) continue;
+            var id = $"clone_{number}";
+            if (!seen.Add(id)) continue;
+            var name = String(clone, "nickname") ?? id;
+            yield return new() { Id = id, Name = name, OwnedBy = "Astica", Type = "speech",
+                Description = $"Astica custom voice clone {id}.", Tags = ["voice", "clone"] };
+        }
     }
 
     public async Task<OpenAIImagesResponse> GenerateImageAsync(OpenAIImageGenerationRequest request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
@@ -109,7 +125,8 @@ internal sealed class AsticaProvider(IHttpClientFactory clients, IProviderCreden
     public async Task<HttpResponseMessage> SpeakAsync(AudioSpeechRequest request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
     {
         using var client = clients.CreateClient(Id);
-        var raw = await PostAsync(client, "api/tts", SpeechBody(request.Model, request.Input, request.AdditionalProperties, stream: false), headers, ct);
+        var raw = await PostAsync(client, "api/tts", SpeechBody(request.Model, request.Input, request.AdditionalProperties,
+            stream: false, instructions: request.Instructions), headers, ct);
         var encoded = String(raw, "audio_b64");
         if (string.IsNullOrWhiteSpace(encoded) || encoded.Length > MediaLimit * 4 / 3 + 4)
             throw new JsonException("Astica returned missing or oversized audio.");
@@ -125,7 +142,8 @@ internal sealed class AsticaProvider(IHttpClientFactory clients, IProviderCreden
     }
 
     public IAsyncEnumerable<StreamingSpeechPart> StreamSpeechAsync(AudioSpeechRequest request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
-        => StreamAsync(SpeechBody(request.Model, request.Input, request.AdditionalProperties, stream: true), request.Model, false, [], headers, ct);
+        => StreamAsync(SpeechBody(request.Model, request.Input, request.AdditionalProperties, stream: true, instructions: request.Instructions),
+            request.Model, false, [], headers, ct);
 
     public IAsyncEnumerable<StreamingSpeechPart> StreamSpeechAsync(StreamingSpeechRequest request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
     {
@@ -138,12 +156,11 @@ internal sealed class AsticaProvider(IHttpClientFactory clients, IProviderCreden
         if (request.OutputFormat is not null) warnings.Add(Warning("outputFormat", "The voice engine chooses the format."));
         if (request.Language is not null) warnings.Add(Warning("language", "The voice engine chooses the language."));
         if (request.Speed is not null) warnings.Add(Warning("speed", "The voice engine chooses the speed."));
-        if (request.Instructions is not null) warnings.Add(Warning("instructions", "Instructions are not supported."));
         var options = request.ProviderOptions?.GetValueOrDefault(Id) ?? default;
         if (options.ValueKind is not (JsonValueKind.Undefined or JsonValueKind.Null or JsonValueKind.Object))
             throw new ProviderRequestException("Astica options must be an object.");
         var text = string.Concat(request.Text.Select(part => part.Text));
-        return StreamAsync(SpeechBody(request.Model, text, ReadOptions(options), stream: true), request.Model,
+        return StreamAsync(SpeechBody(request.Model, text, ReadOptions(options), stream: true, instructions: request.Instructions), request.Model,
             request.IncludeRawChunks == true, warnings, headers, ct);
     }
 
@@ -172,7 +189,8 @@ internal sealed class AsticaProvider(IHttpClientFactory clients, IProviderCreden
         yield return new SpeechFinishPart();
     }
 
-    private JsonObject SpeechBody(string model, string input, IEnumerable<KeyValuePair<string, JsonElement>>? source, bool stream)
+    private JsonObject SpeechBody(string model, string input, IEnumerable<KeyValuePair<string, JsonElement>>? source, bool stream,
+        string? instructions = null)
     {
         if (string.IsNullOrWhiteSpace(input)) throw new ProviderRequestException("Astica speech requires text.");
         var body = Options(source, "model", "input", "text", "voice", "stream", "stream_format", "response_format", "language");
@@ -180,6 +198,7 @@ internal sealed class AsticaProvider(IHttpClientFactory clients, IProviderCreden
         body["text"] = input;
         body["voice"] = model;
         body["stream"] = stream;
+        if (!string.IsNullOrWhiteSpace(instructions)) body["prompt"] = instructions;
         return body;
     }
 
