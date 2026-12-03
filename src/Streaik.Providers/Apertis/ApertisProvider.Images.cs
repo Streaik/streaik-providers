@@ -29,16 +29,14 @@ internal sealed partial class ApertisProvider : IImageModelRoutingProvider, IStr
         var fields = NativeOptionsPayload.Build(request, Id, Json);
         fields.Remove("stream");
         fields.Remove("partial_images");
-        if (request.ImageFiles is { Length: > 0 } || request.MaskFile is not null
-            || request.Images?.Any(image => image.ImageUrl?.StartsWith("data:", StringComparison.OrdinalIgnoreCase) == true) == true)
-        {
-            using var form = ImageMultipart(request, inlineReferences: true, "image", "mask");
-            foreach (var name in new[] { "model", "prompt", "size", "quality", "n", "response_format", "output_format", "background", "input_fidelity", "user" }) fields.Remove(name);
-            fields.Remove("image"); fields.Remove("images"); fields.Remove("mask");
-            AddFields(form, ToObject(fields));
-            return await ReadImagesAsync("v1/images/edits", form, request.OutputFormat, headers, ct);
-        }
-        return await ReadImagesAsync("v1/images/edits", JsonContent.Create(fields, options: Json), request.OutputFormat, headers, ct);
+        fields.Remove("image"); fields.Remove("images"); fields.Remove("mask");
+        using var form = new MultipartFormDataContent();
+        AddFields(form, ToObject(fields));
+        foreach (var file in request.ImageFiles ?? []) AddFile(form, "image", file);
+        if (request.MaskFile is { } mask) AddFile(form, "mask", mask);
+        foreach (var image in request.Images ?? []) AddDataImage(form, "image", image.ImageUrl);
+        if (request.Mask is not null) AddDataImage(form, "mask", request.Mask.ImageUrl);
+        return await ReadImagesAsync("v1/images/edits", form, request.OutputFormat, headers, ct);
     }
 
     private async Task<OpenAIImagesResponse> ReadImagesAsync(string path, HttpContent content, string? format,
