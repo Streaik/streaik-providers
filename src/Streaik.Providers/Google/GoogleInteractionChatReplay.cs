@@ -28,11 +28,16 @@ internal sealed partial class GoogleGeminiProvider
             var delta = Property(item, "delta");
             switch (String(delta, "type"))
             {
-                case "function_call" or "arguments_delta" when steps.TryGetValue(index, out var call):
+                case "function_call" or "tool_search_call" or "mcp_server_tool_call" or "arguments_delta" when steps.TryGetValue(index, out var call):
                     if (String(delta, "signature") is { Length: > 0 } signature) call["signature"] = signature;
                     var args = Property(delta, "arguments");
                     if (args.ValueKind == JsonValueKind.Object) call["arguments"] = Copy(args);
                     if (args.ValueKind == JsonValueKind.String) Buffer(arguments, index).Append(args.GetString());
+                    break;
+                case "tool_search_result" or "mcp_server_tool_result" when steps.TryGetValue(index, out var result):
+                    if (String(delta, "signature") is { Length: > 0 } resultSignature) result["signature"] = resultSignature;
+                    if (Property(delta, "result") is { ValueKind: not (JsonValueKind.Undefined or JsonValueKind.Null) } payload)
+                        result["result"] = Copy(payload);
                     break;
                 case "thought_signature" when String(delta, "signature") is { Length: > 0 } thoughtSignature:
                     Step(index, "thought")["signature"] = thoughtSignature;
@@ -60,9 +65,8 @@ internal sealed partial class GoogleGeminiProvider
             for (var i = 0; i < observed.Length; i++)
             {
                 var (index, step) = observed[i];
-                var type = (string?)step["type"];
                 var canonical = default(JsonElement);
-                var key = (type, type == "function_call" ? (string?)step["id"] : null);
+                var key = Key(JsonSerializer.SerializeToElement(step, Json));
                 if (positions.TryGetValue(key, out var candidates) && candidates.TryDequeue(out var position))
                 {
                     canonical = terminal[position];
@@ -97,9 +101,7 @@ internal sealed partial class GoogleGeminiProvider
             }
             return merged.ToArray();
 
-            static (string? Type, string? CallId) Key(JsonElement step) => String(step, "type") is { } type
-                ? (type, type == "function_call" ? String(step, "id") : null)
-                : (null, null);
+            static (string? Type, string? CallId) Key(JsonElement step) => (String(step, "type"), String(step, "id") ?? String(step, "call_id"));
         }
 
         private JsonObject Step(int index, string type)
@@ -111,12 +113,16 @@ internal sealed partial class GoogleGeminiProvider
 
     private static Dictionary<string, JsonElement>? CaptureInteractionReplay(string model, JsonElement[] steps)
     {
-        var replay = steps.Where(step => String(step, "type") is "thought" or "model_output" or "function_call").ToArray();
-        if (!replay.Any(step => String(step, "type") == "thought")
+        var replay = steps.Where(step => String(step, "type") is "thought" or "model_output" or "function_call"
+            || IsInternalToolStep(String(step, "type"))).ToArray();
+        if (!replay.Any(step => String(step, "type") == "thought" || IsInternalToolStep(String(step, "type")))
             && !replay.Skip(1).Any(step => String(step, "type") == "model_output"))
             return null;
         return new() { [InteractionReplayKey] = JsonSerializer.SerializeToElement(new { model, steps = replay }, Json) };
     }
+
+    private static bool IsInternalToolStep(string? type) => type is "tool_search_call" or "tool_search_result"
+        or "mcp_server_tool_call" or "mcp_server_tool_result";
 
     // A returned snapshot supplies native thought steps and boundaries, never extra client calls or results.
     // The original UI message and its checked approvals still own the text and function call arguments.
@@ -127,11 +133,23 @@ internal sealed partial class GoogleGeminiProvider
         var replay = new List<JsonNode>();
         var text = new StringBuilder();
         var callIndex = 0;
+        var internalCalls = new HashSet<(string Type, string Id)>();
         foreach (var step in Array(steps))
         {
             switch (String(step, "type"))
             {
                 case "thought":
+                    replay.Add(Copy(step)!);
+                    break;
+                case "tool_search_call" or "mcp_server_tool_call":
+                    if (String(step, "id") is not { Length: > 0 } id || String(step, "signature") is not { Length: > 0 }
+                        || !internalCalls.Add((String(step, "type")!, id))) return null;
+                    replay.Add(Copy(step)!);
+                    break;
+                case "tool_search_result" or "mcp_server_tool_result":
+                    var callType = String(step, "type") == "tool_search_result" ? "tool_search_call" : "mcp_server_tool_call";
+                    if (String(step, "call_id") is not { Length: > 0 } callId || String(step, "signature") is not { Length: > 0 }
+                        || !internalCalls.Remove((callType, callId))) return null;
                     replay.Add(Copy(step)!);
                     break;
                 case "model_output" when Property(step, "content") is { ValueKind: JsonValueKind.Array } content:

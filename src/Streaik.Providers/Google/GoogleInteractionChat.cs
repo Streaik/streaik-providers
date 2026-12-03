@@ -13,13 +13,17 @@ internal sealed partial class GoogleGeminiProvider : IChatBridgeProvider
 {
     public IChatCompletionsProvider ChatBridge => new InteractionBridge(this);
 
-    private sealed class InteractionBridge(GoogleGeminiProvider provider) : IChatCompletionsProvider
+    internal IChatCompletionsProvider InteractionChat(JsonElement? options, IReadOnlyList<InteractionMcpServerTool>? mcp = null,
+        IReadOnlySet<string>? deferred = null) => new InteractionBridge(this, options, mcp, deferred);
+
+    private sealed class InteractionBridge(GoogleGeminiProvider provider, JsonElement? options = null,
+        IReadOnlyList<InteractionMcpServerTool>? mcp = null, IReadOnlySet<string>? deferred = null) : IChatCompletionsProvider
     {
         public Task<ChatCompletion> CompleteChatAsync(ChatCompletionOptions request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
-            => provider.CompleteInteractionChatAsync(request, ct);
+            => provider.CompleteInteractionChatAsync(request, ct, options, mcp, deferred);
 
         public IAsyncEnumerable<ChatCompletionUpdate> StreamChatAsync(ChatCompletionOptions request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
-            => provider.StreamInteractionChatAsync(request, includeUsage: true, ct);
+            => provider.StreamInteractionChatAsync(request, request.StreamOptions?.IncludeUsage != false, ct, options, mcp, deferred);
     }
 
     public override Task<ChatCompletion> CompleteChatAsync(ChatCompletionOptions request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
@@ -31,29 +35,33 @@ internal sealed partial class GoogleGeminiProvider : IChatBridgeProvider
             ? StreamInteractionChatAsync(request, request.StreamOptions?.IncludeUsage == true, ct)
             : base.StreamChatAsync(request, headers, ct);
 
-    private async Task<ChatCompletion> CompleteInteractionChatAsync(ChatCompletionOptions request, CancellationToken ct)
+    private async Task<ChatCompletion> CompleteInteractionChatAsync(ChatCompletionOptions request, CancellationToken ct,
+        JsonElement? options = null, IReadOnlyList<InteractionMcpServerTool>? mcp = null, IReadOnlySet<string>? deferred = null)
     {
-        var body = ChatInteraction(request, false);
+        var body = ChatInteraction(request, false, options, mcp, deferred);
         var id = default(string);
         try
         {
-            using var response = await CreateInteractionAsync(body, ct);
+            using var response = await CreateInteractionAsync(body, ct, options);
             var result = await NativeHttp.ReadAsync<JsonElement>(response, Json, ct);
             id = String(result, "id");
             result = await WaitForChatAsync(result, id, body.Store == true, ct);
+            var steps = Array(Property(result, "steps")).ToArray();
             var calls = FunctionSteps(result).Select(FunctionCall).ToArray();
             return new ChatCompletion { Id = "chatcmpl-" + Guid.NewGuid().ToString("N"), Model = request.Model,
                 Created = DateTimeOffset.UtcNow.ToUnixTimeSeconds(), Usage = ParseInteractionUsage(Property(result, "usage")),
                 Choices = [new() { Index = 0, FinishReason = FinishReason(result, calls.Length), Message = new()
-                    { Content = ChatText(result), ToolCalls = calls.Length > 0 ? calls : null } }] };
+                    { Content = ChatText(result), ToolCalls = calls.Length > 0 ? calls : null,
+                        AdditionalProperties = body.Store == false ? CaptureInteractionReplay(request.Model, steps) : null } }] };
         }
         finally { if (body.Store == true) await CleanUpAgentRunAsync(id); }
     }
 
     internal async IAsyncEnumerable<ChatCompletionUpdate> StreamInteractionChatAsync(ChatCompletionOptions request, bool includeUsage,
-        [EnumeratorCancellation] CancellationToken ct, JsonElement? nativeOptions = null)
+        [EnumeratorCancellation] CancellationToken ct, JsonElement? nativeOptions = null,
+        IReadOnlyList<InteractionMcpServerTool>? mcp = null, IReadOnlySet<string>? deferred = null)
     {
-        var body = ChatInteraction(request, true);
+        var body = ChatInteraction(request, true, nativeOptions, mcp, deferred);
         var completionId = "chatcmpl-" + Guid.NewGuid().ToString("N");
         var created = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
         var id = default(string);
@@ -150,19 +158,49 @@ internal sealed partial class GoogleGeminiProvider : IChatBridgeProvider
             else if (property.NameEquals("generation_config") && property.Value.ValueKind == JsonValueKind.Object
                 && body["generation_config"] is JsonObject generation)
             {
-                foreach (var field in property.Value.EnumerateObject()) generation[field.Name] = Copy(field.Value);
+                // A disabled gateway tool policy must not be re-enabled by native options.
+                foreach (var field in property.Value.EnumerateObject())
+                    if (!field.NameEquals("tool_choice") || !JsonNode.DeepEquals(generation["tool_choice"], JsonValue.Create("none")))
+                        generation[field.Name] = Copy(field.Value);
             }
             else body[property.Name] = Copy(property.Value);
         }
         return body;
     }
 
-    private static InteractionRequest ChatInteraction(ChatCompletionOptions request, bool stream)
+    private static InteractionRequest ChatInteraction(ChatCompletionOptions request, bool stream, JsonElement? options,
+        IReadOnlyList<InteractionMcpServerTool>? mcp, IReadOnlySet<string>? deferred)
     {
         var isAgent = GoogleModelIds.IsAgent(request.Model);
         var custom = request.Model.StartsWith("agents/", StringComparison.OrdinalIgnoreCase);
         var model = isAgent ? ResourceId(custom ? request.Model[7..] : request.Model) : NormalizeModel(request.Model);
         var native = JsonSerializer.SerializeToElement(request, Json);
+        var search = InteractionSearch(options);
+        var clientSearch = search?.Execution == "client" ? search.Name : null;
+        var serverSearch = search is not null && clientSearch is null;
+        var tools = new List<InteractionTool>();
+        var searchCatalog = new Dictionary<string, JsonObject>(StringComparer.Ordinal);
+        foreach (var tool in Array(Property(native, "tools")))
+        {
+            if (String(tool, "type") != "function" || Property(tool, "function") is not { ValueKind: JsonValueKind.Object } function) throw UnsupportedTool();
+            var mapped = (JsonObject)Copy(function)!;
+            mapped.Remove("strict");
+            mapped["type"] = "function";
+            var name = String(function, "name")!;
+            if (name == clientSearch) throw new ProviderRequestException("The Google tool search name conflicts with a function name.", 422);
+            if (deferred?.Contains(name) == true)
+            {
+                if (clientSearch is not null) { searchCatalog.TryAdd(name, mapped); continue; }
+                if (serverSearch) mapped["defer_loading"] = true;
+            }
+            tools.Add(mapped.Deserialize<InteractionTool>(InteractionJson.Default)!);
+        }
+        foreach (var connector in mcp ?? [])
+        {
+            if (connector.DeferLoading == true && !serverSearch)
+                throw new ProviderRequestException("Deferred Google MCP requires Hosted tool search.", 422);
+            tools.Add(connector);
+        }
         var steps = new JsonArray();
         var functionNames = new Dictionary<string, string>(StringComparer.Ordinal);
         var instructions = new List<string>();
@@ -202,7 +240,8 @@ internal sealed partial class GoogleGeminiProvider : IChatBridgeProvider
                     if (String(message, "tool_call_id") is not { } resultId || !functionNames.TryGetValue(resultId, out var toolName))
                         throw new ProviderRequestException("Google requires the original function call before its result.", 422);
                     steps.Add(new JsonObject { ["type"] = "function_result", ["call_id"] = DecodeCall(resultId).Id,
-                        ["name"] = toolName, ["result"] = ChatContent(content) });
+                        ["name"] = toolName, ["result"] = toolName == clientSearch && SearchResult(content, searchCatalog) is { } matches
+                            ? matches : ChatContent(content) });
                     break;
                 default: throw new ProviderRequestException("Unsupported Google chat message role.", 422);
             }
@@ -211,19 +250,7 @@ internal sealed partial class GoogleGeminiProvider : IChatBridgeProvider
         var body = new InteractionRequest { Agent = isAgent ? model : null, Model = isAgent ? null : model, Store = isAgent, Stream = stream,
             Background = isAgent && !custom && model.StartsWith("deep-research", StringComparison.OrdinalIgnoreCase) ? true : null,
             SystemInstruction = instructions.Count > 0 ? string.Join("\n\n", instructions) : null,
-            Input = new InteractionsInput(JsonSerializer.SerializeToElement(steps, Json)) };
-
-        var tools = new JsonArray();
-        foreach (var tool in Array(Property(native, "tools")))
-        {
-            if (String(tool, "type") != "function" || Property(tool, "function") is not { ValueKind: JsonValueKind.Object } function) throw UnsupportedTool();
-            var mapped = (JsonObject)Copy(function)!;
-            mapped.Remove("strict");
-            mapped["type"] = "function";
-            tools.Add(mapped);
-        }
-        if (tools.Count > 0)
-            body.Tools = tools.Deserialize<List<InteractionTool>>(InteractionJson.Default);
+            Input = new InteractionsInput(JsonSerializer.SerializeToElement(steps, Json)), Tools = tools.Count == 0 ? null : tools };
 
         if (!isAgent)
         {
