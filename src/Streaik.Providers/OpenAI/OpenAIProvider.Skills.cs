@@ -1,4 +1,6 @@
+using System.Globalization;
 using System.Net.Http.Headers;
+using System.Net.Http.Json;
 using System.Runtime.CompilerServices;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -7,19 +9,51 @@ namespace Streaik.Providers.OpenAI;
 
 public sealed partial class OpenAIProvider
 {
+    private const string SkillsPath = "v1/skills";
+
     public IAsyncEnumerable<ProviderSkill> ListSkillsAsync(CancellationToken ct)
-        => ReadSkillPages<ProviderSkill>("v1/skills", ct);
+        => ReadSkillPages<ProviderSkill>(SkillsPath, ct);
 
     public IAsyncEnumerable<ProviderSkillVersion> ListSkillVersionsAsync(string skillId, CancellationToken ct)
-        => ReadSkillPages<ProviderSkillVersion>($"v1/skills/{SkillSegment(skillId)}/versions", ct);
+        => ReadSkillPages<ProviderSkillVersion>(SkillVersionsPath(skillId), ct);
 
-    public async Task<byte[]> DownloadSkillAsync(string skillId, string? version, CancellationToken ct)
+    public Task<ProviderSkillPage<ProviderSkill>> ListSkillPageAsync(ProviderSkillQuery query, ProviderSkillScope scope, CancellationToken ct)
+        => SendSkillAsync<ProviderSkillPage<ProviderSkill>>(HttpMethod.Get, SkillListPath(SkillsPath, query), scope, ct);
+
+    public Task<ProviderSkillPage<ProviderSkillVersion>> ListSkillVersionPageAsync(string skillId, ProviderSkillQuery query, ProviderSkillScope scope, CancellationToken ct)
+        => SendSkillAsync<ProviderSkillPage<ProviderSkillVersion>>(HttpMethod.Get, SkillListPath(SkillVersionsPath(skillId), query), scope, ct);
+
+    public Task<ProviderSkill> CreateSkillAsync(HttpContent content, ProviderSkillScope scope, CancellationToken ct)
+        => SendSkillAsync<ProviderSkill>(HttpMethod.Post, SkillsPath, scope, ct, content);
+
+    public Task<ProviderSkill> GetSkillAsync(string skillId, ProviderSkillScope scope, CancellationToken ct)
+        => SendSkillAsync<ProviderSkill>(HttpMethod.Get, SkillPath(skillId), scope, ct);
+
+    public Task<ProviderSkill> UpdateSkillDefaultVersionAsync(string skillId, string version, ProviderSkillScope scope, CancellationToken ct)
+        => SendSkillAsync<ProviderSkill>(HttpMethod.Post, SkillPath(skillId), scope, ct, JsonContent.Create(new { default_version = version }));
+
+    public Task<DeletedSkill> DeleteSkillAsync(string skillId, ProviderSkillScope scope, CancellationToken ct)
+        => SendSkillAsync<DeletedSkill>(HttpMethod.Delete, SkillPath(skillId), scope, ct);
+
+    public Task<ProviderSkillVersion> CreateSkillVersionAsync(string skillId, HttpContent content, ProviderSkillScope scope, CancellationToken ct)
+        => SendSkillAsync<ProviderSkillVersion>(HttpMethod.Post, SkillVersionsPath(skillId), scope, ct, content);
+
+    public Task<ProviderSkillVersion> GetSkillVersionAsync(string skillId, string version, ProviderSkillScope scope, CancellationToken ct)
+        => SendSkillAsync<ProviderSkillVersion>(HttpMethod.Get, SkillVersionPath(skillId, version), scope, ct);
+
+    public Task<DeletedSkillVersion> DeleteSkillVersionAsync(string skillId, string version, ProviderSkillScope scope, CancellationToken ct)
+        => SendSkillAsync<DeletedSkillVersion>(HttpMethod.Delete, SkillVersionPath(skillId, version), scope, ct);
+
+    public Task<byte[]> DownloadSkillAsync(string skillId, string? version, CancellationToken ct)
+        => DownloadSkillAsync(skillId, version, default, ct);
+
+    public async Task<byte[]> DownloadSkillAsync(string skillId, string? version, ProviderSkillScope scope, CancellationToken ct)
     {
-        var path = $"v1/skills/{SkillSegment(skillId)}";
-        if (version is not null) path += $"/versions/{SkillSegment(version)}";
+        var path = version is null ? SkillPath(skillId) : SkillVersionPath(skillId, version);
         using var client = clients.CreateClient(Id);
         using var request = new HttpRequestMessage(HttpMethod.Get, path + "/content");
-        Authenticate(request.Headers, RequireKey());
+        AuthenticateSkill(request.Headers, scope);
+        request.Headers.Accept.ParseAdd("application/binary");
         using var response = await NativeHttp.SendAsync(client, request, ct);
         if (response.Content.Headers.ContentLength > SkillArchiveLimits.MaxBytes)
             throw new ProviderRequestException("The provider skill ZIP exceeds the size limit.", 413);
@@ -37,16 +71,40 @@ public sealed partial class OpenAIProvider
 
     public async Task<ProviderSkill> UploadSkillAsync(byte[] archive, CancellationToken ct)
     {
-        using var client = clients.CreateClient(Id);
-        using var request = new HttpRequestMessage(HttpMethod.Post, "v1/skills");
-        Authenticate(request.Headers, RequireKey());
         using var multipart = new MultipartFormDataContent();
         var file = new ByteArrayContent(archive);
         file.Headers.ContentType = new MediaTypeHeaderValue("application/zip");
         multipart.Add(file, "files", "skill.zip");
-        request.Content = multipart;
+        return await CreateSkillAsync(multipart, default, ct);
+    }
+
+    private async Task<T> SendSkillAsync<T>(HttpMethod method, string path, ProviderSkillScope scope, CancellationToken ct, HttpContent? content = null)
+    {
+        using var client = clients.CreateClient(Id);
+        using var request = new HttpRequestMessage(method, path) { Content = content };
+        AuthenticateSkill(request.Headers, scope);
         using var response = await NativeHttp.SendAsync(client, request, ct);
-        return await NativeHttp.ReadAsync<ProviderSkill>(response, JsonSerializerOptions.Web, ct);
+        return await NativeHttp.ReadAsync<T>(response, JsonSerializerOptions.Web, ct);
+    }
+
+    private void AuthenticateSkill(HttpRequestHeaders headers, ProviderSkillScope scope)
+    {
+        Authenticate(headers, RequireKey());
+        if (scope.Project is not null) headers.TryAddWithoutValidation(ProjectHeader, scope.Project);
+        if (scope.Organization is not null) headers.TryAddWithoutValidation(OrganizationHeader, scope.Organization);
+    }
+
+    private static string SkillPath(string id) => $"{SkillsPath}/{SkillSegment(id)}";
+    private static string SkillVersionsPath(string id) => $"{SkillPath(id)}/versions";
+    private static string SkillVersionPath(string id, string version) => $"{SkillVersionsPath(id)}/{SkillSegment(version)}";
+
+    private static string SkillListPath(string path, ProviderSkillQuery query)
+    {
+        var parameters = new List<string>(3);
+        if (query.After is { } after) parameters.Add("after=" + Uri.EscapeDataString(after));
+        if (query.Limit is { } limit) parameters.Add("limit=" + limit.ToString(CultureInfo.InvariantCulture));
+        if (query.Order is { } order) parameters.Add("order=" + Uri.EscapeDataString(order));
+        return parameters.Count == 0 ? path : path + "?" + string.Join('&', parameters);
     }
 
     private async IAsyncEnumerable<T> ReadSkillPages<T>(string path, [EnumeratorCancellation] CancellationToken ct)
