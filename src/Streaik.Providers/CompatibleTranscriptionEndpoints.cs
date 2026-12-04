@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Net;
 using System.Runtime.CompilerServices;
 using System.Text;
@@ -11,7 +12,7 @@ namespace Streaik.Providers;
 
 internal sealed class CompatibleTranscriptionEndpoints(IHttpClientFactory clients, IProviderCredentials credentials, string id,
     string path = "v1/audio/transcriptions", string? batchOnlyModel = null, bool includeResponseMetadata = false,
-    string? batchResponseFormat = "verbose_json", string? translationPath = null)
+    string? batchResponseFormat = "verbose_json", string? translationPath = null, bool parseSubRip = false)
 {
     private const int MaxAudioBytes = 25 * 1024 * 1024;
     private static readonly HashSet<string> Controls = new(StringComparer.OrdinalIgnoreCase) { "model", "file", "stream" };
@@ -43,8 +44,10 @@ internal sealed class CompatibleTranscriptionEndpoints(IHttpClientFactory client
 
         using (upstream)
         {
-            var text = upstream.Content.Headers.ContentType?.MediaType == "text/plain"
-                ? await upstream.Content.ReadAsStringAsync(ct)
+            var mime = upstream.Content.Headers.ContentType?.MediaType;
+            var subtitles = parseSubRip && (request["response_format"] == "srt" || mime == "application/x-subrip");
+            var text = subtitles ? ReadSubRip(await upstream.Content.ReadAsStringAsync(ct)).Text
+                : mime == "text/plain" ? await upstream.Content.ReadAsStringAsync(ct)
                 : TranscriptText(await NativeHttp.ReadAsync<JsonElement>(upstream, Json, ct));
             var delta = text.Length > 0 ? Event(new OpenAITranscriptionTextDelta { Delta = text }) : "";
             return new(HttpStatusCode.OK) { Content = new StringContent(delta + Event(new OpenAITranscriptionTextDone { Text = text }), Encoding.UTF8, "text/event-stream") };
@@ -62,6 +65,13 @@ internal sealed class CompatibleTranscriptionEndpoints(IHttpClientFactory client
         using var form = Form(upstreamModel, fields, stream: false, defaultFormat: batchResponseFormat, bracketArrays: includeResponseMetadata);
         AddFile(form, "file", audio, mediaType, fileName);
         using var response = await SendAsync(endpoint, form, headers, ct);
+        if (parseSubRip && fields.TryGetValue("response_format", out var format) && format.ValueKind == JsonValueKind.String && format.GetString() == "srt")
+        {
+            var subtitles = await response.Content.ReadAsStringAsync(ct);
+            var transcript = ReadSubRip(subtitles);
+            transcript.ProviderMetadata = NativeMediaOptions.Metadata(id, new { subtitles });
+            return transcript;
+        }
         var body = await NativeHttp.ReadAsync<JsonElement>(response, Json, ct);
         var result = new TranscriptionResponse { Text = TranscriptText(body),
             Language = String(body, "language"), DurationInSeconds = Number(body, "duration"),
@@ -177,4 +187,22 @@ internal sealed class CompatibleTranscriptionEndpoints(IHttpClientFactory client
         ?? (Property(body, "segments").ValueKind == JsonValueKind.Array
             ? string.Join(" ", Array(Property(body, "segments")).Select(part => String(part, "text")).Where(text => !string.IsNullOrWhiteSpace(text)))
             : throw new JsonException("Missing transcription text."));
+
+    private static TranscriptionResponse ReadSubRip(string body)
+    {
+        var segments = new List<TranscriptionSegment>();
+        foreach (var block in body.ReplaceLineEndings("\n").Split("\n\n", StringSplitOptions.RemoveEmptyEntries))
+        {
+            var lines = block.Trim().Split('\n');
+            var time = System.Array.FindIndex(lines, line => line.Contains(" --> ", StringComparison.Ordinal));
+            if (time < 0 || time == lines.Length - 1) continue;
+            var parts = lines[time].Split(" --> ", 2);
+            if (!ReadTime(parts[0], out var start) || !ReadTime(parts[1], out var end)) continue;
+            segments.Add(new() { Text = string.Join(' ', lines.Skip(time + 1)), StartSecond = start.TotalSeconds, EndSecond = end.TotalSeconds });
+        }
+        return new() { Text = string.Join(' ', segments.Select(segment => segment.Text)), Segments = segments,
+            DurationInSeconds = segments.Count == 0 ? null : segments[^1].EndSecond };
+
+        static bool ReadTime(string text, out TimeSpan time) => TimeSpan.TryParse(text.Trim().Replace(',', '.'), CultureInfo.InvariantCulture, out time);
+    }
 }

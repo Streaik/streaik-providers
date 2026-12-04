@@ -92,6 +92,29 @@ internal static class CompatibleImageGeneration
         return NativeMediaOptions.CompletedImage(result, edit);
     }
 
+    internal static async Task InlineImagesAsync(HttpClient delivery, OpenAIImagesResponse result, CancellationToken ct)
+    {
+        const int limit = 20 * 1024 * 1024;
+        var remaining = limit;
+        foreach (var image in result.Data ?? [])
+        {
+#pragma warning disable CS0618 // URL results are downloaded only for protocols that require inline data.
+            if (string.IsNullOrWhiteSpace(image.B64Json) && image.Url is { } url)
+            {
+                var (data, mime) = await PublicMediaDelivery.DownloadAsync(delivery, url,
+                    result.OutputFormat is "jpeg" or "jpg" ? "image/jpeg" : "image/png", remaining, ct);
+                if (data.Length == 0) throw new IOException("The provider returned an empty image.");
+                image.B64Json = data;
+                result.OutputFormat = mime[6..];
+            }
+            image.Url = null;
+#pragma warning restore CS0618
+            if (image.B64Json is { } encoded)
+                remaining -= encoded.Length / 4 * 3 - (encoded.EndsWith("==", StringComparison.Ordinal) ? 2 : encoded.EndsWith('=') ? 1 : 0);
+            if (remaining < 0) throw new ProviderRequestException("Image output exceeds the gateway's inline size limit.", 413);
+        }
+    }
+
     internal static OpenAIImagesResponse ReadResult(JsonElement body, string provider, string fallbackFormat)
     {
         var result = body.Deserialize<OpenAIImagesResponse>(Json) ?? throw new JsonException("Missing image response.");

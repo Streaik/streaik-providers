@@ -14,7 +14,7 @@ internal abstract class CompatibleChatEmbeddingProvider(IHttpClientFactory clien
         using var client = CreateClient();
         PrepareCompatibleRequest(request);
         return await NativeHttp.PostAsync<Dictionary<string, JsonElement>, ChatCompletion>(client, CompatiblePath("chat/completions"),
-            ChatPayload(request, false), Bearer(ApiKey()), headers, Json, ct);
+            ChatPayload(request, false), ChatAuth(), headers, Json, ct);
     }
 
     public override async IAsyncEnumerable<ChatCompletionUpdate> StreamChatAsync(ChatCompletionOptions request,
@@ -23,7 +23,7 @@ internal abstract class CompatibleChatEmbeddingProvider(IHttpClientFactory clien
         using var client = CreateClient();
         PrepareCompatibleRequest(request);
         await foreach (var part in NativeHttp.StreamAsync<Dictionary<string, JsonElement>, ChatCompletionUpdate>(client, CompatiblePath("chat/completions"),
-            ChatPayload(request, true), Bearer(ApiKey()), headers, Json,
+            ChatPayload(request, true), ChatAuth(), headers, Json,
             part => part.AdditionalProperties?.ContainsKey("error") == true, ct)) yield return part;
     }
 
@@ -38,7 +38,7 @@ internal abstract class CompatibleChatEmbeddingProvider(IHttpClientFactory clien
     {
         using var client = CreateClient();
         var (body, upstream) = await NativeHttp.PostJsonAsync(client, CompatiblePath("embeddings"), NativeOptionsPayload.Build(request, ProviderId, Json),
-            Bearer(ApiKey()), headers, Json, ct);
+            ChatAuth(), headers, Json, ct);
         if (Property(body, "data").ValueKind != JsonValueKind.Array) throw new JsonException($"Missing {ProviderId} embeddings.");
         var result = body.Deserialize<OpenAIEmbeddingResponse>(Json) ?? throw new JsonException($"Missing {ProviderId} embedding response.");
         result.Model = String(body, "model") ?? request.Model;

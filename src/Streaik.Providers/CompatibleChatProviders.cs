@@ -362,6 +362,7 @@ internal abstract class CompatibleChatProvider(IHttpClientFactory clients, IProv
                 Type = type ?? (live ? "audio" : "model"), OwnedBy = String(item, "owned_by") ?? String(item, "organization") ?? id,
                 Description = String(item, "description"), Created = ProviderModelJson.ReadCreated(item),
                 Tags = live ? ["realtime"] : null,
+                MaxTokens = Property(item, "max_tokens") is { ValueKind: JsonValueKind.Number } max && max.TryGetInt32(out var tokens) ? tokens : null,
                 ContextWindow = context.ValueKind == JsonValueKind.Number && context.TryGetInt32(out var size) ? size : null,
                 Pricing = Pricing(item) };
         }
