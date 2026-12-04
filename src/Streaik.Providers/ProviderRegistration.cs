@@ -50,7 +50,10 @@ public static class ProviderServiceCollectionExtensions
         Register<IGeneratedFilesProvider>();
         Register<ISkillReadProvider>();
         Register<ISkillUploadProvider>();
+        Register<ISkillLifecycleProvider>();
         Register<ISkillManagementProvider>();
+        Register<ISkillArchiveManagementProvider>();
+        Register<IHostAuthenticatedSkillProvider>();
         Register<ILocalFixtureProvider>();
         return services;
 
