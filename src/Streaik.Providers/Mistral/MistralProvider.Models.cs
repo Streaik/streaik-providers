@@ -7,18 +7,27 @@ namespace Streaik.Providers.Mistral;
 
 internal sealed partial class MistralProvider
 {
+    internal const string Medium35Model = "mistral-medium-3-5";
+    internal const string Medium35DottedAlias = "mistral-medium-3.5";
+
     public override async IAsyncEnumerable<Model> ListModelsAsync([EnumeratorCancellation] CancellationToken ct)
     {
         var key = ConfiguredApiKey();
         if (string.IsNullOrWhiteSpace(key)) yield break;
         var result = await FetchModelsAsync(key, ct);
         if (Property(result, "data") is not { ValueKind: JsonValueKind.Array } data) throw new JsonException("Mistral did not return a model list.");
+        // Prefer the dashed spelling only when it is available to this caller.
+        var hasMedium35Model = data.EnumerateArray().Any(item =>
+            string.Equals(String(item, "id"), Medium35Model, StringComparison.OrdinalIgnoreCase)
+            && Property(item, "active").ValueKind != JsonValueKind.False);
         var speech = new List<Model>();
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var item in data.EnumerateArray())
         {
             if (String(item, "id") is not { Length: > 0 } id || id.StartsWith("agent/", StringComparison.OrdinalIgnoreCase)
-                || Property(item, "active").ValueKind == JsonValueKind.False || !seen.Add(id)) continue;
+                || Property(item, "active").ValueKind == JsonValueKind.False
+                || (hasMedium35Model && string.Equals(id, Medium35DottedAlias, StringComparison.OrdinalIgnoreCase))
+                || !seen.Add(id)) continue;
             var realtime = IsRealtimeSpeech(id) || IsRealtimeTranscription(id);
             var type = IsSpeechModel(id) ? "speech" : IsTranscriptionModel(id) || IsRealtimeTranscription(id) ? "transcription"
                 : id.Contains("embed", StringComparison.OrdinalIgnoreCase) ? "embedding" : "language";
