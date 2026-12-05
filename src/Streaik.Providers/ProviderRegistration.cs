@@ -22,6 +22,7 @@ public static class ProviderServiceCollectionExtensions
         services.AddKeyedSingleton(id, registration);
         services.TryAddScoped<T>();
         Register<IModelListingProvider>();
+        Register<IHostAuthenticatedModelProvider>();
         Register<IChatCompletionsProvider>();
         Register<IChatBridgeProvider>();
         Register<INativeChatOptionsProvider>();

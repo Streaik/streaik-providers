@@ -58,7 +58,7 @@ public static class AzureRegistration
     }
 }
 
-internal sealed class AzureModelCatalog(AzureSpeechOptions? speech = null, AzureTranslator? translator = null) : IModelListingProvider
+internal sealed class AzureModelCatalog(AzureSpeechOptions? speech = null, AzureTranslator? translator = null) : IHostAuthenticatedModelProvider
 {
     public async IAsyncEnumerable<Model> ListModelsAsync([EnumeratorCancellation] CancellationToken ct)
     {

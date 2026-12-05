@@ -40,6 +40,9 @@ public interface IModelListingProvider
     IAsyncEnumerable<Model> ListModelsAsync(CancellationToken cancellationToken);
 }
 
+/// <summary>A catalog backed by host authentication instead of a provider API key.</summary>
+public interface IHostAuthenticatedModelProvider : IModelListingProvider;
+
 public interface IProviderCredentials
 {
     string? GetApiKey(string providerId);

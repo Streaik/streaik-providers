@@ -29,7 +29,7 @@ public static class CopilotRegistration
 }
 
 public sealed partial class CopilotProvider(IHttpClientFactory clients, ICopilotDelegation delegation, ILogger<CopilotProvider> logger) :
-    IModelListingProvider, IChatCompletionsProvider, IResponsesProvider, IMessagesProvider
+    IHostAuthenticatedModelProvider, IChatCompletionsProvider, IResponsesProvider, IMessagesProvider
 {
     public const string Id = "copilot";
     private const string ModelId = "copilot/copilot";
