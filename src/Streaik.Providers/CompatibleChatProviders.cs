@@ -103,8 +103,8 @@ public static class CompatibleChatProviderRegistration
     public static IServiceCollection AddGoogle(this IServiceCollection services)
         => Add<GoogleGeminiProvider>(services, "google", "https://generativelanguage.googleapis.com/");
 
-    public static IServiceCollection AddXai(this IServiceCollection services)
-        => Add<XaiProvider>(services, "xai", "https://api.x.ai/");
+    public static IServiceCollection AddSpaceXSI(this IServiceCollection services)
+        => Add<SpaceXSIProvider>(services, SpaceXSIProvider.Id, "https://api.x.ai/");
 
     private static IServiceCollection Add<T>(IServiceCollection services, string id, string address, params string[] headers) where T : CompatibleChatProvider
     {
@@ -353,13 +353,14 @@ internal abstract class CompatibleChatProvider(IHttpClientFactory clients, IProv
                 if (model.StartsWith("google/", StringComparison.Ordinal)) model = model[7..];
                 if (model.Length == 0) continue;
             }
+            var spaceXsi = id == SpaceXSIProvider.Id;
             var live = id == "google" && GoogleGeminiProvider.IsLiveModel(model)
-                || id == "xai" && model == XaiProvider.RealtimeModel;
-            var type = id == "xai" && live ? "audio" : String(item, "type");
+                || spaceXsi && model == SpaceXSIProvider.RealtimeModel;
+            var type = spaceXsi && live ? "audio" : String(item, "type");
             var context = Property(item, "context_length");
             if (context.ValueKind != JsonValueKind.Number) context = Property(item, "context_window");
             yield return new Model { Id = model, Name = String(item, "display_name") ?? String(item, "name") ?? model,
-                Type = type ?? (live ? "audio" : "model"), OwnedBy = String(item, "owned_by") ?? String(item, "organization") ?? id,
+                Type = type ?? (live ? "audio" : "model"), OwnedBy = spaceXsi ? id : String(item, "owned_by") ?? String(item, "organization") ?? id,
                 Description = String(item, "description"), Created = ProviderModelJson.ReadCreated(item),
                 Tags = live ? ["realtime"] : null,
                 MaxTokens = Property(item, "max_tokens") is { ValueKind: JsonValueKind.Number } max && max.TryGetInt32(out var tokens) ? tokens : null,

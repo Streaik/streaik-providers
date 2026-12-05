@@ -50,9 +50,10 @@ internal sealed partial class GoogleGeminiProvider(IHttpClientFactory clients, I
     }
 }
 
-internal sealed class XaiProvider(IHttpClientFactory clients, IProviderCredentials credentials)
-    : CompatibleChatProvider(clients, credentials, "xai", "v1/"), IRealtimeTokenProvider
+internal sealed class SpaceXSIProvider(IHttpClientFactory clients, IProviderCredentials credentials)
+    : CompatibleChatProvider(clients, credentials, SpaceXSIProvider.Id, "v1/"), IRealtimeTokenProvider
 {
+    internal const string Id = "spacexsi";
     internal const string RealtimeModel = "grok-voice-latest";
 
     public override async IAsyncEnumerable<Model> ListModelsAsync([EnumeratorCancellation] CancellationToken ct)
@@ -66,16 +67,16 @@ internal sealed class XaiProvider(IHttpClientFactory clients, IProviderCredentia
         }
         // The Voice Agent API has a fixed alias that the language-model directory may omit.
         ct.ThrowIfCancellationRequested();
-        if (!voiceListed) yield return new() { Id = RealtimeModel, Name = "Grok Voice", Type = "audio", OwnedBy = "xai", Tags = ["realtime"] };
+        if (!voiceListed) yield return new() { Id = RealtimeModel, Name = "Grok Voice", Type = "audio", OwnedBy = Id, Tags = ["realtime"] };
     }
 
     public async Task<RealtimeTokenResponse> CreateRealtimeTokenAsync(string model, RealtimeTokenRequest request,
         IReadOnlyDictionary<string, string> headers, CancellationToken ct)
     {
-        if (model != RealtimeModel) throw new ProviderRequestException("Use xai/grok-voice-latest for realtime tokens.", 400);
+        if (model != RealtimeModel) throw new ProviderRequestException($"Use {Id}/{RealtimeModel} for realtime tokens.", 400);
         RealtimeOptions.ValidateNativeConfig(request.SessionConfig, allowTools: true);
-        var payload = RealtimeOptions.Read(request, "xai");
-        if (payload.Any(field => field.Key != "expires_after")) throw new ProviderRequestException("xAI token options support expires_after only.", 400);
+        var payload = RealtimeOptions.Read(request, Id);
+        if (payload.Any(field => field.Key != "expires_after")) throw new ProviderRequestException("SpaceXSI token options support expires_after only.", 400);
         var key = ApiKey();
         using var client = CreateClient();
         var result = await NativeHttp.PostAsync<JsonObject, JsonElement>(client, "v1/realtime/client_secrets", payload,
