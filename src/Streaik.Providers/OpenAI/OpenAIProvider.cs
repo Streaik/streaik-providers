@@ -32,12 +32,26 @@ public sealed partial class OpenAIProvider(IHttpClientFactory clients, IProvider
     public IAsyncEnumerable<ChatCompletionUpdate> StreamChatAsync(ChatCompletionOptions request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
         => StreamAsync<ChatCompletionOptions, ChatCompletionUpdate>("v1/chat/completions", request, headers, JsonSerializerOptions.Web, _ => false, ct);
 
-    public Task<ResponseResult> CreateResponseAsync(ResponseRequest request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
-        => PostAsync<ResponseRequest, ResponseResult>("v1/responses", request, headers, ResponseJson.Default, ct);
+    public async Task<ResponseResult> CreateResponseAsync(ResponseRequest request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
+    {
+        var key = RequireKey();
+        using var client = clients.CreateClient(Id);
+        void Auth(HttpRequestHeaders target) => Authenticate(target, key);
+        await PrepareInterpreterAttachmentsAsync(request, client, Auth, headers, ct);
+        return await NativeHttp.PostAsync<ResponseRequest, ResponseResult>(client, "v1/responses", request, Auth, headers, ResponseJson.Default, ct);
+    }
 
-    public IAsyncEnumerable<ResponseStreamPart> StreamResponseAsync(ResponseRequest request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
-        => StreamAsync<ResponseRequest, ResponseStreamPart>("v1/responses", request, headers, ResponseJson.Default,
-            part => part.Type is "response.completed" or "response.failed" or "response.incomplete" or "error", ct);
+    public async IAsyncEnumerable<ResponseStreamPart> StreamResponseAsync(ResponseRequest request, IReadOnlyDictionary<string, string> headers,
+        [EnumeratorCancellation] CancellationToken ct)
+    {
+        var key = RequireKey();
+        using var client = clients.CreateClient(Id);
+        void Auth(HttpRequestHeaders target) => Authenticate(target, key);
+        await PrepareInterpreterAttachmentsAsync(request, client, Auth, headers, ct);
+        await foreach (var part in NativeHttp.StreamAsync<ResponseRequest, ResponseStreamPart>(client, "v1/responses", request, Auth,
+            headers, ResponseJson.Default, part => part.Type is "response.completed" or "response.failed" or "response.incomplete" or "error", ct))
+            yield return part;
+    }
 
     public IAsyncEnumerable<Model> ListModelsAsync(CancellationToken ct) => ListModelsAsync(new Dictionary<string, string>(), ct);
 

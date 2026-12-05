@@ -28,8 +28,9 @@ public sealed partial class AnthropicProvider(IHttpClientFactory clients, IProvi
         var key = RequireKey();
         var version = RequireVersion(request, headers);
         using var client = clients.CreateClient(Id);
-        return await NativeHttp.PostAsync<MessagesRequest, MessagesResponse>(client, "v1/messages", request, h =>
-            Authenticate(h, key, version), headers, MessagesJson.Default, ct);
+        void Auth(HttpRequestHeaders target) => Authenticate(target, key, version);
+        var upstreamHeaders = await PrepareCodeExecutionAttachmentsAsync(request, client, Auth, headers, ct);
+        return await NativeHttp.PostAsync<MessagesRequest, MessagesResponse>(client, "v1/messages", request, Auth, upstreamHeaders, MessagesJson.Default, ct);
     }
 
     public async IAsyncEnumerable<MessageStreamPart> StreamMessageAsync(MessagesRequest request,
@@ -38,8 +39,10 @@ public sealed partial class AnthropicProvider(IHttpClientFactory clients, IProvi
         var key = RequireKey();
         var version = RequireVersion(request, headers);
         using var client = clients.CreateClient(Id);
+        void Auth(HttpRequestHeaders target) => Authenticate(target, key, version);
+        var upstreamHeaders = await PrepareCodeExecutionAttachmentsAsync(request, client, Auth, headers, ct);
         await foreach (var part in NativeHttp.StreamAsync<MessagesRequest, MessageStreamPart>(client, "v1/messages", request,
-            h => Authenticate(h, key, version), headers, MessagesJson.Default,
+            Auth, upstreamHeaders, MessagesJson.Default,
             part => part.Type is "message_stop" or "error", ct)) yield return part;
     }
 
