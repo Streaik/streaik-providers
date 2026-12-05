@@ -12,7 +12,7 @@ namespace Streaik.Providers;
 
 internal sealed class CompatibleTranscriptionEndpoints(IHttpClientFactory clients, IProviderCredentials credentials, string id,
     string path = "v1/audio/transcriptions", string? batchOnlyModel = null, bool includeResponseMetadata = false,
-    string? batchResponseFormat = "verbose_json", string? translationPath = null, bool parseSubRip = false)
+    string? batchResponseFormat = "verbose_json", string? translationPath = null, bool parseSubRip = false, bool sanitizeResponseMetadata = false)
 {
     private const int MaxAudioBytes = 25 * 1024 * 1024;
     private static readonly HashSet<string> Controls = new(StringComparer.OrdinalIgnoreCase) { "model", "file", "stream" };
@@ -73,13 +73,14 @@ internal sealed class CompatibleTranscriptionEndpoints(IHttpClientFactory client
             return transcript;
         }
         var body = await NativeHttp.ReadAsync<JsonElement>(response, Json, ct);
+        var metadata = sanitizeResponseMetadata ? NativeMediaOptions.SafeResult(body, RequiredKey(credentials, id)) : body;
         var result = new TranscriptionResponse { Text = TranscriptText(body),
             Language = String(body, "language"), DurationInSeconds = Number(body, "duration"),
             Segments = Array(Property(body, "segments")).Select(part => new TranscriptionSegment { Text = String(part, "text") ?? "",
                 StartSecond = Number(part, "start") ?? 0, EndSecond = Number(part, "end") ?? 0 }).ToArray(),
-            ProviderMetadata = NativeMediaOptions.Metadata(id, body) };
+            ProviderMetadata = NativeMediaOptions.Metadata(id, metadata) };
         if (includeResponseMetadata)
-            result.Response = new() { ModelId = model, Body = body, Timestamp = DateTime.UtcNow, Headers = NativeHttp.SafeResponseMetadataHeaders(response) };
+            result.Response = new() { ModelId = model, Body = metadata, Timestamp = DateTime.UtcNow, Headers = NativeHttp.SafeResponseMetadataHeaders(response) };
         return result;
     }
 

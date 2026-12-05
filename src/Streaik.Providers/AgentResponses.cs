@@ -5,10 +5,11 @@ using Streaik.Responses.Streaming;
 namespace Streaik.Providers;
 
 // Helpers for providers that expose a single agent turn through the Responses wire contract.
-internal sealed class AgentResponses(string model, string provider)
+internal sealed class AgentResponses(string model, string provider, string? responseId = null, long? createdAt = null, string? messageId = null)
 {
-    private readonly string id = $"resp_{Guid.NewGuid():N}";
-    private readonly long created = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+    private readonly string id = responseId ?? $"resp_{Guid.NewGuid():N}";
+    private readonly long created = createdAt ?? DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+    private string TextId => messageId ?? id + "_message";
     private readonly List<object> output = [];
     private int sequence;
 
@@ -33,10 +34,14 @@ internal sealed class AgentResponses(string model, string provider)
 
     internal ResponseCreated Created() => new() { SequenceNumber = sequence++, Response = Result("in_progress") };
 
+    internal ResponseInProgress InProgress(object? metadata = null) => new() { SequenceNumber = sequence++, Response = Result("in_progress", metadata) };
+
     internal ResponseResult Complete(object metadata, ResponseUsage? usage = null) => Result("completed", metadata, usage);
 
     internal ResponseCompleted Finished(object metadata, ResponseUsage? usage = null)
         => new() { SequenceNumber = sequence++, Response = Complete(metadata, usage) };
+
+    internal ResponseFailed Failed(ResponseResult result) => new() { SequenceNumber = sequence++, Response = result };
 
     private ResponseResult Result(string status, object? metadata = null, ResponseUsage? usage = null) => new()
     {
@@ -50,7 +55,7 @@ internal sealed class AgentResponses(string model, string provider)
 
     internal ResponseInputMessage Message(string text) => new()
     {
-        Id = id + "_message", Role = ResponseRole.Assistant, Status = "completed",
+        Id = TextId, Role = ResponseRole.Assistant, Status = "completed",
         Content = new ResponseMessageContent([new OutputTextPart(text)])
     };
 
@@ -66,7 +71,7 @@ internal sealed class AgentResponses(string model, string provider)
     }
 
     internal ResponseOutputTextDelta TextDelta(int index, string delta) => new()
-    { SequenceNumber = sequence++, Outputindex = index, ItemId = id + "_message", ContentIndex = 0, Delta = delta };
+    { SequenceNumber = sequence++, Outputindex = index, ItemId = TextId, ContentIndex = 0, Delta = delta };
 
     internal int NextIndex => output.Count;
 

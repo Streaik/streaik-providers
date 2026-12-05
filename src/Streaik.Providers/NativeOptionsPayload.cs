@@ -10,7 +10,7 @@ internal static class NativeOptionsPayload
         "authorization", "api-key", "api_key", "apiKey", "x-api-key", "headers"
     };
 
-    public static Dictionary<string, JsonElement> Build<T>(T request, string provider, JsonSerializerOptions json, bool? stream = null)
+    public static Dictionary<string, JsonElement> Build<T>(T request, string provider, JsonSerializerOptions json, bool? stream = null, bool mediaOptions = false)
     {
         var source = JsonSerializer.SerializeToElement(request, json);
         var typed = json.GetTypeInfo(typeof(T)).Properties.Where(property => !property.IsExtensionData)
@@ -19,15 +19,27 @@ internal static class NativeOptionsPayload
         reserved.UnionWith(Controls);
         reserved.Add(provider);
         var body = new Dictionary<string, JsonElement>(StringComparer.Ordinal);
-        if (source.TryGetProperty(provider, out var options))
+        if (mediaOptions)
+        {
+            reserved.Add("providerOptions");
+            reserved.Add("providerMetadata");
+            if (source.TryGetProperty("providerOptions", out var envelope))
+            {
+                if (envelope.ValueKind != JsonValueKind.Object) throw new ProviderRequestException("providerOptions must be an object.");
+                if (envelope.TryGetProperty(provider, out var native)) Merge(native);
+            }
+        }
+        if (source.TryGetProperty(provider, out var options)) Merge(options);
+        foreach (var property in source.EnumerateObject())
+            if (typed.Contains(property.Name) || !reserved.Contains(property.Name)) body[property.Name] = property.Value;
+        if (stream is { } enabled) body["stream"] = JsonSerializer.SerializeToElement(enabled);
+        return body;
+
+        void Merge(JsonElement options)
         {
             if (options.ValueKind != JsonValueKind.Object) throw new ProviderRequestException($"{provider} options must be an object.");
             foreach (var property in options.EnumerateObject())
                 if (!reserved.Contains(property.Name)) body[property.Name] = property.Value;
         }
-        foreach (var property in source.EnumerateObject())
-            if (typed.Contains(property.Name) || !reserved.Contains(property.Name)) body[property.Name] = property.Value;
-        if (stream is { } enabled) body["stream"] = JsonSerializer.SerializeToElement(enabled);
-        return body;
     }
 }

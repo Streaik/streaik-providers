@@ -115,7 +115,7 @@ internal static class CompatibleImageGeneration
         }
     }
 
-    internal static OpenAIImagesResponse ReadResult(JsonElement body, string provider, string fallbackFormat)
+    internal static OpenAIImagesResponse ReadResult(JsonElement body, string provider, string fallbackFormat, bool wrapProviderMetadata = false)
     {
         var result = body.Deserialize<OpenAIImagesResponse>(Json) ?? throw new JsonException("Missing image response.");
         if (result.Data is not { Count: > 0 } || Array(Property(body, "data")).Any(image =>
@@ -133,7 +133,9 @@ internal static class CompatibleImageGeneration
             item!.AsObject().Remove("b64_json");
             item.AsObject().Remove("url");
         }
-        metadata.TryAdd("providerMetadata", JsonSerializer.SerializeToElement(new Dictionary<string, object> { [provider] = raw }, Json));
+        var providerMetadata = JsonSerializer.SerializeToElement(NativeMediaOptions.Metadata(provider, raw), Json);
+        if (wrapProviderMetadata) metadata["providerMetadata"] = providerMetadata;
+        else metadata.TryAdd("providerMetadata", providerMetadata);
         return result;
     }
 }
