@@ -1,9 +1,14 @@
 using System.Net.Http.Headers;
+using System.Text.Json;
 
 namespace Streaik.Providers;
 
 internal sealed record EmbeddedAttachment(string Filename, string MediaType, byte[] Bytes)
 {
+    public static string HistoryText(string? filename) => string.IsNullOrWhiteSpace(filename)
+        ? "Previously attached file (not uploaded again)."
+        : $"Previously attached file (not uploaded again): {JsonSerializer.Serialize(filename, JsonSerializerOptions.Web)}";
+
     public static EmbeddedAttachment FromDataUrl(string url, string? filename)
     {
         var comma = url.IndexOf(',');

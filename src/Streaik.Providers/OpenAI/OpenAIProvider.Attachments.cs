@@ -8,12 +8,20 @@ namespace Streaik.Providers.OpenAI;
 public sealed partial class OpenAIProvider
 {
     private const string NativeAttachmentsKey = "openai.native_attachments";
+    private const string LatestUserMessageKey = "openai.latest_user_message";
 
     internal static void KeepNativeAttachments(ResponseRequest request, IReadOnlySet<ResponseContentPart> attachments) =>
         (request.ExecutionMetadata ??= [])[NativeAttachmentsKey] = attachments;
 
-    internal static bool HasInterpreterAttachments(ResponseRequest request) => InterpreterAllowed(request.ToolChoice)
-        && AttachmentMessages(request).Any(message => message.Content.Parts!.Any(part => EmbeddedUrl(request, part) is not null));
+    internal static void SetLatestUserMessage(ResponseRequest request, ResponseInputMessage? message) =>
+        (request.ExecutionMetadata ??= [])[LatestUserMessageKey] = message;
+
+    internal static bool HasInterpreterAttachments(ResponseRequest request) => InterpreterAttachmentsAllowed(request)
+        && LatestUserMessage(request)?.Content.Parts?.Any(part => EmbeddedUrl(request, part) is not null) == true;
+
+    private static bool InterpreterAttachmentsAllowed(ResponseRequest request) =>
+        request.AdditionalProperties?.ContainsKey("tools") != true
+        && request.AdditionalProperties?.ContainsKey("tool_choice") != true && InterpreterAllowed(request.ToolChoice);
 
     private static bool InterpreterAllowed(object? choice)
     {
@@ -27,8 +35,12 @@ public sealed partial class OpenAIProvider
                 && tools.EnumerateArray().Any(tool => String(tool, "type") == "code_interpreter");
     }
 
-    private static IEnumerable<ResponseInputMessage> AttachmentMessages(ResponseRequest request) =>
-        (request.Input?.Items ?? []).OfType<ResponseInputMessage>().Where(message => message.Role == ResponseRole.User && message.Content.Parts is not null);
+    private static IEnumerable<ResponseInputMessage> UserMessages(ResponseRequest request) =>
+        (request.Input?.Items ?? []).OfType<ResponseInputMessage>().Where(message => message.Role == ResponseRole.User);
+
+    private static ResponseInputMessage? LatestUserMessage(ResponseRequest request) =>
+        request.ExecutionMetadata?.TryGetValue(LatestUserMessageKey, out var message) == true
+            ? message as ResponseInputMessage : UserMessages(request).LastOrDefault();
 
     private static string? EmbeddedUrl(ResponseRequest request, ResponseContentPart part)
     {
@@ -46,31 +58,45 @@ public sealed partial class OpenAIProvider
     private static async Task PrepareInterpreterAttachmentsAsync(ResponseRequest request, HttpClient client,
         Action<HttpRequestHeaders> auth, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
     {
-        if (request.Tools is null || request.AdditionalProperties?.ContainsKey("tools") == true
-            || request.AdditionalProperties?.ContainsKey("tool_choice") == true || !InterpreterAllowed(request.ToolChoice)) return;
+        if (request.Tools is null || !InterpreterAttachmentsAllowed(request)) return;
         var tools = request.Tools.Where(tool => tool.Type == "code_interpreter").ToArray();
         if (tools.Length == 0) return;
 
-        // Chat sends the full user history, not just the latest message. Leaving older inline
-        // documents in the request can still make Responses reject the whole turn.
+        // Older attachments may already exist in a reused container. Keep their names in
+        // history, but don't upload them again or send unsupported inline files to Responses.
+        var latest = LatestUserMessage(request);
         var uploads = new List<(List<ResponseContentPart> Parts, int Index, EmbeddedAttachment File)>();
         var replacements = new List<(ResponseInputMessage Message, List<ResponseContentPart> Parts)>();
-        foreach (var message in AttachmentMessages(request))
+        foreach (var message in UserMessages(request))
         {
-            var parts = message.Content.Parts!;
+            if (message.Content.Parts is not { } parts) continue;
             List<ResponseContentPart>? replacement = null;
             for (var i = 0; i < parts.Count; i++)
                 if (EmbeddedUrl(request, parts[i]) is { } url)
                 {
                     ct.ThrowIfCancellationRequested();
                     replacement ??= [.. parts];
-                    uploads.Add((replacement, i, EmbeddedAttachment.FromDataUrl(url, (parts[i] as InputFilePart)?.Filename)));
+                    var filename = (parts[i] as InputFilePart)?.Filename;
+                    if (ReferenceEquals(message, latest))
+                        uploads.Add((replacement, i, EmbeddedAttachment.FromDataUrl(url, filename)));
+                    else replacement[i] = new InputTextPart(EmbeddedAttachment.HistoryText(filename));
                 }
             if (replacement is not null) replacements.Add((message, replacement));
         }
-        if (uploads.Count == 0) return;
-        if (tools.Length != 1) throw new ProviderRequestException("Select one OpenAI Code Interpreter container for attachments.", 422);
-        var tool = tools[0];
+        if (uploads.Count > 0)
+        {
+            if (tools.Length != 1) throw new ProviderRequestException("Select one OpenAI Code Interpreter container for attachments.", 422);
+            await StageInterpreterAttachmentsAsync(tools[0], uploads, client, auth, headers, ct);
+        }
+
+        // Commit only after all files are staged. Internal hosted-tool rounds reuse these items.
+        foreach (var (message, parts) in replacements) message.Content = new ResponseMessageContent(parts);
+    }
+
+    private static async Task StageInterpreterAttachmentsAsync(ResponseToolDefinition tool,
+        IReadOnlyList<(List<ResponseContentPart> Parts, int Index, EmbeddedAttachment File)> uploads,
+        HttpClient client, Action<HttpRequestHeaders> auth, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
+    {
         var container = tool.Extra?.GetValueOrDefault("container") ?? default;
         string? containerId;
         if (container.ValueKind == JsonValueKind.String)
@@ -106,10 +132,7 @@ public sealed partial class OpenAIProvider
             parts[index] = new InputTextPart($"Attachment in the Code Interpreter container: {JsonSerializer.Serialize(path, JsonSerializerOptions.Web)}");
         }
 
-        // Commit only after all files are staged. Internal hosted-tool rounds reuse these items
-        // and the tool definition, so they keep the same paths and do not upload them again.
         (tool.Extra ??= [])["container"] = JsonSerializer.SerializeToElement(containerId);
-        foreach (var (message, parts) in replacements) message.Content = new ResponseMessageContent(parts);
     }
 
     private static bool IsContainerId(string? id) => id is { Length: > 5 and <= 160 } && id.StartsWith("cntr_", StringComparison.Ordinal)

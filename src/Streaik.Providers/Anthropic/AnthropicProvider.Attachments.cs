@@ -32,6 +32,7 @@ public sealed partial class AnthropicProvider
         HttpClient client, Action<HttpRequestHeaders> auth, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
     {
         if (!CodeExecutionAllowed(request)) return headers;
+        var latest = request.Messages.LastOrDefault(message => message.Role == "user");
         var uploads = new List<(List<MessageContentBlock> Blocks, int Index, EmbeddedAttachment File)>();
         var replacements = new List<(MessageParam Message, List<MessageContentBlock> Blocks)>();
         var needsFilesBeta = false;
@@ -43,16 +44,17 @@ public sealed partial class AnthropicProvider
             {
                 var block = blocks[i];
                 if (block.Type == "container_upload") needsFilesBeta = true;
-                if (block.Type is not ("document" or "image") || block.Source is not { Data: { } data } source) continue;
+                if (block.Type is not ("document" or "image")
+                    || block.Source is not { Type: "base64" or "text", Data: { } data } source) continue;
                 ct.ThrowIfCancellationRequested();
-                var file = source.Type switch
-                {
-                    "base64" => EmbeddedAttachment.FromBase64(data, source.MediaType, block.Title),
-                    "text" => EmbeddedAttachment.Create(Encoding.UTF8.GetBytes(data), source.MediaType ?? "text/plain", block.Title),
-                    _ => null
-                };
-                if (file is null) continue;
                 replacement ??= [.. blocks];
+                if (!ReferenceEquals(message, latest))
+                {
+                    replacement[i] = new MessageContentBlock { Type = "text", Text = EmbeddedAttachment.HistoryText(block.Title), CacheControl = block.CacheControl };
+                    continue;
+                }
+                var file = source.Type == "base64" ? EmbeddedAttachment.FromBase64(data, source.MediaType, block.Title)
+                    : EmbeddedAttachment.Create(Encoding.UTF8.GetBytes(data), source.MediaType ?? "text/plain", block.Title);
                 uploads.Add((replacement, i, file));
             }
             if (replacement is not null) replacements.Add((message, replacement));
