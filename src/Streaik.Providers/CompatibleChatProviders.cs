@@ -79,6 +79,9 @@ public static class CompatibleChatProviderRegistration
     public static IServiceCollection AddDandolo(this IServiceCollection services)
         => Add<Dandolo>(services, "dandolo", "https://api.dandolo.ai/api/v1/");
 
+    public static IServiceCollection AddBlockRun(this IServiceCollection services)
+        => Add<BlockRun>(services, "blockrun", "https://blockrun.ai/api/v1/");
+
     public static IServiceCollection AddDeepbricks(this IServiceCollection services)
         => Add<Deepbricks>(services, "deepbricks", "https://api.deepbricks.ai/v1/");
 
@@ -230,6 +233,24 @@ public static class CompatibleChatProviderRegistration
     }
     private sealed class Dandolo(IHttpClientFactory clients, IProviderCredentials credentials)
         : CompatibleChatProvider(clients, credentials, "dandolo"), INativeChatOptionsProvider;
+    private sealed class BlockRun(IHttpClientFactory clients, IProviderCredentials credentials)
+        : CompatibleChatProvider(clients, credentials, "blockrun"), INativeChatOptionsProvider
+    {
+        // The upstream catalog is public; keep it opt-in locally and do not send the inference key.
+        protected override async Task<JsonElement> FetchModelsAsync(string key, CancellationToken ct)
+        {
+            using var client = CreateClient();
+            return await NativeHttp.GetAsync<JsonElement>(client, "models", static _ => { }, ct);
+        }
+
+        protected override ModelPricing? Pricing(JsonElement model)
+        {
+            if (ProviderPrices.ReadPair(Property(model, "pricing"), "input", "output") is not { } price) return null;
+            price.Input /= 1_000_000m;
+            price.Output /= 1_000_000m;
+            return price;
+        }
+    }
     private sealed class Deepbricks(IHttpClientFactory clients, IProviderCredentials credentials)
         : CompatibleChatProvider(clients, credentials, "deepbricks"), INativeChatOptionsProvider
     {

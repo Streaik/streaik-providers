@@ -43,7 +43,7 @@ internal sealed class AgentResponses(string model, string provider, string? resp
 
     internal ResponseFailed Failed(ResponseResult result) => new() { SequenceNumber = sequence++, Response = result };
 
-    private ResponseResult Result(string status, object? metadata = null, ResponseUsage? usage = null) => new()
+    internal ResponseResult Result(string status, object? metadata = null, ResponseUsage? usage = null) => new()
     {
         Id = id, Model = model, Status = status, CreatedAt = created, Usage = usage,
         CompletedAt = status == "completed" ? DateTimeOffset.UtcNow.ToUnixTimeSeconds() : null,
@@ -53,10 +53,10 @@ internal sealed class AgentResponses(string model, string provider, string? resp
 
     internal void Add(object item) => output.Add(item);
 
-    internal ResponseInputMessage Message(string text) => new()
+    internal ResponseInputMessage Message(string text, object[]? annotations = null) => new()
     {
         Id = TextId, Role = ResponseRole.Assistant, Status = "completed",
-        Content = new ResponseMessageContent([new OutputTextPart(text)])
+        Content = new ResponseMessageContent([new OutputTextPart(text) { Annotations = annotations ?? [] }])
     };
 
     internal IEnumerable<ResponseStreamPart> StartText()
@@ -75,14 +75,16 @@ internal sealed class AgentResponses(string model, string provider, string? resp
 
     internal int NextIndex => output.Count;
 
-    internal IEnumerable<ResponseStreamPart> EndText(int index, string text)
+    internal IEnumerable<ResponseStreamPart> EndText(int index, string text, object[]? annotations = null)
     {
-        var item = Message(text);
+        var item = Message(text, annotations);
         output[index] = item;
         yield return new ResponseOutputTextDone { SequenceNumber = sequence++, Outputindex = index, ItemId = item.Id!, ContentIndex = 0, Text = text };
-        yield return new ResponseContentPartDone { SequenceNumber = sequence++, OutputIndex = index, ItemId = item.Id!, ContentIndex = 0, Part = WirePart(text) };
+        yield return new ResponseContentPartDone { SequenceNumber = sequence++, OutputIndex = index, ItemId = item.Id!, ContentIndex = 0, Part = WirePart(text, annotations) };
         yield return new ResponseOutputItemDone { SequenceNumber = sequence++, OutputIndex = index, Item = WireItem(item) };
     }
+
+    internal ResponseIncompleteEvent Incomplete(ResponseResult result) => new() { SequenceNumber = sequence++, Response = result };
 
     internal ResponseOutputItemAdded StartTool(ResponseMcpCallItem item)
     {
@@ -100,7 +102,7 @@ internal sealed class AgentResponses(string model, string provider, string? resp
     private static ResponseStreamItem WireItem(ResponseInputItem item)
         => JsonSerializer.SerializeToElement(item, ResponseJson.Default).Deserialize<ResponseStreamItem>(ResponseJson.Default)!;
 
-    private static ResponseStreamContentPart WirePart(string text)
-        => JsonSerializer.SerializeToElement<ResponseContentPart>(new OutputTextPart(text), ResponseJson.Default)
+    private static ResponseStreamContentPart WirePart(string text, object[]? annotations = null)
+        => JsonSerializer.SerializeToElement<ResponseContentPart>(new OutputTextPart(text) { Annotations = annotations ?? [] }, ResponseJson.Default)
             .Deserialize<ResponseStreamContentPart>(ResponseJson.Default)!;
 }
