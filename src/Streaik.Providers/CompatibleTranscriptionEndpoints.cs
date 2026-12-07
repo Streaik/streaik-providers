@@ -12,7 +12,8 @@ namespace Streaik.Providers;
 
 internal sealed class CompatibleTranscriptionEndpoints(IHttpClientFactory clients, IProviderCredentials credentials, string id,
     string path = "v1/audio/transcriptions", string? batchOnlyModel = null, bool includeResponseMetadata = false,
-    string? batchResponseFormat = "verbose_json", string? translationPath = null, bool parseSubRip = false, bool sanitizeResponseMetadata = false)
+    string? batchResponseFormat = "verbose_json", string? translationPath = null, bool parseSubRip = false, bool sanitizeResponseMetadata = false,
+    bool encodeNestedMultipart = false)
 {
     private const int MaxAudioBytes = 25 * 1024 * 1024;
     private static readonly HashSet<string> Controls = new(StringComparer.OrdinalIgnoreCase) { "model", "file", "stream" };
@@ -143,7 +144,7 @@ internal sealed class CompatibleTranscriptionEndpoints(IHttpClientFactory client
         return await MediaHttp.SendAsync(client, HttpMethod.Post, endpoint, form, "Bearer", RequiredKey(credentials, id), headers, ct);
     }
 
-    private static MultipartFormDataContent Form(string model, Dictionary<string, JsonElement> fields, bool stream,
+    private MultipartFormDataContent Form(string model, Dictionary<string, JsonElement> fields, bool stream,
         string? defaultFormat = null, bool bracketArrays = false)
     {
         var form = new MultipartFormDataContent();
@@ -170,7 +171,24 @@ internal sealed class CompatibleTranscriptionEndpoints(IHttpClientFactory client
         }
         catch { form.Dispose(); throw; }
 
-        void Add(string name, JsonElement value) => form.Add(new StringContent(value.ValueKind == JsonValueKind.String ? value.GetString()! : value.GetRawText()), name);
+        void Add(string name, JsonElement value)
+        {
+            if (encodeNestedMultipart)
+            {
+                if (value.ValueKind is JsonValueKind.Null or JsonValueKind.Undefined) return;
+                if (value.ValueKind == JsonValueKind.Object)
+                {
+                    foreach (var property in value.EnumerateObject()) Add($"{name}[{property.Name}]", property.Value);
+                    return;
+                }
+                if (value.ValueKind == JsonValueKind.Array)
+                {
+                    foreach (var item in value.EnumerateArray()) Add(name + "[]", item);
+                    return;
+                }
+            }
+            form.Add(new StringContent(value.ValueKind == JsonValueKind.String ? value.GetString()! : value.GetRawText()), name);
+        }
     }
 
     private static double? Number(JsonElement body, string name)

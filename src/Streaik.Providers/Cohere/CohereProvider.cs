@@ -92,7 +92,13 @@ internal sealed partial class CohereProvider(IHttpClientFactory clients, IProvid
             var choice = result.Choices!.Single();
             id = result.Id!;
             yield return Chunk(new { role = "assistant", content = choice.Message?.Content });
-            yield return Chunk(new { }, choice.FinishReason, result.Usage, result.AdditionalProperties!["providerMetadata"].GetProperty(Id));
+            var finish = Chunk(new { }, choice.FinishReason);
+            finish.AdditionalProperties = result.AdditionalProperties;
+            if (result.MetadataExtensions is { Count: > 0 } cost)
+                finish.AdditionalProperties!["metadata"] = JsonSerializer.SerializeToElement(cost, Json);
+            yield return finish;
+            if (result.Usage is { } usage)
+                yield return Wire<ChatCompletionUpdate>(new { id, created, model, @object = "chat.completion.chunk", choices = System.Array.Empty<object>(), usage });
             yield break;
         }
 
@@ -277,41 +283,4 @@ internal sealed partial class CohereProvider(IHttpClientFactory clients, IProvid
         => Wire<ChatCompletion>(new { id = id ?? $"chatcmpl_{Guid.NewGuid():N}", model, created = DateTimeOffset.UtcNow.ToUnixTimeSeconds(), @object = "chat.completion",
             choices = new[] { new { index = 0, message = new { role = "assistant", content = text, reasoning_content = string.IsNullOrEmpty(reasoning) ? null : reasoning,
                 tool_calls = tools.Length > 0 ? tools : null, annotations = annotations.Length > 0 ? annotations : null }, finish_reason = finish } }, usage, providerMetadata = Metadata(raw) });
-
-    private static bool IsParseModel(string model) => model.StartsWith("parse-", StringComparison.OrdinalIgnoreCase);
-
-    private async Task<ChatCompletion> ParseAsync(HttpClient client, ChatCompletionOptions request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
-    {
-        var messages = Array(Property(JsonSerializer.SerializeToElement(request, Json), "messages"));
-        var documents = messages.Where(m => String(m, "role") == "user").SelectMany(m => Array(Property(m, "content"))).Select(part =>
-        {
-            if (String(part, "type") == "image_url") return String(Property(part, "image_url"), "url");
-            if (String(part, "type") != "file") return null;
-            var file = Property(part, "file");
-            return String(file, "file_url") ?? String(file, "file_data");
-        }).Where(value => !string.IsNullOrWhiteSpace(value)).ToArray();
-        if (documents.Length == 0) throw new ProviderRequestException("Cohere Parse requires document attachments.", 422);
-        var bodies = new List<JsonElement>();
-        var markdown = new List<string>();
-        var incomplete = false;
-        var input = 0;
-        var output = 0;
-        foreach (var doc in documents)
-        {
-            var payload = CopyOptions(request.AdditionalProperties, "model", "document", "messages", "stream");
-            payload["model"] = request.Model;
-            payload["document"] = new JsonObject { ["type"] = "image_url", ["image_url"] = doc };
-            payload["output_format"] ??= JsonValue.Create("markdown");
-            var body = await NativeHttp.PostAsync<JsonObject, JsonElement>(client, "v2/parse", payload, Auth(), headers, Json, ct);
-            bodies.Add(body);
-            foreach (var page in Array(Property(body, "pages")))
-                if (String(Property(page, "markdown"), "content") is { } text) markdown.Add(text);
-            incomplete |= Finish(String(body, "finish_reason"), false) == "length";
-            var tokens = Property(Property(body, "meta"), "tokens");
-            input += Int(tokens, "input_tokens") ?? 0;
-            output += Int(tokens, "output_tokens") ?? 0;
-        }
-        return Completion(null, request.Model, string.Join("\n\n", markdown), null, [], [], incomplete ? "length" : "stop",
-            new { prompt_tokens = input, completion_tokens = output, total_tokens = input + output }, JsonSerializer.SerializeToElement(new { documents = bodies }, Json));
-    }
 }
