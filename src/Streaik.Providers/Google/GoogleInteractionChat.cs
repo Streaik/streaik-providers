@@ -13,17 +13,17 @@ internal sealed partial class GoogleGeminiProvider : IChatBridgeProvider
 {
     public IChatCompletionsProvider ChatBridge => new InteractionBridge(this);
 
-    internal IChatCompletionsProvider InteractionChat(JsonElement? options, IReadOnlyList<InteractionMcpServerTool>? mcp = null,
-        IReadOnlySet<string>? deferred = null) => new InteractionBridge(this, options, mcp, deferred);
+    internal IChatCompletionsProvider InteractionChat(JsonElement? options, IReadOnlyList<InteractionMcpServerTool>? mcp = null)
+        => new InteractionBridge(this, options, mcp);
 
     private sealed class InteractionBridge(GoogleGeminiProvider provider, JsonElement? options = null,
-        IReadOnlyList<InteractionMcpServerTool>? mcp = null, IReadOnlySet<string>? deferred = null) : IChatCompletionsProvider
+        IReadOnlyList<InteractionMcpServerTool>? mcp = null) : IChatCompletionsProvider
     {
         public Task<ChatCompletion> CompleteChatAsync(ChatCompletionOptions request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
-            => provider.CompleteInteractionChatAsync(request, ct, options, mcp, deferred);
+            => provider.CompleteInteractionChatAsync(request, ct, options, mcp);
 
         public IAsyncEnumerable<ChatCompletionUpdate> StreamChatAsync(ChatCompletionOptions request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
-            => provider.StreamInteractionChatAsync(request, request.StreamOptions?.IncludeUsage != false, ct, options, mcp, deferred);
+            => provider.StreamInteractionChatAsync(request, request.StreamOptions?.IncludeUsage != false, ct, options, mcp);
     }
 
     public override Task<ChatCompletion> CompleteChatAsync(ChatCompletionOptions request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
@@ -36,9 +36,9 @@ internal sealed partial class GoogleGeminiProvider : IChatBridgeProvider
             : base.StreamChatAsync(request, headers, ct);
 
     private async Task<ChatCompletion> CompleteInteractionChatAsync(ChatCompletionOptions request, CancellationToken ct,
-        JsonElement? options = null, IReadOnlyList<InteractionMcpServerTool>? mcp = null, IReadOnlySet<string>? deferred = null)
+        JsonElement? options = null, IReadOnlyList<InteractionMcpServerTool>? mcp = null)
     {
-        var body = ChatInteraction(request, false, options, mcp, deferred);
+        var body = ChatInteraction(request, false, options, mcp);
         var id = default(string);
         try
         {
@@ -59,9 +59,9 @@ internal sealed partial class GoogleGeminiProvider : IChatBridgeProvider
 
     internal async IAsyncEnumerable<ChatCompletionUpdate> StreamInteractionChatAsync(ChatCompletionOptions request, bool includeUsage,
         [EnumeratorCancellation] CancellationToken ct, JsonElement? nativeOptions = null,
-        IReadOnlyList<InteractionMcpServerTool>? mcp = null, IReadOnlySet<string>? deferred = null)
+        IReadOnlyList<InteractionMcpServerTool>? mcp = null)
     {
-        var body = ChatInteraction(request, true, nativeOptions, mcp, deferred);
+        var body = ChatInteraction(request, true, nativeOptions, mcp);
         var completionId = "chatcmpl-" + Guid.NewGuid().ToString("N");
         var created = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
         var id = default(string);
@@ -169,7 +169,7 @@ internal sealed partial class GoogleGeminiProvider : IChatBridgeProvider
     }
 
     private static InteractionRequest ChatInteraction(ChatCompletionOptions request, bool stream, JsonElement? options,
-        IReadOnlyList<InteractionMcpServerTool>? mcp, IReadOnlySet<string>? deferred)
+        IReadOnlyList<InteractionMcpServerTool>? mcp)
     {
         var isAgent = GoogleModelIds.IsAgent(request.Model);
         var custom = request.Model.StartsWith("agents/", StringComparison.OrdinalIgnoreCase);
@@ -177,7 +177,6 @@ internal sealed partial class GoogleGeminiProvider : IChatBridgeProvider
         var native = JsonSerializer.SerializeToElement(request, Json);
         var search = InteractionSearch(options);
         var clientSearch = search?.Execution == "client" ? search.Name : null;
-        var serverSearch = search is not null && clientSearch is null;
         var tools = new List<InteractionTool>();
         var searchCatalog = new Dictionary<string, JsonObject>(StringComparer.Ordinal);
         foreach (var tool in Array(Property(native, "tools")))
@@ -188,19 +187,16 @@ internal sealed partial class GoogleGeminiProvider : IChatBridgeProvider
             mapped["type"] = "function";
             var name = String(function, "name")!;
             if (name == clientSearch) throw new ProviderRequestException("The Google tool search name conflicts with a function name.", 422);
-            if (deferred?.Contains(name) == true)
+            if (clientSearch is not null && Property(function, "defer_loading").ValueKind == JsonValueKind.True)
             {
-                if (clientSearch is not null) { searchCatalog.TryAdd(name, mapped); continue; }
-                if (serverSearch) mapped["defer_loading"] = true;
+                // Client execution supplies matching declarations in the function result, not up front.
+                mapped.Remove("defer_loading");
+                searchCatalog.TryAdd(name, mapped);
+                continue;
             }
             tools.Add(mapped.Deserialize<InteractionTool>(InteractionJson.Default)!);
         }
-        foreach (var connector in mcp ?? [])
-        {
-            if (connector.DeferLoading == true && !serverSearch)
-                throw new ProviderRequestException("Deferred Google MCP requires Hosted tool search.", 422);
-            tools.Add(connector);
-        }
+        tools.AddRange(mcp ?? []);
         var steps = new JsonArray();
         var functionNames = new Dictionary<string, string>(StringComparer.Ordinal);
         var instructions = new List<string>();
