@@ -328,6 +328,7 @@ internal abstract class CompatibleChatProvider(IHttpClientFactory clients, IProv
     protected string ProviderId => id;
     protected string CompatiblePath(string endpoint) => chatPrefix + endpoint;
     protected virtual string ChatEndpointPath => CompatiblePath("chat/completions");
+    protected virtual string ChatEndpointFor(string model) => ChatEndpointPath;
     protected virtual bool HasPublicCatalog => false;
 
     public virtual async Task<ChatCompletion> CompleteChatAsync(ChatCompletionOptions request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
@@ -335,7 +336,7 @@ internal abstract class CompatibleChatProvider(IHttpClientFactory clients, IProv
         var auth = ChatAuth();
         using var client = CreateClient();
         PrepareCompatibleRequest(request);
-        return await NativeHttp.PostAsync<object, ChatCompletion>(client, ChatEndpointPath, ChatBody(request, false), auth, headers, Json, ct);
+        return await NativeHttp.PostAsync<object, ChatCompletion>(client, ChatEndpointFor(request.Model), ChatBody(request, false), auth, headers, Json, ct);
     }
 
     public virtual async IAsyncEnumerable<ChatCompletionUpdate> StreamChatAsync(ChatCompletionOptions request, IReadOnlyDictionary<string, string> headers,
@@ -344,7 +345,7 @@ internal abstract class CompatibleChatProvider(IHttpClientFactory clients, IProv
         var auth = ChatAuth();
         using var client = CreateClient();
         PrepareCompatibleRequest(request);
-        await foreach (var part in NativeHttp.StreamAsync<object, ChatCompletionUpdate>(client, ChatEndpointPath, ChatBody(request, true), auth, headers, Json, _ => false, ct))
+        await foreach (var part in NativeHttp.StreamAsync<object, ChatCompletionUpdate>(client, ChatEndpointFor(request.Model), ChatBody(request, true), auth, headers, Json, _ => false, ct))
         {
             // Groq supplies streaming usage in an extension instead of the standard field.
             if (id == "groq" && part.Usage is null && part.AdditionalProperties?.TryGetValue("x_groq", out var groq) == true
