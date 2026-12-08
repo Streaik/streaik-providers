@@ -63,6 +63,11 @@ internal sealed partial class GoogleGeminiProvider
         {
             if (model.Id == "gemini-omni-flash-preview") continue;
             if (IsLiveTranscriptionModel(model.Id)) model.Type = "transcription";
+            if (model.Id == GenieModel)
+            {
+                model.Type = "language";
+                model.Tags = ["realtime"];
+            }
             if (GoogleModelIds.IsAgent(model.Id) || model.Type is "agent" or "agents")
             {
                 if (!GoogleModelIds.IsAgent(model.Id)) model.Id = "agents/" + model.Id;
