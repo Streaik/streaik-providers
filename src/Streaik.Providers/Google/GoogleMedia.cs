@@ -126,15 +126,20 @@ internal sealed partial class GoogleGeminiProvider : IEmbeddingsProvider, IImage
         if (generation is null) body["generation_config"] = generation = new JsonObject();
         generation["speech_config"] ??= new JsonArray(new JsonObject { ["voice"] = string.IsNullOrWhiteSpace(voice) ? "Kore" : voice });
         body["model"] = model;
-        body["input"] = string.IsNullOrWhiteSpace(request.Instructions) ? request.Input : request.Instructions + "\n\n" + request.Input;
+        body["input"] = StructuredSpeechInput(request.Input) ?? JsonValue.Create(string.IsNullOrWhiteSpace(request.Instructions)
+            ? request.Input : request.Instructions + "\n\n" + request.Input);
         body["store"] = false;
-        body["response_format"] = new JsonObject { ["type"] = "audio" };
+        var responseFormat = new JsonObject { ["type"] = "audio" };
+        var defaultsToWav = model is "gemini-3.8-flash-tts" or "gemini-3.8-flash-lite-tts";
+        if (defaultsToWav && output == "pcm") responseFormat["mime_type"] = "audio/l16";
+        body["response_format"] = responseFormat;
         var result = await RunInteractionAsync(body, ct);
         var audioParts = OutputParts(result).Where(x => String(x, "type") == "audio").ToArray();
         var bytes = audioParts.SelectMany(x => Convert.FromBase64String(String(x, "data") ?? throw new JsonException("Missing Google audio data."))).ToArray();
         if (bytes.Length is 0 or > InlineLimit) throw new JsonException("Invalid Google audio output length.");
-        var mime = String(audioParts.FirstOrDefault(), "mime_type") ?? "audio/L16";
-        if (output == "wav" && !mime.StartsWith("audio/wav", StringComparison.OrdinalIgnoreCase))
+        var wave = bytes.Length >= 12 && bytes.AsSpan(0, 4).SequenceEqual("RIFF"u8) && bytes.AsSpan(8, 4).SequenceEqual("WAVE"u8);
+        var mime = wave ? "audio/wav" : String(audioParts.FirstOrDefault(), "mime_type") ?? "audio/L16";
+        if (output == "wav" && mime.StartsWith("audio/l16", StringComparison.OrdinalIgnoreCase))
         {
             var rate = audioParts.Select(x => String(x, "mime_type")).FirstOrDefault()?.Split(';').Skip(1)
                 .Select(x => x.Trim()).FirstOrDefault(x => x.StartsWith("rate=", StringComparison.OrdinalIgnoreCase));
@@ -144,6 +149,36 @@ internal sealed partial class GoogleGeminiProvider : IEmbeddingsProvider, IImage
         var message = new HttpResponseMessage(System.Net.HttpStatusCode.OK) { Content = new ByteArrayContent(bytes) };
         message.Content.Headers.ContentType = MediaTypeHeaderValue.TryParse(mime, out var type) ? type : new("audio/L16");
         return message;
+    }
+
+    private static JsonNode? StructuredSpeechInput(string input)
+    {
+        if (input is null || !input.AsSpan().TrimStart().StartsWith("[", StringComparison.Ordinal)) return null;
+        try
+        {
+            using var document = JsonDocument.Parse(input);
+            return IsStructuredSpeechInput(document.RootElement) ? Copy(document.RootElement) : null;
+        }
+        catch (JsonException) { return null; }
+    }
+
+    internal static bool IsStructuredSpeechInput(JsonElement input)
+    {
+        if (input.ValueKind != JsonValueKind.Array || input.GetArrayLength() == 0) return false;
+        return String(input[0], "type") == "user_input"
+            ? input.EnumerateArray().All(step => String(step, "type") == "user_input" && HasOnly(step, "type", "content") && TextParts(Property(step, "content")))
+            : TextParts(input);
+
+        static bool TextParts(JsonElement parts) => parts.ValueKind == JsonValueKind.Array && parts.GetArrayLength() > 0 &&
+            parts.EnumerateArray().All(part => String(part, "type") == "text" && !string.IsNullOrWhiteSpace(String(part, "text")) &&
+                HasOnly(part, "type", "text", "annotations") && (!part.TryGetProperty("annotations", out var annotations) ||
+                annotations.ValueKind == JsonValueKind.Array && annotations.GetArrayLength() <= 1 && annotations.EnumerateArray().All(annotation =>
+                    String(annotation, "type") == "speech_metadata" && HasOnly(annotation, "type", "speaker", "style") &&
+                    (!annotation.TryGetProperty("speaker", out var speaker) || speaker.ValueKind == JsonValueKind.String && !string.IsNullOrWhiteSpace(speaker.GetString())) &&
+                    (!annotation.TryGetProperty("style", out var style) || style.ValueKind == JsonValueKind.String))));
+
+        static bool HasOnly(JsonElement element, params string[] keys) => element.ValueKind == JsonValueKind.Object &&
+            element.EnumerateObject().All(property => keys.Contains(property.Name));
     }
 
     public async Task<TranscriptionResponse> TranscribeAsync(string model, Stream audio, string mediaType, string fileName,
