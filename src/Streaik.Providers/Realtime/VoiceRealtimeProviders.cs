@@ -145,8 +145,11 @@ internal sealed class OpperAIRealtimeProvider(IHttpClientFactory clients, IProvi
             if (Text(model, "id") is { } id && (id.Contains("realtime", StringComparison.OrdinalIgnoreCase)
                 || Text(model, "type") is { } type && type.Contains("realtime", StringComparison.OrdinalIgnoreCase)))
                 yield return new() { Id = id, Name = Text(model, "name") ?? id, OwnedBy = Text(model, "provider_display_name") ?? "opperai",
-                    Type = "audio", Tags = ["real-time", "realtime-token"] };
+                    Type = TranscriptionOnly(model) ? "transcription" : "audio", Tags = ["realtime", "realtime-token"] };
     }
+
+    private static bool TranscriptionOnly(JsonObject model) => model["output_modalities"] is JsonArray outputs && outputs.Count > 0
+        && outputs.All(modality => modality is JsonValue value && value.TryGetValue<string>(out var name) && name == "text");
 
     protected override async Task<Ticket> ProvisionAsync(string model, JsonObject options, bool generic, CancellationToken ct)
     {
@@ -174,7 +177,7 @@ internal sealed class OpperAIRealtimeProvider(IHttpClientFactory clients, IProvi
 internal sealed class PalabraAIRealtimeProvider(IHttpClientFactory clients, IProviderCredentials credentials)
     : RealtimeProvisioning(clients, credentials, "palabraai"), IRealtimeTokenProvider, IModelListingProvider
 {
-    public IAsyncEnumerable<Model> ListModelsAsync(CancellationToken ct) => Models([("s2s", "audio"), ("stt", "transcription"), ("tts", "audio")], ct);
+    public IAsyncEnumerable<Model> ListModelsAsync(CancellationToken ct) => Models([("s2s", "audio"), ("stt", "transcription"), ("tts", "speech")], ct);
 
     protected override async Task<Ticket> ProvisionAsync(string model, JsonObject options, bool generic, CancellationToken ct)
     {
