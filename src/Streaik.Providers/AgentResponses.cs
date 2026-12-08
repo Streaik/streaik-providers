@@ -53,15 +53,15 @@ internal sealed class AgentResponses(string model, string provider, string? resp
 
     internal void Add(object item) => output.Add(item);
 
-    internal ResponseInputMessage Message(string text, object[]? annotations = null) => new()
+    internal ResponseInputMessage Message(string text, object[]? annotations = null, string? itemId = null) => new()
     {
-        Id = TextId, Role = ResponseRole.Assistant, Status = "completed",
+        Id = itemId ?? TextId, Role = ResponseRole.Assistant, Status = "completed",
         Content = new ResponseMessageContent([new OutputTextPart(text) { Annotations = annotations ?? [] }])
     };
 
-    internal IEnumerable<ResponseStreamPart> StartText()
+    internal IEnumerable<ResponseStreamPart> StartText(string? itemId = null)
     {
-        var item = Message("");
+        var item = Message("", itemId: itemId);
         var index = output.Count;
         output.Add(item);
         yield return new ResponseOutputItemAdded { SequenceNumber = sequence++, OutputIndex = index,
@@ -70,14 +70,14 @@ internal sealed class AgentResponses(string model, string provider, string? resp
             Part = WirePart("") };
     }
 
-    internal ResponseOutputTextDelta TextDelta(int index, string delta) => new()
-    { SequenceNumber = sequence++, Outputindex = index, ItemId = TextId, ContentIndex = 0, Delta = delta };
+    internal ResponseOutputTextDelta TextDelta(int index, string delta, string? itemId = null) => new()
+    { SequenceNumber = sequence++, Outputindex = index, ItemId = itemId ?? TextId, ContentIndex = 0, Delta = delta };
 
     internal int NextIndex => output.Count;
 
-    internal IEnumerable<ResponseStreamPart> EndText(int index, string text, object[]? annotations = null)
+    internal IEnumerable<ResponseStreamPart> EndText(int index, string text, object[]? annotations = null, string? itemId = null)
     {
-        var item = Message(text, annotations);
+        var item = Message(text, annotations, itemId);
         output[index] = item;
         yield return new ResponseOutputTextDone { SequenceNumber = sequence++, Outputindex = index, ItemId = item.Id!, ContentIndex = 0, Text = text };
         yield return new ResponseContentPartDone { SequenceNumber = sequence++, OutputIndex = index, ItemId = item.Id!, ContentIndex = 0, Part = WirePart(text, annotations) };
@@ -97,6 +97,23 @@ internal sealed class AgentResponses(string model, string provider, string? resp
     {
         output[index] = item;
         return new() { SequenceNumber = sequence++, OutputIndex = index, Item = WireItem(item) };
+    }
+
+    internal IEnumerable<ResponseStreamPart> Text(string text, object[]? annotations = null)
+    {
+        var index = NextIndex;
+        var itemId = $"{TextId}_{index}";
+        foreach (var part in StartText(itemId)) yield return part;
+        yield return TextDelta(index, text, itemId);
+        foreach (var part in EndText(index, text, annotations, itemId)) yield return part;
+    }
+
+    internal IEnumerable<ResponseStreamPart> Tool(ResponseMcpCallItem item)
+    {
+        var index = NextIndex;
+        yield return StartTool(new() { Id = item.Id, Name = item.Name, ServerLabel = item.ServerLabel,
+            Arguments = item.Arguments, Status = "in_progress" });
+        yield return EndTool(index, item);
     }
 
     private static ResponseStreamItem WireItem(ResponseInputItem item)
