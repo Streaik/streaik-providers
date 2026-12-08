@@ -10,6 +10,7 @@ internal sealed class AgentResponses(string model, string provider, string? resp
     private readonly string id = responseId ?? $"resp_{Guid.NewGuid():N}";
     private readonly long created = createdAt ?? DateTimeOffset.UtcNow.ToUnixTimeSeconds();
     private string TextId => messageId ?? id + "_message";
+    private string ReasoningId => id + "_reasoning";
     private readonly List<object> output = [];
     private int sequence;
 
@@ -92,6 +93,25 @@ internal sealed class AgentResponses(string model, string provider, string? resp
     }
 
     internal ResponseIncompleteEvent Incomplete(ResponseResult result) => new() { SequenceNumber = sequence++, Response = result };
+
+    internal ResponseOutputItemAdded StartReasoning()
+    {
+        var item = new ResponseReasoningItem { Id = ReasoningId, Status = "in_progress" };
+        var index = output.Count;
+        output.Add(item);
+        return new() { SequenceNumber = sequence++, OutputIndex = index, Item = WireItem(item) };
+    }
+
+    internal ResponseReasoningSummaryTextDelta ReasoningDelta(int index, string delta) => new()
+    { SequenceNumber = sequence++, OutputIndex = index, ItemId = ReasoningId, SummaryIndex = 0, Delta = delta };
+
+    internal IEnumerable<ResponseStreamPart> EndReasoning(int index, string text)
+    {
+        var item = new ResponseReasoningItem { Id = ReasoningId, Status = "completed", Summary = [new() { Text = text }] };
+        output[index] = item;
+        yield return new ResponseReasoningSummaryTextDone { SequenceNumber = sequence++, OutputIndex = index, ItemId = ReasoningId, SummaryIndex = 0, Text = text };
+        yield return new ResponseOutputItemDone { SequenceNumber = sequence++, OutputIndex = index, Item = WireItem(item) };
+    }
 
     internal ResponseOutputItemAdded StartTool(ResponseMcpCallItem item)
     {

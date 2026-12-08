@@ -103,6 +103,12 @@ public static class CompatibleChatProviderRegistration
     public static IServiceCollection AddBergetAI(this IServiceCollection services)
         => Add<BergetAIProvider>(services, "bergetai", "https://api.berget.ai/v1/");
 
+    public static IServiceCollection AddSEALION(this IServiceCollection services)
+        => Add<SEALION>(services, "sealion", "https://api.sea-lion.ai/v1/");
+
+    public static IServiceCollection AddSUPA(this IServiceCollection services)
+        => Add<SUPA>(services, "supa", "https://api.supa.works/openai/v1/");
+
     public static IServiceCollection AddGoogle(this IServiceCollection services)
         => Add<GoogleGeminiProvider>(services, "google", "https://generativelanguage.googleapis.com/");
 
@@ -139,6 +145,26 @@ public static class CompatibleChatProviderRegistration
     }
     private sealed class Cerebras(IHttpClientFactory clients, IProviderCredentials credentials)
         : CompatibleChatProvider(clients, credentials, "cerebras"), INativeChatOptionsProvider;
+    private sealed class SEALION(IHttpClientFactory clients, IProviderCredentials credentials)
+        : CompatibleChatEmbeddingProvider(clients, credentials, "sealion", "")
+    {
+        protected override ModelPricing? Pricing(JsonElement model)
+            => ProviderPrices.ReadPair(Property(model, "pricing"), "input", "output");
+
+        protected override void PrepareCompatibleRequest(ChatCompletionOptions request)
+        {
+            base.PrepareCompatibleRequest(request);
+            if (request.Tools?.Any() == false) request.Tools = null!;
+        }
+    }
+
+    private sealed class SUPA(IHttpClientFactory clients, IProviderCredentials credentials)
+        : CompatibleChatProvider(clients, credentials, "supa"), INativeChatOptionsProvider
+    {
+        public override IAsyncEnumerable<Model> ListModelsAsync(CancellationToken ct)
+            => StaticModelListing.ListAsync(ProviderId, ConfiguredApiKey(), ct);
+    }
+
     private sealed class APIyi(IHttpClientFactory clients, IProviderCredentials credentials)
         : CompatibleChatEmbeddingProvider(clients, credentials, "apiyi", "");
     private sealed class AiApiWorld(IHttpClientFactory clients, IProviderCredentials credentials)
