@@ -27,6 +27,7 @@ public sealed partial class AnthropicProvider(IHttpClientFactory clients, IProvi
     {
         var key = RequireKey();
         var version = RequireVersion(request, headers);
+        NormalizeProgrammaticCallers(request);
         using var client = clients.CreateClient(Id);
         void Auth(HttpRequestHeaders target) => Authenticate(target, key, version);
         var upstreamHeaders = await PrepareCodeExecutionAttachmentsAsync(request, client, Auth, headers, ct);
@@ -38,6 +39,7 @@ public sealed partial class AnthropicProvider(IHttpClientFactory clients, IProvi
     {
         var key = RequireKey();
         var version = RequireVersion(request, headers);
+        NormalizeProgrammaticCallers(request);
         using var client = clients.CreateClient(Id);
         void Auth(HttpRequestHeaders target) => Authenticate(target, key, version);
         var upstreamHeaders = await PrepareCodeExecutionAttachmentsAsync(request, client, Auth, headers, ct);
