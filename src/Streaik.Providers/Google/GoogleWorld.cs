@@ -21,13 +21,15 @@ internal sealed partial class GoogleGeminiProvider
         var path = $"{InteractionsPath}/{ResourceId(id)}";
         try
         {
-            using var minted = await SendGoogleAsync(HttpMethod.Post, $"{path}/auth_tokens", ct, JsonContent.Create(new { }));
+            var deadline = DateTimeOffset.UtcNow.AddMinutes(2);
+            using var minted = await SendGoogleAsync(HttpMethod.Post, $"{path}/auth_tokens", ct,
+                JsonContent.Create(new { expire_time = deadline }));
             var result = await NativeHttp.ReadAsync<JsonElement>(minted, Json, ct);
             var token = RealtimeOptions.Required(result, "auth_token", ApiKey());
             if (!token.StartsWith("auth_tokens/", StringComparison.Ordinal) || token.Length is <= 12 or > 4096)
                 throw new JsonException("Google did not return a scoped interaction token.");
             return new() { Token = token, Url = $"https://generativelanguage.googleapis.com/{path}",
-                ExpiresAt = RealtimeOptions.ReadDate(String(result, "expire_time"))?.ToUnixTimeSeconds() };
+                ExpiresAt = (RealtimeOptions.ReadDate(String(result, "expires_at")) ?? deadline).ToUnixTimeSeconds() };
         }
         catch
         {
