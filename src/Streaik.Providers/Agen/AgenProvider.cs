@@ -61,7 +61,8 @@ internal sealed class AgenProvider(IHttpClientFactory clients, IProviderCredenti
         var message = AgentResponses.LatestText(request) ?? request.Instructions;
         if (string.IsNullOrWhiteSpace(message)) throw new ProviderRequestException("Agen requires a user message.");
         var model = request.Model ?? "agent";
-        var options = AgentResponses.Options(request, Id);
+        // Agen's scoped model option selects the session model, never the gateway route.
+        var options = NativeMediaOptions.Read(Id, request.AdditionalProperties, new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "stream", "agent" });
         var sessionId = Option("session_id", "sessionId")
             ?? AgentWireMetadata.Continuation(request, Id, SessionTool, ReceiptPrefix, "session_id");
         var wire = new AgentResponses(model, Id);
@@ -76,11 +77,13 @@ internal sealed class AgenProvider(IHttpClientFactory clients, IProviderCredenti
             body["auto_commit"] = options.TryGetValue("auto_commit", out var auto) || options.TryGetValue("autoCommit", out auto)
                 ? auto : JsonSerializer.SerializeToElement(false);
             if ((Option("session_model", "model") ?? (model == "agent" ? null : model)) is { } sessionModel)
-                body["model"] = JsonSerializer.SerializeToElement(sessionModel);
+                NativeMediaOptions.Set(body, "model", sessionModel);
             created = await NativeHttp.PostAsync<Dictionary<string, JsonElement>, JsonElement>(client, Sessions, body, auth, headers, Json, ct);
             sessionId = String(created.Value, "id") ?? throw new IOException("Agen did not return a session ID.");
         }
-        var path = $"{Sessions}/{Uri.EscapeDataString(sessionId)}";
+        if (sessionId is "." or ".." || sessionId.Length is 0 or > 256 || sessionId.Any(ch => !(char.IsAsciiLetterOrDigit(ch) || ch is '-' or '_' or '.')))
+            throw new ProviderRequestException("Invalid Agen session ID.");
+        var path = $"{Sessions}/{sessionId}";
         var sent = await NativeHttp.PostAsync<object, JsonElement>(client, path + "/messages",
             new { message, client_id = Option("client_id") ?? $"streaik-{Guid.NewGuid():N}" }, auth, headers, Json, ct);
         var marker = String(sent, "id") ?? throw new IOException("Agen did not return a message event ID.");
@@ -139,8 +142,9 @@ internal sealed class AgenProvider(IHttpClientFactory clients, IProviderCredenti
                     session = AgentWireMetadata.Safe(session), events, sources, files };
                 var usage = Property(session, "usage") is { ValueKind: JsonValueKind.Object } rawUsage
                     ? rawUsage.Deserialize<ResponseUsage>(ResponseJson.Default) : null;
-                if (state is "failed" or "error" || turn.Any(Failed)) yield return wire.Failed(wire.Result("failed", metadata, usage));
-                else if (state is "cancelled" or "canceled") yield return wire.Incomplete(wire.Result("incomplete", metadata, usage));
+                if (state is "cancelled" or "canceled") yield return wire.Incomplete(wire.Result("incomplete", metadata, usage));
+                else if (state is "failed" or "error" or "errored" || turn.Any(item => String(item, "type") is "session_closed" or "merge_request_closed"))
+                    yield return wire.Failed(metadata, "Agen did not complete this turn.", usage);
                 else yield return wire.Finished(metadata, usage);
                 yield break;
             }
@@ -154,7 +158,8 @@ internal sealed class AgenProvider(IHttpClientFactory clients, IProviderCredenti
 
     private static bool Terminal(JsonElement item) => String(item, "type") is "session_finished" or "session_closed" or "merge_request_merged" or "merge_request_closed";
     private static bool Failed(JsonElement item) => String(item, "type") is "session_closed" or "merge_request_closed"
-        || String(item, "status") is "failed" or "error" or "canceled" or "cancelled";
+        or "agent_alert_created" || String(item, "status") is "failed" or "error" or "canceled" or "cancelled"
+        || Property(Property(item, "payload"), "is_error").ValueKind == JsonValueKind.True;
     private static bool Busy(string state) => state.Trim().ToLowerInvariant() is "queued" or "processing" or "running" or "busy" or "working" or "in_progress" or "active";
 
     private static IEnumerable<object> EventFiles(string type, JsonElement payload, JsonElement raw)

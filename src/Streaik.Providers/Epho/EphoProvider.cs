@@ -80,10 +80,18 @@ internal sealed class EphoProvider(IHttpClientFactory clients, IProviderCredenti
                 case "event":
                     var activity = Property(raw, "event");
                     if (activity.ValueKind != JsonValueKind.Object) activity = raw;
-                    var name = String(activity, "tool") ?? String(activity, "tool_name") ?? String(activity, "name") ?? String(activity, "type") ?? "epho_event";
+                    var type = String(activity, "type") ?? "event";
+                    var tool = String(activity, "tool") ?? String(activity, "tool_name") ?? String(activity, "command");
+                    if (tool is null && !type.Contains("tool", StringComparison.OrdinalIgnoreCase) && !type.Contains("command", StringComparison.OrdinalIgnoreCase))
+                    {
+                        yield return wire.InProgress(new { events = new[] { activity } });
+                        break;
+                    }
+                    var name = tool ?? String(activity, "name") ?? type;
                     var input = Property(activity, "input");
                     foreach (var part in wire.Tool(AgentWireMetadata.Activity(Id, $"epho-event-{frames.Count}", name, activity,
-                        input.ValueKind == JsonValueKind.Undefined ? null : input, failed: Property(activity, "is_error").ValueKind == JsonValueKind.True)))
+                        input.ValueKind == JsonValueKind.Undefined ? activity : input,
+                        failed: String(activity, "status") == "failed" || Property(activity, "is_error").ValueKind == JsonValueKind.True)))
                         yield return part;
                     break;
                 case "done":
@@ -97,10 +105,10 @@ internal sealed class EphoProvider(IHttpClientFactory clients, IProviderCredenti
                     var status = String(frame, "status") ?? "completed";
                     var metadata = new { chat_id = chatId, turn_id = String(frame, "turn_id") ?? frames.Select(f => String(f, "turn_id")).LastOrDefault(id => id is not null),
                         harness, model = nativeModel, status, raw, frames, files };
-                    if (String(frame, "error") is { Length: > 0 } || status is "failed" or "error")
-                        yield return wire.Failed(wire.Result("failed", metadata));
-                    else if (status is "cancelled" or "canceled" or "incomplete" or "timeout")
+                    if (status is "cancelled" or "canceled" or "incomplete" or "timeout")
                         yield return wire.Incomplete(wire.Result("incomplete", metadata));
+                    else if (String(frame, "error") is { Length: > 0 } || status is "failed" or "error")
+                        yield return wire.Failed(metadata, "Epho did not complete this turn.");
                     else yield return wire.Finished(metadata);
                     yield break;
                 default:
@@ -138,8 +146,8 @@ internal sealed class EphoProvider(IHttpClientFactory clients, IProviderCredenti
 
         foreach (var (name, value) in options)
         {
-            if (name is "prompt" or "harness" or "model" or "chat_id" or "chatId" or "input_files") continue;
-            if (chatId is not null && name is ("effort" or "system_prompt" or "mcp_servers" or "instance" or "env" or "labels")) continue;
+            if (name.ToLowerInvariant() is "prompt" or "harness" or "model" or "chat_id" or "chatid" or "input_files") continue;
+            if (chatId is not null && name.ToLowerInvariant() is ("effort" or "system_prompt" or "mcp_servers" or "instance" or "env" or "labels")) continue;
             body[name] = value;
         }
         var files = options.TryGetValue("input_files", out var configured) ? Array(configured).Cast<object>().ToList() : [];

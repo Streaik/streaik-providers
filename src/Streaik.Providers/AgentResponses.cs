@@ -43,6 +43,13 @@ internal sealed class AgentResponses(string model, string provider, string? resp
 
     internal ResponseFailed Failed(ResponseResult result) => new() { SequenceNumber = sequence++, Response = result };
 
+    internal ResponseFailed Failed(object metadata, string message, ResponseUsage? usage = null)
+    {
+        var result = Result("failed", metadata, usage);
+        result.Error = new() { Code = $"{provider}_turn_failed", Message = message };
+        return Failed(result);
+    }
+
     internal ResponseResult Result(string status, object? metadata = null, ResponseUsage? usage = null) => new()
     {
         Id = id, Model = model, Status = status, CreatedAt = created, Usage = usage,
