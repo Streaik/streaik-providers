@@ -4,6 +4,7 @@ using System.Runtime.CompilerServices;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Microsoft.AspNetCore.Http;
+using Streaik.OpenAI.Model.Providers.OpenAI.Live;
 using Streaik.OpenAI.Models;
 using Streaik.Vercel.Models;
 using static Streaik.Providers.MediaHttp;
@@ -154,6 +155,7 @@ public sealed partial class OpenAIProvider
 
     public async Task<RealtimeTokenResponse> CreateRealtimeTokenAsync(string model, RealtimeTokenRequest request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
     {
+        if (IsGptLive(model)) throw new ProviderRequestException("GPT-Live uses session creation, not realtime client secrets.");
         var session = Session(model, request.SessionConfig);
         var result = await CreateClientSecretAsync(new() { ["session"] = session }, headers, ct);
         return new() { Token = String(result, "value") ?? throw new JsonException("Missing realtime client secret."),
@@ -162,6 +164,14 @@ public sealed partial class OpenAIProvider
 
     public async Task<RealtimeSessionResponse> CreateRealtimeSessionAsync(string model, RealtimeSessionRequest request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
     {
+        if (IsGptLive(model))
+        {
+            var native = BuildLiveRequest(model, request);
+            var live = await CreateLiveSessionAsync(native, headers, ct);
+            if (live.Transport is not LiveWebRtcResponseTransport { Sdp.Length: > 0 } rtc || string.IsNullOrWhiteSpace(live.Session.Id))
+                throw new JsonException("GPT-Live returned an invalid WebRTC answer.");
+            return new() { SessionId = live.Session.Id, Sdp = rtc.Sdp };
+        }
         var key = RequireKey();
         using var client = clients.CreateClient(Id);
         using var form = new MultipartFormDataContent();
@@ -171,6 +181,52 @@ public sealed partial class OpenAIProvider
         var id = result.Headers.Location?.OriginalString.Split('/').LastOrDefault();
         if (string.IsNullOrWhiteSpace(id)) throw new HttpRequestException("Missing OpenAI realtime call ID.");
         return new() { SessionId = id, Sdp = await result.Content.ReadAsStringAsync(ct) };
+    }
+
+    private static bool IsGptLive(string model) => model.StartsWith("gpt-live-", StringComparison.OrdinalIgnoreCase);
+
+    private static LiveSessionRequest BuildLiveRequest(string model, RealtimeSessionRequest request)
+    {
+        var config = request.SessionConfig;
+        if (config is not null && (config.InputAudioFormat is not null || config.OutputAudioFormat is not null
+            || config.InputAudioTranscription is not null || config.OutputAudioTranscription is not null
+            || config.HasTurnDetection || config.OutputModalities is not null))
+            throw new ProviderRequestException("GPT-Live negotiates audio on its transport; realtime audio and VAD settings are not supported.");
+        var options = new JsonObject();
+        if (config?.ProviderOptions?.TryGetValue(Id, out var native) == true && native.ValueKind != JsonValueKind.Null)
+            options = Copy(native) as JsonObject ?? throw new ProviderRequestException("providerOptions.openai must be an object.");
+        if (options.Any(p => p.Key != "session" && p.Key != "transport")
+            || options.ContainsKey("session") && options["session"] is not JsonObject
+            || options.ContainsKey("transport") && (options["transport"] is not JsonObject transport
+                || transport.Any(p => p.Key is not ("type" or "sdp"))
+                || transport.ContainsKey("type") && !JsonNode.DeepEquals(transport["type"], JsonValue.Create("webrtc"))
+                || transport.ContainsKey("sdp") && !JsonNode.DeepEquals(transport["sdp"], JsonValue.Create(request.Sdp))))
+            throw new ProviderRequestException("GPT-Live provider options cannot change the selected WebRTC transport.");
+        var session = options["session"] as JsonObject ?? new();
+        if (session.ContainsKey("model") && !JsonNode.DeepEquals(session["model"], JsonValue.Create(model))
+            || session.ContainsKey("store") && !JsonNode.DeepEquals(session["store"], JsonValue.Create(false)))
+            throw new ProviderRequestException("GPT-Live provider options cannot change the selected model or enable storage.");
+        session["model"] = model;
+        session["store"] = false;
+        if (!session.ContainsKey("instructions") && config?.Instructions is { } instructions) session["instructions"] = instructions;
+        if (config?.Voice is { } voice)
+        {
+            session["audio"] ??= new JsonObject();
+            if (session["audio"] is not JsonObject audio) throw new ProviderRequestException("GPT-Live audio must be an object.");
+            audio["output"] ??= new JsonObject();
+            if (audio["output"] is not JsonObject output) throw new ProviderRequestException("GPT-Live audio.output must be an object.");
+            if (!output.ContainsKey("voice")) output["voice"] = voice;
+        }
+        if (config?.Tools is { } tools)
+        {
+            if (session["delegation"] is not JsonObject delegation || !JsonNode.DeepEquals(delegation["type"], JsonValue.Create("responses"))
+                || delegation["responses"] is not JsonObject responses
+                || responses["model"] is not JsonValue backend || !backend.TryGetValue<string>(out var name) || string.IsNullOrWhiteSpace(name))
+                throw new ProviderRequestException("GPT-Live tools require a Responses backend in providerOptions.openai.session.delegation.");
+            if (!responses.ContainsKey("tools")) responses["tools"] = JsonSerializer.SerializeToNode(tools, Json);
+        }
+        return new() { Session = session.Deserialize<LiveSessionConfig>(Json) ?? throw new JsonException("Invalid GPT-Live session."),
+            Transport = new LiveWebRtcRequestTransport { Sdp = request.Sdp } };
     }
 
     public async IAsyncEnumerable<ContainerFileEntry> ListContainerFilesAsync(string containerId, IReadOnlyDictionary<string, string> headers,

@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Net.Http.Json;
 using System.Runtime.CompilerServices;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using Streaik.OpenAI.Model.Providers.OpenAI.Live;
 using Streaik.OpenAI.Models;
 using Streaik.Vercel.Models;
@@ -76,6 +77,20 @@ internal sealed partial class FishAudioProvider
         return new() { Token = Required(session, "token"), Url = Required(session, "livekit_url"), ExpiresAt = Expiry(session).ToUnixTimeSeconds() };
     }
 
+    public async Task<JsonElement> CreateClientSecretAsync(JsonObject request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
+    {
+        var session = request["session"] as JsonObject ?? throw new ProviderRequestException("A Fish Audio agent is required.");
+        var model = session["model"] is JsonValue id && id.TryGetValue<string>(out var selected) && !string.IsNullOrWhiteSpace(selected)
+            ? selected : throw new ProviderRequestException("A Fish Audio agent is required.");
+        var providerOptions = (request["providerOptions"] ?? session["providerOptions"])?.Deserialize<Dictionary<string, JsonElement>>(Json);
+        var result = await CreateSessionAsync(model, Options(providerOptions), headers, ct);
+        return JsonSerializer.SerializeToElement(new
+        {
+            value = Required(result, "token"), expires_at = Expiry(result).ToUnixTimeSeconds(), url = Required(result, "livekit_url"),
+            providerMetadata = Metadata(result)
+        }, Json);
+    }
+
     public async Task<LiveSessionResponse> CreateLiveSessionAsync(LiveSessionRequest request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
     {
         if (request.Transport.Type != "livekit") throw new ProviderRequestException("Fish Audio requires the livekit transport.", 422);
@@ -120,6 +135,7 @@ internal sealed partial class FishAudioProvider
         message.Content = JsonContent.Create(options, options: Json);
         using var response = await NativeHttp.SendAsync(client, message, ct);
         var session = await NativeHttp.ReadAsync<JsonElement>(response, Json, ct);
+        RealtimeProvisioning.CheckCredentials(Copy(session), RequiredKey(credentials, Id));
         _ = Required(session, "session_id");
         _ = Required(session, "token");
         if (Required(session, "transport") != "livekit" || !Uri.TryCreate(Required(session, "livekit_url"), UriKind.Absolute, out var url)

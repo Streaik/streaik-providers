@@ -20,7 +20,7 @@ public static class FishAudioRegistration
 
 internal sealed partial class FishAudioProvider(IHttpClientFactory clients, IProviderCredentials credentials)
     : IModelListingProvider, ISpeechProvider, IStreamingSpeechEventsProvider, ITranscriptionProvider,
-      IChatAudioRoutingProvider, IRealtimeTokenProvider, IOpenAILiveSessionProvider
+      IChatAudioRoutingProvider, IRealtimeTokenProvider, IOpenAIRealtimeProvider, IOpenAILiveSessionProvider
 {
     private const string Id = "fishaudio";
     private static readonly HashSet<string> SpeechOptions = new(StringComparer.Ordinal)
