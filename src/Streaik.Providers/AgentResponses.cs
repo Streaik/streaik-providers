@@ -94,22 +94,22 @@ internal sealed class AgentResponses(string model, string provider, string? resp
 
     internal ResponseIncompleteEvent Incomplete(ResponseResult result) => new() { SequenceNumber = sequence++, Response = result };
 
-    internal ResponseOutputItemAdded StartReasoning()
+    internal ResponseOutputItemAdded StartReasoning(string? itemId = null)
     {
-        var item = new ResponseReasoningItem { Id = ReasoningId, Status = "in_progress" };
+        var item = new ResponseReasoningItem { Id = itemId ?? ReasoningId, Status = "in_progress" };
         var index = output.Count;
         output.Add(item);
         return new() { SequenceNumber = sequence++, OutputIndex = index, Item = WireItem(item) };
     }
 
-    internal ResponseReasoningSummaryTextDelta ReasoningDelta(int index, string delta) => new()
-    { SequenceNumber = sequence++, OutputIndex = index, ItemId = ReasoningId, SummaryIndex = 0, Delta = delta };
+    internal ResponseReasoningSummaryTextDelta ReasoningDelta(int index, string delta, string? itemId = null) => new()
+    { SequenceNumber = sequence++, OutputIndex = index, ItemId = itemId ?? ReasoningId, SummaryIndex = 0, Delta = delta };
 
-    internal IEnumerable<ResponseStreamPart> EndReasoning(int index, string text)
+    internal IEnumerable<ResponseStreamPart> EndReasoning(int index, string text, string? itemId = null)
     {
-        var item = new ResponseReasoningItem { Id = ReasoningId, Status = "completed", Summary = [new() { Text = text }] };
+        var item = new ResponseReasoningItem { Id = itemId ?? ReasoningId, Status = "completed", Summary = [new() { Text = text }] };
         output[index] = item;
-        yield return new ResponseReasoningSummaryTextDone { SequenceNumber = sequence++, OutputIndex = index, ItemId = ReasoningId, SummaryIndex = 0, Text = text };
+        yield return new ResponseReasoningSummaryTextDone { SequenceNumber = sequence++, OutputIndex = index, ItemId = item.Id, SummaryIndex = 0, Text = text };
         yield return new ResponseOutputItemDone { SequenceNumber = sequence++, OutputIndex = index, Item = WireItem(item) };
     }
 
@@ -141,6 +141,15 @@ internal sealed class AgentResponses(string model, string provider, string? resp
         yield return StartTool(new() { Id = item.Id, Name = item.Name, ServerLabel = item.ServerLabel,
             Arguments = item.Arguments, Status = "in_progress" });
         yield return EndTool(index, item);
+    }
+
+    internal IEnumerable<ResponseStreamPart> Function(ResponseFunctionCallItem item)
+    {
+        var index = NextIndex;
+        output.Add(item);
+        yield return new ResponseOutputItemAdded { SequenceNumber = sequence++, OutputIndex = index,
+            Item = WireItem(new ResponseFunctionCallItem { Id = item.Id, CallId = item.CallId, Name = item.Name, Arguments = "", Status = "in_progress" }) };
+        yield return new ResponseOutputItemDone { SequenceNumber = sequence++, OutputIndex = index, Item = WireItem(item) };
     }
 
     private static ResponseStreamItem WireItem(ResponseInputItem item)

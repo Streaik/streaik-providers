@@ -7,6 +7,9 @@ namespace Streaik.Providers;
 internal static class AgentWireMetadata
 {
     internal static string? Continuation(ResponseRequest request, string provider, string tool, string prefix, string field)
+        => String(Receipt(request, provider, tool, prefix, field), field);
+
+    internal static JsonElement Receipt(ResponseRequest request, string provider, string tool, string prefix, string field)
     {
         foreach (var item in (request.Input?.Items ?? []).Reverse())
         {
@@ -23,9 +26,9 @@ internal static class AgentWireMetadata
                 try { receipt = JsonSerializer.Deserialize<JsonElement>(receipt.GetString()!); }
                 catch (JsonException) { continue; }
             }
-            if (String(receipt, field) is { Length: > 0 } value) return value;
+            if (String(receipt, field) is { Length: > 0 }) return receipt;
         }
-        return null;
+        return default;
     }
 
     internal static ResponseMcpCallItem Activity(string provider, string id, string name, JsonElement output,
