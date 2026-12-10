@@ -15,7 +15,7 @@ internal sealed partial class ElevenLabsProvider
         string? language, IReadOnlyDictionary<string, JsonElement>? options, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
     {
         if (!IsTranscriptionModel(model)) throw new ProviderRequestException("Unsupported ElevenLabs file transcription model.");
-        var fields = Options(options);
+        var fields = Options(NativeMediaOptions.Read(Id, options, new HashSet<string>(StringComparer.OrdinalIgnoreCase)));
         var logging = TakeQuery(fields, "enable_logging");
         language = string.IsNullOrWhiteSpace(language) ? Text(fields["language_code"]) ?? Text(fields["language"]) : language;
         if (fields["timestamps_granularity"] is null && fields["timestamp_granularities"] is { } granularities
@@ -33,13 +33,21 @@ internal sealed partial class ElevenLabsProvider
         using var client = clients.CreateClient(Id);
         using var upstream = await SendAsync(client, HttpMethod.Post, "speech-to-text" + (logging is null ? "" : "?" + logging), form, headers, ct);
         var body = await NativeHttp.ReadAsync<JsonElement>(upstream, Json, ct);
-        var segments = Array(Property(body, "words")).Where(word => !string.IsNullOrWhiteSpace(String(word, "text")))
+        var channels = Property(body, "transcripts");
+        var transcripts = channels.ValueKind == JsonValueKind.Array ? Array(channels).ToArray() : [body];
+        if (transcripts.Length == 0 || transcripts.Any(transcript => String(transcript, "text") is null))
+            throw new JsonException("Missing ElevenLabs transcription text.");
+        var segments = transcripts.SelectMany(transcript => Array(Property(transcript, "words")))
+            .Where(word => !string.IsNullOrWhiteSpace(String(word, "text")))
             .Select(word => new TranscriptionSegment { Text = String(word, "text")!, StartSecond = Number(word, "start") ?? 0,
-                EndSecond = Number(word, "end") ?? Number(word, "start") ?? 0 }).ToArray();
-        var text = String(body, "text") ?? throw new JsonException("Missing ElevenLabs transcription text.");
-        return new() { Text = text, Language = String(body, "language_code"), Segments = segments,
-            DurationInSeconds = Number(body, "duration") ?? Number(body, "duration_seconds"),
-            Response = new() { ModelId = model, Timestamp = DateTime.UtcNow }, ProviderMetadata = Metadata(body) };
+                EndSecond = Number(word, "end") ?? Number(word, "start") ?? 0 });
+        if (channels.ValueKind == JsonValueKind.Array) segments = segments.OrderBy(segment => segment.StartSecond);
+        var languages = transcripts.Select(transcript => String(transcript, "language_code")).Distinct().ToArray();
+        return new() { Text = string.Join("\n", transcripts.Select(transcript => String(transcript, "text"))),
+            Language = languages.Length == 1 ? languages[0] : null, Segments = segments.ToArray(),
+            DurationInSeconds = Number(body, "audio_duration_secs") ?? Number(body, "duration") ?? Number(body, "duration_seconds"),
+            Response = new() { ModelId = model, Timestamp = DateTime.UtcNow },
+            ProviderMetadata = NativeMediaOptions.Metadata(Id, NativeMediaOptions.SafeResult(body, RequiredKey(credentials, Id))) };
     }
 
     public async Task<HttpResponseMessage> TranscribeNativeAsync(string model, IFormCollection request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
