@@ -28,7 +28,7 @@ internal sealed partial class CartesiaProvider(IHttpClientFactory clients, IProv
     private const string Version = "2026-08-14";
     private const string VersionHeader = "Cartesia-Version";
     private const string RealtimeSpeechModel = "sonic-3.6";
-    private static readonly string[] SpeechModels = [RealtimeSpeechModel, "sonic-3.5", "sonic-3", "sonic-3-latest", "sonic-3-2026-01-12", "sonic-latest"];
+    private static readonly string[] SpeechModels = [RealtimeSpeechModel, "sonic-3.6-2026-08-27", "sonic-3.5", "sonic-3.5-2026-05-04", "sonic-3", "sonic-3-latest", "sonic-3-2026-01-12", "sonic-latest"];
     private static readonly string[] BatchModels = ["ink-whisper", "ink-whisper-2025-06-04"];
 
     public bool IsSpeechModel(string model) => model.Split('/') is ["tts", var sonic, var voice]
