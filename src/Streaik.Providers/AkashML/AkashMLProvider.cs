@@ -133,7 +133,7 @@ internal sealed class AkashMLProvider(IHttpClientFactory clients, IProviderCrede
                 image.Url = null;
 #pragma warning restore CS0618
                 image.B64Json = encoded;
-                result.OutputFormat ??= format;
+                if (String(raw, "output_format") is null) result.OutputFormat = format;
             }
             return result;
         }
