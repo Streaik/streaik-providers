@@ -1,3 +1,4 @@
+using System.Buffers.Text;
 using System.Runtime.CompilerServices;
 using System.Text;
 using System.Text.Json;
@@ -27,11 +28,12 @@ internal sealed partial class GoogleGeminiProvider : IChatBridgeProvider
     }
 
     public override Task<ChatCompletion> CompleteChatAsync(ChatCompletionOptions request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
-        => GoogleModelIds.IsAgent(request.Model) ? CompleteInteractionChatAsync(request, ct) : base.CompleteChatAsync(request, headers, ct);
+        => GoogleModelIds.IsAgent(request.Model) || GoogleModelIds.IsConversationalImage(request.Model)
+            ? CompleteInteractionChatAsync(request, ct) : base.CompleteChatAsync(request, headers, ct);
 
     public override IAsyncEnumerable<ChatCompletionUpdate> StreamChatAsync(ChatCompletionOptions request,
         IReadOnlyDictionary<string, string> headers, CancellationToken ct)
-        => GoogleModelIds.IsAgent(request.Model)
+        => GoogleModelIds.IsAgent(request.Model) || GoogleModelIds.IsConversationalImage(request.Model)
             ? StreamInteractionChatAsync(request, request.StreamOptions?.IncludeUsage == true, ct)
             : base.StreamChatAsync(request, headers, ct);
 
@@ -48,11 +50,13 @@ internal sealed partial class GoogleGeminiProvider : IChatBridgeProvider
             result = await WaitForChatAsync(result, id, body.Store == true, ct);
             var steps = Array(Property(result, "steps")).ToArray();
             var calls = FunctionSteps(result).Select(FunctionCall).ToArray();
+            var extras = body.Store == false ? CaptureInteractionReplay(request.Model, steps) : null;
+            if (ChatImages(steps, result) is { } images) (extras ??= [])["images"] = images;
             return new ChatCompletion { Id = "chatcmpl-" + Guid.NewGuid().ToString("N"), Model = request.Model,
                 Created = DateTimeOffset.UtcNow.ToUnixTimeSeconds(), Usage = ParseInteractionUsage(Property(result, "usage")),
                 Choices = [new() { Index = 0, FinishReason = FinishReason(result, calls.Length), Message = new()
                     { Content = ChatText(result), ToolCalls = calls.Length > 0 ? calls : null,
-                        AdditionalProperties = body.Store == false ? CaptureInteractionReplay(request.Model, steps) : null } }] };
+                        AdditionalProperties = extras } }] };
         }
         finally { if (body.Store == true) await CleanUpAgentRunAsync(id); }
     }
@@ -107,6 +111,10 @@ internal sealed partial class GoogleGeminiProvider : IChatBridgeProvider
             if (ChatText(result) is { } full && full.StartsWith(accumulated.ToString(), StringComparison.Ordinal) && full.Length > accumulated.Length)
                 yield return Chunk(full[accumulated.Length..]);
             var steps = streamSteps.Complete(result);
+            var images = ChatImages(steps, result);
+            if (images is { } generated)
+                yield return new ChatCompletionUpdate { Id = completionId, Created = created, Model = request.Model,
+                    Choices = [new() { Index = 0, Delta = new() { Role = "assistant", AdditionalProperties = new() { ["images"] = generated } } }] };
             var calls = steps.Where(step => String(step, "type") == "function_call").Select(FunctionCall).ToList();
             for (var i = 0; i < calls.Count; i++)
             {
@@ -117,7 +125,7 @@ internal sealed partial class GoogleGeminiProvider : IChatBridgeProvider
             }
             yield return new ChatCompletionUpdate { Id = completionId, Created = created, Model = request.Model,
                 Choices = [new() { Index = 0, Delta = new(), FinishReason = FinishReason(result, calls.Count) }],
-                AdditionalProperties = body.Store == false ? CaptureInteractionReplay(request.Model, steps) : null };
+                AdditionalProperties = body.Store == false && images is null ? CaptureInteractionReplay(request.Model, steps) : null };
             if (includeUsage && (ParseInteractionUsage(Property(result, "usage")) ?? usageFromStream) is { } usage)
                 yield return new ChatCompletionUpdate { Id = completionId, Created = created, Model = request.Model, Usage = usage };
         }
@@ -272,6 +280,15 @@ internal sealed partial class GoogleGeminiProvider : IChatBridgeProvider
                 if (schema.ValueKind == JsonValueKind.Object) format["schema"] = Copy(schema);
                 body.ResponseFormat = format.Deserialize<InteractionResponseFormats>(InteractionJson.Default);
             }
+            else if (GoogleModelIds.IsConversationalImage(model))
+            {
+                var modalities = request.Modalities?.Distinct().ToArray() ?? ["text", "image"];
+                if (modalities.Length == 0 || modalities.Any(type => type is not ("text" or "image")))
+                    throw new ProviderRequestException("Gemini image chat supports text and image output modalities.", 422);
+                var formats = modalities.Select<string, InteractionResponseFormat>(type => type == "image"
+                    ? new InteractionImageResponseFormat { Delivery = "inline" } : new InteractionTextResponseFormat()).ToArray();
+                body.ResponseFormat = formats.Length == 1 ? new(formats[0]) : new(formats);
+            }
         }
         return body;
 
@@ -346,6 +363,23 @@ internal sealed partial class GoogleGeminiProvider : IChatBridgeProvider
     private static IEnumerable<JsonElement> FunctionSteps(JsonElement result) => Array(Property(result, "steps")).Where(x => String(x, "type") == "function_call");
     private static string? ChatText(JsonElement result) => string.Concat(OutputParts(result).Where(x => String(x, "type") == "text").Select(x => String(x, "text")))
         is { Length: > 0 } text ? text : null;
+
+    private static JsonElement? ChatImages(IEnumerable<JsonElement> steps, JsonElement result)
+    {
+        static bool IsImage(JsonElement part) => String(part, "type") == "image";
+        var parts = steps.Where(step => String(step, "type") == "model_output")
+            .SelectMany(step => Array(Property(step, "content"))).Where(IsImage).ToArray();
+        if (parts.Length == 0) parts = Array(Property(result, "outputs")).Where(IsImage).ToArray();
+        if (parts.Length == 0) return null;
+        var images = parts.Select(part =>
+        {
+            if (String(part, "mime_type") is not ("image/png" or "image/jpeg" or "image/webp")
+                || String(part, "data") is not { Length: > 0 } data || !Base64.IsValid(data.AsSpan()))
+                throw new ProviderRequestException("Google did not return a supported inline image.", 502);
+            return new { type = "image_url", image_url = new { url = $"data:{String(part, "mime_type")};base64,{data}" } };
+        }).ToArray();
+        return JsonSerializer.SerializeToElement(images, Json);
+    }
     private static string FinishReason(JsonElement result, int calls) => calls > 0 ? "tool_calls"
         : String(result, "status") is "incomplete" or "budget_exceeded" ? "length" : "stop";
 

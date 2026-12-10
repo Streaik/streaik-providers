@@ -68,6 +68,8 @@ internal sealed partial class GoogleGeminiProvider
                 model.Type = "language";
                 model.Tags = ["realtime"];
             }
+            var imageChat = GoogleModelIds.IsConversationalImage(model.Id);
+            if (imageChat) model.Type = "language";
             if (GoogleModelIds.IsAgent(model.Id) || model.Type is "agent" or "agents")
             {
                 if (!GoogleModelIds.IsAgent(model.Id)) model.Id = "agents/" + model.Id;
@@ -80,8 +82,12 @@ internal sealed partial class GoogleGeminiProvider
             var video = model.Id.Contains("-omni-", StringComparison.OrdinalIgnoreCase) && seenModels.Add((model.Id, "video"))
                 ? new Model { Id = model.Id, Name = model.Name + " Video", OwnedBy = model.OwnedBy, Type = "video" }
                 : null;
+            var image = imageChat && seenModels.Add((model.Id, "image"))
+                ? new Model { Id = model.Id, Name = model.Name, Description = model.Description, OwnedBy = model.OwnedBy, Type = "image" }
+                : null;
             if (listModel) yield return model;
             if (video is not null) yield return video;
+            if (image is not null) yield return image;
         }
 
         var seen = new HashSet<string>(StringComparer.Ordinal);
@@ -156,7 +162,8 @@ internal sealed partial class GoogleGeminiProvider
         if (id.StartsWith("veo-", StringComparison.OrdinalIgnoreCase)) return "video";
         if (id.Contains("embedding", StringComparison.OrdinalIgnoreCase) || methods.Contains("embedContent")) return "embedding";
         if (id.Contains("-tts", StringComparison.OrdinalIgnoreCase)) return "speech";
-        if (id.StartsWith("imagen-", StringComparison.OrdinalIgnoreCase) || id.Contains("-image", StringComparison.OrdinalIgnoreCase)) return "image";
+        if (id.StartsWith("imagen-", StringComparison.OrdinalIgnoreCase) || id.Contains("-image", StringComparison.OrdinalIgnoreCase)
+            || GoogleModelIds.IsConversationalImage(id)) return "image";
         if (id.StartsWith("gemini-", StringComparison.OrdinalIgnoreCase) && methods.Contains("generateContent")) return "language";
         return "other";
     }
@@ -171,6 +178,14 @@ internal sealed partial class GoogleGeminiProvider
 
 internal static class GoogleModelIds
 {
+    internal static bool IsConversationalImage(string model)
+    {
+        if (model.StartsWith("models/", StringComparison.OrdinalIgnoreCase)) model = model[7..];
+        return model.StartsWith("gemini-nano-banana-", StringComparison.OrdinalIgnoreCase)
+            || model.StartsWith("nano-banana-", StringComparison.OrdinalIgnoreCase)
+            || model.StartsWith("gemini-", StringComparison.OrdinalIgnoreCase) && model.Contains("-image", StringComparison.OrdinalIgnoreCase);
+    }
+
     internal static bool IsAgent(string model) => model.StartsWith("agents/", StringComparison.OrdinalIgnoreCase)
         || model.StartsWith("deep-research", StringComparison.OrdinalIgnoreCase)
         || model.StartsWith("antigravity", StringComparison.OrdinalIgnoreCase)

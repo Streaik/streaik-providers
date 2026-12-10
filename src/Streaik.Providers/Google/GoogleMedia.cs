@@ -227,7 +227,7 @@ internal sealed partial class GoogleGeminiProvider : IEmbeddingsProvider, IImage
         "webp" or "image/webp" => "image/webp", _ => throw new ProviderRequestException("Unsupported image output format.", 422)
     };
 
-    private static JsonObject GoogleImageFormat(string? size, string mime, Dictionary<string, JsonElement>? options)
+    internal static JsonObject GoogleImageFormat(string? size, string mime, Dictionary<string, JsonElement>? options)
     {
         var format = new JsonObject { ["type"] = "image", ["mime_type"] = mime };
         if (options?.TryGetValue("aspect_ratio", out var ratio) == true) format["aspect_ratio"] = Copy(ratio);
