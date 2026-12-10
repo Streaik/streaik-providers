@@ -12,7 +12,7 @@ namespace Streaik.Providers;
 
 internal sealed class BergetAIProvider(IHttpClientFactory clients, IProviderCredentials credentials)
     : CompatibleChatProvider(clients, credentials, "bergetai"), INativeChatOptionsProvider, IChatAudioRoutingProvider,
-      ITranscriptionProvider, INativeAudioTranscriptionProvider, IRerankingProvider
+      ITranscriptionProvider, INativeAudioTranscriptionProvider, IRerankingProvider, IEmbeddingMetadataProvider
 {
     private const string TranscriptionsPath = "audio/transcriptions";
 
@@ -34,7 +34,8 @@ internal sealed class BergetAIProvider(IHttpClientFactory clients, IProviderCred
             {
                 Id = id, Name = String(item, "name") ?? id, OwnedBy = String(item, "owned_by") ?? ProviderId,
                 Description = String(item, "description"),
-                Type = String(item, "type") ?? (IsTranscriptionModel(id) ? "transcription"
+                Type = String(item, "type") ?? (Property(Property(item, "capabilities"), "embeddings").ValueKind == JsonValueKind.True ? "embedding"
+                    : IsTranscriptionModel(id) ? "transcription"
                     : id.Contains("rerank", StringComparison.OrdinalIgnoreCase) ? "reranking" : "language"),
                 Created = created.ValueKind == JsonValueKind.Number && created.TryGetInt64(out var ms) ? ms / 1000 : null,
                 ContextWindow = context.ValueKind == JsonValueKind.Number && context.TryGetInt32(out var size) ? size : null,
@@ -54,6 +55,21 @@ internal sealed class BergetAIProvider(IHttpClientFactory clients, IProviderCred
         { input /= 1_000_000m; output /= 1_000_000m; }
         else if (unit?.Contains("/ hour", StringComparison.OrdinalIgnoreCase) == true) output /= 3600m;
         return new() { Input = input, Output = output };
+    }
+
+    public async Task<OpenAIEmbeddingResponse> EmbedAsync(OpenAIEmbeddingRequest request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
+        => (await EmbedWithMetadataAsync(request, headers, ct)).Result;
+
+    public async Task<(OpenAIEmbeddingResponse Result, JsonElement Body, Dictionary<string, string?> Headers)> EmbedWithMetadataAsync(
+        OpenAIEmbeddingRequest request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
+    {
+        using var client = CreateClient();
+        var (body, upstream) = await NativeHttp.PostJsonAsync(client, "embeddings/", NativeOptionsPayload.Build(request, ProviderId, Json),
+            Bearer(ApiKey()), headers, Json, ct);
+        if (Property(body, "data").ValueKind != JsonValueKind.Array) throw new JsonException("Missing BergetAI embeddings.");
+        var result = body.Deserialize<OpenAIEmbeddingResponse>(Json) ?? throw new JsonException("Missing BergetAI embedding response.");
+        result.Model = String(body, "model") ?? request.Model;
+        return (result, body, NativeHttp.SafeResponseMetadataHeaders(upstream));
     }
 
     public async Task<TranscriptionResponse> TranscribeAsync(string model, Stream audio, string mediaType, string fileName,
