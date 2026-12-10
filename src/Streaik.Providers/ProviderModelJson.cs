@@ -14,6 +14,10 @@ internal static class ProviderModelJson
     internal static long? ReadCreated(JsonElement model) => ReadTimestamp(MediaHttp.Property(model, "created"))
         ?? ReadTimestamp(MediaHttp.Property(model, "created_at"));
 
+    internal static int? ReadInt32(JsonElement model, string name)
+        => MediaHttp.Property(model, name) is { ValueKind: JsonValueKind.Number } value && value.TryGetInt32(out var number)
+            ? number : null;
+
     private static long? ReadTimestamp(JsonElement value) => value.ValueKind switch
     {
         JsonValueKind.Number when value.TryGetInt64(out var seconds) => seconds,
