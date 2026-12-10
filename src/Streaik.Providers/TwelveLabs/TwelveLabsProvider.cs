@@ -45,9 +45,12 @@ internal sealed class TwelveLabsProvider(IHttpClientFactory clients, IProviderCr
         if (request.User is not null) throw new ProviderRequestException("TwelveLabs does not support the user field.");
         var encoding = request.EncodingFormat?.ToLowerInvariant() ?? "float";
         if (encoding is not ("float" or "base64")) throw new ProviderRequestException("Expected float or base64 encoding_format.");
-        var inputs = request.Input.ValueKind == JsonValueKind.String ? [request.Input] : Array(request.Input).ToArray();
-        if (inputs.Length == 0 || inputs.Any(input => input.ValueKind != JsonValueKind.String || string.IsNullOrEmpty(input.GetString())))
-            throw new ProviderRequestException("TwelveLabs embeddings require a nonempty string or array of nonempty strings.");
+        var inputs = request.Input.ValueKind is JsonValueKind.String or JsonValueKind.Object
+            ? [request.Input] : Array(request.Input).ToArray();
+        if (inputs.Length == 0 || inputs.Any(input =>
+            input.ValueKind == JsonValueKind.String ? string.IsNullOrEmpty(input.GetString())
+            : inputType != "multi_input" || input.ValueKind != JsonValueKind.Object))
+            throw new ProviderRequestException("TwelveLabs embeddings require nonempty text or Marengo 3.5 multi_input objects.");
 
         var native = NativeOptionsPayload.Build(request, Id, Json);
         foreach (var field in new[] { "input", "model", "encoding_format", "dimensions", "user", "text", "multi_input" }.Where(field => field != inputType))
@@ -84,8 +87,10 @@ internal sealed class TwelveLabsProvider(IHttpClientFactory clients, IProviderCr
         foreach (var input in inputs)
         {
             ct.ThrowIfCancellationRequested();
-            Set(inputFields, "input_text", input);
-            Set(native, inputType, inputFields);
+            var fields = new Dictionary<string, JsonElement>(inputFields, StringComparer.Ordinal);
+            if (input.ValueKind == JsonValueKind.String) Set(fields, "input_text", input);
+            else foreach (var field in input.EnumerateObject()) fields[field.Name] = field.Value;
+            Set(native, inputType, fields);
             var (body, resultHeaders) = await NativeHttp.PostJsonAsync(client, "embed-v2", native,
                 auth => auth.Add("x-api-key", key), headers, Json, ct);
             var data = Property(body, "data");
