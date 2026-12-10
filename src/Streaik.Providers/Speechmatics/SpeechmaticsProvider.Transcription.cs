@@ -25,7 +25,8 @@ internal sealed partial class SpeechmaticsProvider
         if (!string.IsNullOrWhiteSpace(language)) transcription["language"] = JsonSerializer.SerializeToElement(language, Json);
         transcription["model"] = JsonSerializer.SerializeToElement(model, Json);
         var jobConfig = new Dictionary<string, object?> { ["type"] = "transcription", ["transcription_config"] = transcription };
-        foreach (var name in new[] { "language_identification_config", "auto_chapters_config" })
+        foreach (var name in new[] { "language_identification_config", "translation_config", "auto_chapters_config",
+            "summarization_config", "sentiment_analysis_config", "topic_detection_config" })
         {
             if (!transcription.Remove(name, out var value)) continue;
             if (value.ValueKind == JsonValueKind.Null) continue;
