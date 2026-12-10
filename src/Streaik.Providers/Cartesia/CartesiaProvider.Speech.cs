@@ -12,7 +12,7 @@ internal sealed partial class CartesiaProvider
 {
     public async Task<HttpResponseMessage> SpeakAsync(AudioSpeechRequest request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
     {
-        var settings = SpeechPayload(request, streaming: false);
+        var settings = SpeechPayload(request, streaming: false, headers);
         using var client = clients.CreateClient(Id);
         using var outgoing = new HttpRequestMessage(HttpMethod.Post, "tts/bytes") { Content = JsonContent.Create(settings.Body, options: Json) };
         Auth(headers, settings.Version)(outgoing.Headers);
@@ -21,7 +21,7 @@ internal sealed partial class CartesiaProvider
     }
 
     public IAsyncEnumerable<StreamingSpeechPart> StreamSpeechAsync(AudioSpeechRequest request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
-        => StreamSpeechCoreAsync(request, SpeechPayload(request, streaming: true), false, headers, ct);
+        => StreamSpeechCoreAsync(request, SpeechPayload(request, streaming: true, headers), false, headers, ct);
 
     public IAsyncEnumerable<StreamingSpeechPart> StreamSpeechAsync(StreamingSpeechRequest request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
     {
@@ -40,7 +40,7 @@ internal sealed partial class CartesiaProvider
             if (request.OutputFormat?.Rate is { } rate) options["sampleRate"] = JsonSerializer.SerializeToElement(rate);
             audio.AdditionalProperties = options;
             audio.Voice = part.Voice ?? request.Voice;
-            var current = SpeechPayload(audio, streaming: true);
+            var current = SpeechPayload(audio, streaming: true, headers);
             if (first is not null && (first.Version != current.Version || !JsonNode.DeepEquals(first.Body, current.Body)))
                 throw new ProviderRequestException("Cartesia streaming speech requires one effective configuration across text parts.");
             first ??= current;
@@ -96,13 +96,17 @@ internal sealed partial class CartesiaProvider
         throw new JsonException("Invalid Cartesia audio chunk.");
     }
 
-    private static SpeechSettings SpeechPayload(AudioSpeechRequest request, bool streaming)
+    private SpeechSettings SpeechPayload(AudioSpeechRequest request, bool streaming, IReadOnlyDictionary<string, string> headers)
     {
         if (string.IsNullOrWhiteSpace(request.Input)) throw new ProviderRequestException("Cartesia requires nonempty speech input.");
-        if (request.Model.Split('/') is not ["tts", var model, { Length: > 0 } voice] || !SpeechModels.Contains(model))
+        if (!IsSpeechModel(request.Model))
             throw new ProviderRequestException("Use a Cartesia tts/{model}/{voice} model.");
+        var parts = request.Model.Split('/');
+        var model = parts[1];
+        var voice = parts[2];
 
         var options = request.AdditionalProperties ?? [];
+        var version = ResolveVersion(headers, Option(options, "apiVersion"));
         var body = new JsonObject();
         foreach (var (name, value) in options)
             if (name is not ("apiVersion" or "container" or "encoding" or "sampleRate" or "bitRate" or "speed" or "volume" or "emotion" or "model" or "input" or "response_format" or "stream_format" or "stream"))
@@ -146,8 +150,9 @@ internal sealed partial class CartesiaProvider
         if (config.Count > 0 && body["generation_config"] != config) body["generation_config"] = config;
         body["model_id"] = model;
         body["transcript"] = request.Input;
-        body["voice"] = new JsonObject { ["mode"] = "id", ["id"] = voice };
-        return new(body, Option(options, "apiVersion"), rate, warnings);
+        body["voice"] = string.CompareOrdinal(version, "2026-08-14") >= 0
+            ? JsonValue.Create(voice) : new JsonObject { ["mode"] = "id", ["id"] = voice };
+        return new(body, version, rate, warnings);
     }
 
     private static JsonNode? CopyIfPresent(Dictionary<string, JsonElement> options, string name) => options.TryGetValue(name, out var value) ? Copy(value) : null;

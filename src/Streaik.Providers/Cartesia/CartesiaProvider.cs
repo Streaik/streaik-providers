@@ -28,18 +28,25 @@ internal sealed partial class CartesiaProvider(IHttpClientFactory clients, IProv
     private const string Version = "2026-08-14";
     private const string VersionHeader = "Cartesia-Version";
     private const string RealtimeSpeechModel = "sonic-3.6";
-    private static readonly string[] SpeechModels = [RealtimeSpeechModel, "sonic-3.5", "sonic-3", "sonic-latest"];
+    private static readonly string[] SpeechModels = [RealtimeSpeechModel, "sonic-3.5", "sonic-3", "sonic-3-latest", "sonic-3-2026-01-12", "sonic-latest"];
     private static readonly string[] BatchModels = ["ink-whisper", "ink-whisper-2025-06-04"];
 
-    public bool IsSpeechModel(string model) => model.Split('/') is ["tts", var sonic, { Length: > 0 }] && SpeechModels.Contains(sonic);
+    public bool IsSpeechModel(string model) => model.Split('/') is ["tts", var sonic, var voice]
+        && !string.IsNullOrWhiteSpace(sonic) && !string.IsNullOrWhiteSpace(voice);
     public bool IsTranscriptionModel(string model) => BatchModels.Contains(BatchModel(model), StringComparer.OrdinalIgnoreCase);
     private static string BatchModel(string model) => model.StartsWith("transcription/", StringComparison.Ordinal) ? model[14..] : model;
 
-    private Action<System.Net.Http.Headers.HttpRequestHeaders> Auth(IReadOnlyDictionary<string, string> headers, string? version = null)
+    private static string ResolveVersion(IReadOnlyDictionary<string, string> headers, string? version = null)
     {
         if (string.IsNullOrWhiteSpace(version)) version = headers.GetValueOrDefault(VersionHeader) ?? Version;
         if (!DateOnly.TryParseExact(version, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out _))
             throw new ProviderRequestException("Invalid Cartesia API version.");
+        return version;
+    }
+
+    private Action<System.Net.Http.Headers.HttpRequestHeaders> Auth(IReadOnlyDictionary<string, string> headers, string? version = null)
+    {
+        version = ResolveVersion(headers, version);
         var key = RequiredKey(credentials, Id);
         return outgoing =>
         {
@@ -102,7 +109,7 @@ internal sealed partial class CartesiaProvider(IHttpClientFactory clients, IProv
         RealtimeOptions.ValidateNativeConfig(request.SessionConfig);
         var parts = model.Split('/');
         var agent = parts is ["agents", { Length: > 0 }];
-        var tts = parts is ["tts", var sonic, { Length: > 0 }] && SpeechModels.Contains(sonic);
+        var tts = IsSpeechModel(model);
         var stt = parts is ["transcription", "realtime", "auto" or "manual", "ink-2" or "ink-preview" or "ink-whisper"]
             && (parts[2] != "auto" || parts[3] != "ink-whisper");
         if (!(agent || tts || stt)) throw new ProviderRequestException("Use a Cartesia agent, voice, or realtime transcription model.");
