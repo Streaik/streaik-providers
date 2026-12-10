@@ -152,6 +152,14 @@ internal sealed class AgentResponses(string model, string provider, string? resp
         yield return new ResponseOutputItemDone { SequenceNumber = sequence++, OutputIndex = index, Item = WireItem(item) };
     }
 
+    internal IEnumerable<ResponseStreamPart> Approval(ResponseMcpApprovalRequestItem item)
+    {
+        var index = NextIndex;
+        output.Add(item);
+        yield return new ResponseOutputItemAdded { SequenceNumber = sequence++, OutputIndex = index, Item = WireItem(item) };
+        yield return new ResponseOutputItemDone { SequenceNumber = sequence++, OutputIndex = index, Item = WireItem(item) };
+    }
+
     private static ResponseStreamItem WireItem(ResponseInputItem item)
         => JsonSerializer.SerializeToElement(item, ResponseJson.Default).Deserialize<ResponseStreamItem>(ResponseJson.Default)!;
 
