@@ -25,7 +25,8 @@ public sealed class DeepgramProvider(IHttpClientFactory clients, IProviderCreden
 {
     public const string Id = "deepgram";
     private const string RealtimeSpeechModel = "aura-2-asteria-en";
-    private static readonly string[] TranscriptionOptions = ["language", "diarize", "diarize_model", "detect_language", "smart_format", "punctuate", "utterances", "numerals", "profanity_filter", "encoding", "sample_rate", "channels", "keyterm", "keywords", "mip_opt_out"];
+    private static readonly HashSet<string> TranscriptionReserved = new(StringComparer.OrdinalIgnoreCase)
+        { "model", "file", "response_format", "stream" };
 
     public async IAsyncEnumerable<Model> ListModelsAsync([EnumeratorCancellation] CancellationToken ct)
     {
@@ -67,16 +68,15 @@ public sealed class DeepgramProvider(IHttpClientFactory clients, IProviderCreden
     public async Task<TranscriptionResponse> TranscribeAsync(string model, Stream audio, string mediaType, string fileName, string? language,
         IReadOnlyDictionary<string, JsonElement>? options, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
     {
-        if (options?.Keys.Any(x => x is "prompt" or "temperature" or "timestamp_granularities[]") == true)
-            throw new ProviderRequestException("Deepgram does not support OpenAI prompt, temperature or timestamp granularity options.", 422);
-        var query = Options(options, TranscriptionOptions);
+        var nativeOptions = NativeMediaOptions.Read(Id, options, TranscriptionReserved);
+        var query = TranscriptionOptions(nativeOptions);
         query["model"] = model;
         if (!string.IsNullOrWhiteSpace(language)) query["language"] = language;
         var key = RequiredKey(credentials, Id);
         using var client = clients.CreateClient(Id);
         using var body = new StreamContent(audio);
         body.Headers.ContentType = MediaTypeHeaderValue.TryParse(mediaType, out var type) ? type : new("application/octet-stream");
-        var root = await JsonAsync<JsonElement>(client, HttpMethod.Post, "v1/listen?" + TranscriptionQuery(query, options), body, "Token", key, headers, ct);
+        var root = await JsonAsync<JsonElement>(client, HttpMethod.Post, "v1/listen?" + TranscriptionQuery(query, nativeOptions), body, "Token", key, headers, ct);
         var channels = Array(Property(Property(root, "results"), "channels")).ToArray();
         if (channels.Length == 0) throw new JsonException("Deepgram returned no transcript channel.");
         var alternatives = channels.Select(c => Array(Property(c, "alternatives")).FirstOrDefault()).ToArray();
@@ -94,8 +94,8 @@ public sealed class DeepgramProvider(IHttpClientFactory clients, IProviderCreden
         try { audio = Convert.FromBase64String(request.Audio); }
         catch (FormatException) { throw new ProviderRequestException("Invalid base64 audio."); }
         if (audio.Length is 0 or > 25 * 1024 * 1024) throw new ProviderRequestException("Invalid audio length.", 413);
-        var options = ProviderOptions(request.ProviderOptions);
-        var query = Options(options, TranscriptionOptions);
+        var options = NativeMediaOptions.ReadScoped(Id, request.ProviderOptions, TranscriptionReserved);
+        var query = TranscriptionOptions(options);
         query["model"] = request.Model;
         query["interim_results"] = "true";
         if (request.InputAudioFormat.Type is "pcm" or "pcm16" or "linear16" or "mulaw" or "alaw")
@@ -210,16 +210,37 @@ public sealed class DeepgramProvider(IHttpClientFactory clients, IProviderCreden
         => values?.Where(x => allowed.Contains(x.Key, StringComparer.Ordinal) && x.Value.ValueKind is JsonValueKind.String or JsonValueKind.Number or JsonValueKind.True or JsonValueKind.False)
             .ToDictionary(x => x.Key, x => x.Value.ValueKind == JsonValueKind.String ? x.Value.GetString()! : x.Value.GetRawText()) ?? new();
 
-    private static string Query(Dictionary<string, string> values) => string.Join('&', values.Select(x => $"{x.Key}={Uri.EscapeDataString(x.Value)}"));
+    private static string Query(Dictionary<string, string> values) => string.Join('&', values.Select(x => $"{Uri.EscapeDataString(x.Key)}={Uri.EscapeDataString(x.Value)}"));
 
-    private static string TranscriptionQuery(Dictionary<string, string> values, IReadOnlyDictionary<string, JsonElement>? options)
+    private static Dictionary<string, string> TranscriptionOptions(IReadOnlyDictionary<string, JsonElement> options)
+    {
+        var values = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var (name, value) in options)
+        {
+            if (name is "prompt" or "temperature" or "timestamp_granularities" or "timestamp_granularities[]")
+                throw new ProviderRequestException("Deepgram does not support OpenAI prompt, temperature or timestamp granularity options.", 422);
+            if (name.Equals("callback", StringComparison.OrdinalIgnoreCase) || name.Equals("callback_method", StringComparison.OrdinalIgnoreCase))
+                throw new ProviderRequestException("Deepgram callbacks are not supported for transcription.", 422);
+            if (value.ValueKind is JsonValueKind.String or JsonValueKind.Number or JsonValueKind.True or JsonValueKind.False)
+                values[name] = value.ValueKind == JsonValueKind.String ? value.GetString()! : value.GetRawText();
+            else if (value.ValueKind is not (JsonValueKind.Array or JsonValueKind.Null or JsonValueKind.Undefined))
+                throw new ProviderRequestException($"Deepgram transcription option '{name}' must be a scalar or an array of strings.");
+        }
+        return values;
+    }
+
+    private static string TranscriptionQuery(Dictionary<string, string> values, IReadOnlyDictionary<string, JsonElement> options)
     {
         var query = Query(values);
-        if (options?.TryGetValue("keyterm", out var keyterms) != true || keyterms.ValueKind != JsonValueKind.Array) return query;
-        foreach (var term in keyterms.EnumerateArray())
+        foreach (var (name, value) in options)
         {
-            if (term.ValueKind != JsonValueKind.String) throw new ProviderRequestException("Deepgram keyterm entries must be strings.");
-            query += "&keyterm=" + Uri.EscapeDataString(term.GetString()!);
+            if (value.ValueKind != JsonValueKind.Array || values.ContainsKey(name)) continue;
+            foreach (var item in value.EnumerateArray())
+            {
+                if (item.ValueKind != JsonValueKind.String)
+                    throw new ProviderRequestException($"Deepgram {name} entries must be strings.");
+                query += "&" + Uri.EscapeDataString(name) + "=" + Uri.EscapeDataString(item.GetString()!);
+            }
         }
         return query;
     }
