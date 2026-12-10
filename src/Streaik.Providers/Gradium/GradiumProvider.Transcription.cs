@@ -36,16 +36,15 @@ internal sealed partial class GradiumProvider
             foreach (var property in nested.EnumerateObject()) config.TryAdd(property.Name, property.Value);
         }
         language = string.IsNullOrWhiteSpace(language) ? TakeString(config, "language") : language;
-        config.Remove("language");
         language = string.IsNullOrWhiteSpace(language) ? null : language.Trim();
-        if (language is not null) config["language"] = JsonSerializer.SerializeToElement(language);
+        NativeMediaOptions.Set(config, "language", language ?? "any");
         if (config.Remove("temperature", out var temperature) && temperature.ValueKind != JsonValueKind.Null)
         {
             if (temperature.ValueKind != JsonValueKind.Number || !temperature.TryGetDouble(out var number) || number is < 0 or > 1)
                 throw new ProviderRequestException("Gradium transcription temperature must be between 0 and 1.");
             config["temp"] = temperature;
         }
-        var path = $"api/post/speech/asr?model={DefaultModel}&input_format={inputFormat}";
+        var path = $"api/speech/asr?model={DefaultModel}&input_format={inputFormat}";
         if (config.Count != 0) path += "&json_config=" + Uri.EscapeDataString(JsonSerializer.Serialize(config, Json));
 
         using var client = clients.CreateClient(Id);
