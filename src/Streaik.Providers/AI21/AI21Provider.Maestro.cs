@@ -104,6 +104,9 @@ internal sealed partial class AI21Provider : IResponsesProvider
         if (!IsMaestro(request.Model ?? "")) throw new ProviderRequestException("Unknown AI21 Maestro model.", 404);
         if (!string.IsNullOrEmpty(request.PreviousResponseId)) throw new ProviderRequestException("Maestro requires conversation history rather than a previous response ID.");
         var options = NativeMediaOptions.Read(Id, request.AdditionalProperties, MaestroReserved);
+        if (!options.Keys.Any(key => key.Equals("budget", StringComparison.OrdinalIgnoreCase))
+            && request.Reasoning?.Effort is "low" or "medium" or "high")
+            NativeMediaOptions.Set(options, "budget", request.Reasoning.Effort);
         var instructions = new List<string>();
         if (options.TryGetValue("system_prompt", out var system) && system.ValueKind != JsonValueKind.Null)
         {

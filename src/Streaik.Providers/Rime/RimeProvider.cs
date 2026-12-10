@@ -140,7 +140,7 @@ internal sealed class RimeProvider(IHttpClientFactory clients, IProviderCredenti
     private async Task<HttpResponseMessage> SendSpeechAsync(Plan plan, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
     {
         using var client = clients.CreateClient(Id);
-        using var request = new HttpRequestMessage(HttpMethod.Post, plan.Model == "coda" ? "https://coda.api.rime.ai/" : "v1/rime-tts")
+        using var request = new HttpRequestMessage(HttpMethod.Post, plan.Model == "coda" ? "https://coda.api.rime.ai/" : "https://mist.api.rime.ai/")
         { Content = JsonContent.Create(plan.Body, options: Json) };
         NativeHttp.ApplyHeaders(request, headers);
         request.Headers.Authorization = new("Bearer", RequiredKey(credentials, Id));
@@ -163,7 +163,7 @@ internal sealed class RimeProvider(IHttpClientFactory clients, IProviderCredenti
         var voice = (parts.Length == 2 ? parts[1] : null) ?? NonEmpty(request.Voice) ?? NonEmpty(Get<string>("voice"));
         if (parts.Length == 2 && ((NonEmpty(request.Voice) is { } requested && requested != voice) || (NonEmpty(Get<string>("voice")) is { } supplied && supplied != voice)))
             Ignore("voice", "Voice is derived from the model ID.");
-        if (request.Speed is not null || Present("speedAlpha")) Ignore("speed", "Use timeScaleFactor.");
+        if (request.Speed is not null) Ignore("speed", "Use timeScaleFactor or speedAlpha.");
         if (!string.IsNullOrWhiteSpace(request.Instructions)) Ignore("instructions", "Rime HTTP speech does not support instructions.");
         foreach (var legacy in new[] { "noTextNormalization", "saveOovs" })
             if (Present(legacy)) Ignore(legacy, "Legacy Mist option.");
@@ -175,12 +175,18 @@ internal sealed class RimeProvider(IHttpClientFactory clients, IProviderCredenti
         if (rate <= 0) throw new ProviderRequestException("Rime samplingRate must be positive.");
         if (outputRate is not null && nativeRate is not null && outputRate != nativeRate) Ignore("samplingRate", "outputFormat.rate takes precedence.");
         var (format, accept) = NormalizeFormat(request.ResponseFormat);
-        var body = new Dictionary<string, object?> { ["modelId"] = model, ["text"] = request.Input, ["lang"] = lang, ["samplingRate"] = rate };
+        var body = new Dictionary<string, object?> { ["text"] = request.Input, ["lang"] = lang, ["samplingRate"] = rate };
         if (voice is not null) body["speaker"] = voice;
         if (Get<double?>("timeScaleFactor") is { } factor)
         {
             if (!double.IsFinite(factor)) throw new ProviderRequestException("Rime timeScaleFactor must be finite.");
             body["timeScaleFactor"] = factor;
+        }
+        if (Get<double?>("speedAlpha") is { } speedAlpha)
+        {
+            if (!double.IsFinite(speedAlpha)) throw new ProviderRequestException("Rime speedAlpha must be finite.");
+            body["speedAlpha"] = speedAlpha;
+            if (Present("timeScaleFactor")) Ignore("speedAlpha", "Rime gives timeScaleFactor precedence.");
         }
         foreach (var (field, allowed) in new[] { ("pauseBetweenBrackets", model == "mistv3"), ("inlineSpeedAlpha", model == "mistv3"),
             ("phonemizeBetweenBrackets", model == "mistv3" && lang == "en"), ("customLexicon", model == "coda") })
@@ -270,7 +276,8 @@ internal sealed class RimeProvider(IHttpClientFactory clients, IProviderCredenti
     {
         [Id] = JsonSerializer.SerializeToElement(new { model = plan.Model, voice = plan.Body.GetValueOrDefault("speaker"), language = plan.Body["lang"],
             audioFormat = format, accept = plan.Accept, samplingRate = rate, mimeType = mime, bytes, headers,
-            timeScaleFactor = plan.Body.GetValueOrDefault("timeScaleFactor"), pauseBetweenBrackets = plan.Body.GetValueOrDefault("pauseBetweenBrackets") ?? false,
+            timeScaleFactor = plan.Body.GetValueOrDefault("timeScaleFactor"), speedAlpha = plan.Body.GetValueOrDefault("speedAlpha"),
+            pauseBetweenBrackets = plan.Body.GetValueOrDefault("pauseBetweenBrackets") ?? false,
             phonemizeBetweenBrackets = plan.Body.GetValueOrDefault("phonemizeBetweenBrackets"), inlineSpeedAlpha = plan.Body.GetValueOrDefault("inlineSpeedAlpha") }, Json)
     };
 
