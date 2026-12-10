@@ -55,7 +55,7 @@ public sealed partial class AnthropicProvider(IHttpClientFactory clients, IProvi
         var key = credentials.GetApiKey(Id);
         if (string.IsNullOrWhiteSpace(key)) yield break;
         using var client = clients.CreateClient(Id);
-        var path = "v1/models?limit=100";
+        var path = "v1/models?limit=1000";
         var cursors = new HashSet<string>(StringComparer.Ordinal);
         while (true)
         {
@@ -70,7 +70,7 @@ public sealed partial class AnthropicProvider(IHttpClientFactory clients, IProvi
             if (!page.HasMore) break;
             if (page.LastId is not { Length: > 0 } cursor || !cursors.Add(cursor))
                 throw new HttpRequestException("Invalid Anthropic model list cursor.");
-            path = $"v1/models?limit=100&after_id={Uri.EscapeDataString(cursor)}";
+            path = $"v1/models?limit=1000&after_id={Uri.EscapeDataString(cursor)}";
         }
 
         IReadOnlyList<Model> agents;
