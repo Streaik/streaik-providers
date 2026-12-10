@@ -28,7 +28,7 @@ internal sealed class JinaProvider(IHttpClientFactory clients, IProviderCredenti
         await Task.CompletedTask;
         ct.ThrowIfCancellationRequested();
         yield return new() { Id = "jina-deepsearch-v1", Name = "jina-deepsearch-v1", OwnedBy = "Jina", Type = "model", Created = 1740787200 };
-        foreach (var id in new[] { "jina-reranker-v3", "jina-reranker-m0", "jina-colbert-v2", "jina-reranker-v2-base-multilingual",
+        foreach (var id in new[] { "jina-reranker-v3.5", "jina-reranker-v3", "jina-reranker-m0", "jina-colbert-v2", "jina-reranker-v2-base-multilingual",
             "jina-reranker-v1-tiny-en", "jina-reranker-v1-turbo-en", "jina-reranker-v1-base-en", "jina-colbert-v1-en" })
         {
             ct.ThrowIfCancellationRequested();
@@ -112,7 +112,6 @@ internal sealed class JinaProvider(IHttpClientFactory clients, IProviderCredenti
 
         using var client = CreateClient(SearchClient);
         var (root, responseHeaders) = await NativeHttp.PostJsonAsync(client, "rerank", payload, Bearer(ApiKey()), headers, Json, ct);
-        var usage = Property(root, "usage");
         return new()
         {
             Ranking = Items(root, "results").Select(item => new RerankingRanking
@@ -121,7 +120,7 @@ internal sealed class JinaProvider(IHttpClientFactory clients, IProviderCredenti
                 RelevanceScore = Property(item, "relevance_score") is { ValueKind: JsonValueKind.Number } score && score.TryGetDouble(out var value)
                     ? value : throw new JsonException("Jina did not return a relevance score.")
             }).ToArray(),
-            ProviderMetadata = usage.ValueKind == JsonValueKind.Object ? new() { [Id] = JsonSerializer.SerializeToElement(new { usage }, Json) } : null,
+            ProviderMetadata = new() { [Id] = root },
             Response = new() { Id = String(root, "id"), ModelId = request.Model, Timestamp = DateTime.UtcNow, Body = root,
                 Headers = responseHeaders.Where(pair => pair.Value is not null).ToDictionary(pair => pair.Key, pair => pair.Value!, StringComparer.OrdinalIgnoreCase) }
         };
