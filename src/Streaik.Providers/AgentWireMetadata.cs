@@ -6,6 +6,10 @@ namespace Streaik.Providers;
 
 internal static class AgentWireMetadata
 {
+    internal static Dictionary<string, JsonElement> ScopedOptions(ResponseRequest request, string provider, IReadOnlySet<string> reserved)
+        => NativeMediaOptions.Read(provider, request.AdditionalProperties?.Where(pair => pair.Key == provider || pair.Key == "providerOptions")
+            .ToDictionary(), reserved);
+
     internal static string? Continuation(ResponseRequest request, string provider, string tool, string prefix, string field)
         => String(Receipt(request, provider, tool, prefix, field), field);
 
