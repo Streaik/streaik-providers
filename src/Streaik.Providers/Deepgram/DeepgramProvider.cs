@@ -25,7 +25,7 @@ public sealed class DeepgramProvider(IHttpClientFactory clients, IProviderCreden
 {
     public const string Id = "deepgram";
     private const string RealtimeSpeechModel = "aura-2-asteria-en";
-    private static readonly string[] TranscriptionOptions = ["language", "diarize", "detect_language", "smart_format", "punctuate", "utterances", "numerals", "profanity_filter", "encoding", "sample_rate", "channels", "keyterm", "keywords", "mip_opt_out"];
+    private static readonly string[] TranscriptionOptions = ["language", "diarize", "diarize_model", "detect_language", "smart_format", "punctuate", "utterances", "numerals", "profanity_filter", "encoding", "sample_rate", "channels", "keyterm", "keywords", "mip_opt_out"];
 
     public async IAsyncEnumerable<Model> ListModelsAsync([EnumeratorCancellation] CancellationToken ct)
     {
@@ -76,14 +76,15 @@ public sealed class DeepgramProvider(IHttpClientFactory clients, IProviderCreden
         using var client = clients.CreateClient(Id);
         using var body = new StreamContent(audio);
         body.Headers.ContentType = MediaTypeHeaderValue.TryParse(mediaType, out var type) ? type : new("application/octet-stream");
-        var root = await JsonAsync<JsonElement>(client, HttpMethod.Post, "v1/listen?" + Query(query), body, "Token", key, headers, ct);
+        var root = await JsonAsync<JsonElement>(client, HttpMethod.Post, "v1/listen?" + TranscriptionQuery(query, options), body, "Token", key, headers, ct);
         var channels = Array(Property(Property(root, "results"), "channels")).ToArray();
         if (channels.Length == 0) throw new JsonException("Deepgram returned no transcript channel.");
         var alternatives = channels.Select(c => Array(Property(c, "alternatives")).FirstOrDefault()).ToArray();
         var segments = alternatives.SelectMany(a => Array(Property(a, "words"))).Select(w => new TranscriptionSegment
         { Text = String(w, "punctuated_word") ?? String(w, "word") ?? "", StartSecond = Number(w, "start") ?? 0, EndSecond = Number(w, "end") ?? 0 });
         return new() { Text = string.Join(' ', alternatives.Select(a => String(a, "transcript"))), Language = String(channels[0], "detected_language") ?? language,
-            DurationInSeconds = Number(Property(root, "metadata"), "duration"), Segments = segments.ToArray() };
+            DurationInSeconds = Number(Property(root, "metadata"), "duration"), Segments = segments.ToArray(),
+            ProviderMetadata = NativeMediaOptions.Metadata(Id, NativeMediaOptions.SafeResult(root, key)) };
     }
 
     public async IAsyncEnumerable<StreamingTranscriptionPart> StreamTranscriptionAsync(StreamingTranscriptionRequest request,
@@ -93,7 +94,8 @@ public sealed class DeepgramProvider(IHttpClientFactory clients, IProviderCreden
         try { audio = Convert.FromBase64String(request.Audio); }
         catch (FormatException) { throw new ProviderRequestException("Invalid base64 audio."); }
         if (audio.Length is 0 or > 25 * 1024 * 1024) throw new ProviderRequestException("Invalid audio length.", 413);
-        var query = Options(ProviderOptions(request.ProviderOptions), TranscriptionOptions);
+        var options = ProviderOptions(request.ProviderOptions);
+        var query = Options(options, TranscriptionOptions);
         query["model"] = request.Model;
         query["interim_results"] = "true";
         if (request.InputAudioFormat.Type is "pcm" or "pcm16" or "linear16" or "mulaw" or "alaw")
@@ -109,7 +111,7 @@ public sealed class DeepgramProvider(IHttpClientFactory clients, IProviderCreden
         using var client = clients.CreateClient(Id);
         using var socket = new ClientWebSocket();
         socket.Options.SetRequestHeader("Authorization", "Token " + key);
-        var url = new UriBuilder(client.BaseAddress!) { Scheme = "wss", Path = "/v1/listen", Query = Query(query) };
+        var url = new UriBuilder(client.BaseAddress!) { Scheme = "wss", Path = "/v1/listen", Query = TranscriptionQuery(query, options) };
         await socket.ConnectAsync(url.Uri, client, socketCt);
         var send = SendAudioAsync(socket, audio, timeout);
         try
@@ -119,12 +121,17 @@ public sealed class DeepgramProvider(IHttpClientFactory clients, IProviderCreden
             var segments = new List<TranscriptionSegment>();
             double? duration = null;
             var gotMetadata = false;
+            Dictionary<string, JsonElement>? metadata = null;
             while (await ReadMessageAsync(socket, socketCt) is { } root)
             {
                 if (request.IncludeRawChunks == true) yield return new TranscriptionRawPart { RawValue = root };
                 switch (String(root, "type"))
                 {
-                    case "Metadata": gotMetadata = true; duration = Number(root, "duration"); break;
+                    case "Metadata":
+                        gotMetadata = true;
+                        duration = Number(root, "duration");
+                        metadata = NativeMediaOptions.Metadata(Id, NativeMediaOptions.SafeResult(root, key));
+                        break;
                     case "Error": throw new IOException("Deepgram returned a transcription stream error.");
                     case "Results":
                         var first = Array(Property(Property(root, "channel"), "alternatives")).FirstOrDefault();
@@ -134,7 +141,8 @@ public sealed class DeepgramProvider(IHttpClientFactory clients, IProviderCreden
                         if (Property(root, "is_final").ValueKind == JsonValueKind.True)
                         {
                             segments.Add(new() { Text = text, StartSecond = start, EndSecond = start + length });
-                            yield return new TranscriptionFinalPart { Text = text, StartSecond = start, EndSecond = start + length };
+                            yield return new TranscriptionFinalPart { Text = text, StartSecond = start, EndSecond = start + length,
+                                ProviderMetadata = NativeMediaOptions.Metadata(Id, NativeMediaOptions.SafeResult(root, key)) };
                         }
                         else yield return new TranscriptionPartialPart { Text = text, StartSecond = start, DurationInSeconds = length };
                         break;
@@ -142,7 +150,8 @@ public sealed class DeepgramProvider(IHttpClientFactory clients, IProviderCreden
             }
             await send;
             if (!gotMetadata) throw new IOException("Deepgram did not send terminal transcription metadata.");
-            yield return new TranscriptionFinishPart { Text = string.Join(' ', segments.Select(s => s.Text)), Segments = segments, DurationInSeconds = duration };
+            yield return new TranscriptionFinishPart { Text = string.Join(' ', segments.Select(s => s.Text)), Segments = segments,
+                DurationInSeconds = duration, ProviderMetadata = metadata };
         }
         finally
         {
@@ -202,4 +211,16 @@ public sealed class DeepgramProvider(IHttpClientFactory clients, IProviderCreden
             .ToDictionary(x => x.Key, x => x.Value.ValueKind == JsonValueKind.String ? x.Value.GetString()! : x.Value.GetRawText()) ?? new();
 
     private static string Query(Dictionary<string, string> values) => string.Join('&', values.Select(x => $"{x.Key}={Uri.EscapeDataString(x.Value)}"));
+
+    private static string TranscriptionQuery(Dictionary<string, string> values, IReadOnlyDictionary<string, JsonElement>? options)
+    {
+        var query = Query(values);
+        if (options?.TryGetValue("keyterm", out var keyterms) != true || keyterms.ValueKind != JsonValueKind.Array) return query;
+        foreach (var term in keyterms.EnumerateArray())
+        {
+            if (term.ValueKind != JsonValueKind.String) throw new ProviderRequestException("Deepgram keyterm entries must be strings.");
+            query += "&keyterm=" + Uri.EscapeDataString(term.GetString()!);
+        }
+        return query;
+    }
 }
