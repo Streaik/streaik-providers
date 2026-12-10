@@ -122,9 +122,13 @@ internal sealed class AkashMLProvider(IHttpClientFactory clients, IProviderCrede
         using (body)
         using (var client = CreateClient())
         {
-            using var response = await SendAsync(client, HttpMethod.Post, $"v1/images/{operation}", body, "Bearer", ApiKey(), headers, ct);
+            var key = ApiKey();
+            using var response = await SendAsync(client, HttpMethod.Post, $"v1/images/{operation}", body, "Bearer", key, headers, ct);
             var raw = await NativeHttp.ReadAsync<JsonElement>(response, Json, ct);
             var result = CompatibleImageGeneration.ReadResult(raw, Id, "png", wrapProviderMetadata: true);
+            result.AdditionalProperties!["providerMetadata"] = NativeMediaOptions.SafeMediaResult(
+                result.AdditionalProperties["providerMetadata"], key,
+                Array(Property(raw, "data")).Select(image => String(image, "url")).OfType<string>());
             foreach (var image in result.Data!)
             {
                 if (!string.IsNullOrWhiteSpace(image.B64Json)) continue;
