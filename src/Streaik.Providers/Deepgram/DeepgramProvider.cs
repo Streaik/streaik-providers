@@ -32,7 +32,7 @@ public sealed class DeepgramProvider(IHttpClientFactory clients, IProviderCreden
     {
         await Task.CompletedTask;
         if (string.IsNullOrWhiteSpace(credentials.GetApiKey(Id))) yield break;
-        foreach (var (id, type) in new[] { (RealtimeSpeechModel, "speech"), ("aura-2-thalia-en", "speech"), ("nova-3", "transcription"), ("nova-2", "transcription") })
+        foreach (var (id, type) in new[] { (RealtimeSpeechModel, "speech"), ("aura-2-thalia-en", "speech"), ("flux-alexis-en", "speech"), ("nova-3", "transcription"), ("nova-2", "transcription") })
         {
             ct.ThrowIfCancellationRequested();
             yield return new Model { Id = id, Name = id, Type = type, Tags = id == RealtimeSpeechModel ? ["realtime", "realtime-token"]
@@ -44,10 +44,19 @@ public sealed class DeepgramProvider(IHttpClientFactory clients, IProviderCreden
     {
         if (request.StreamFormat is not (null or "audio") || request.Instructions is { Length: > 0 })
             throw new ProviderRequestException("Deepgram speech does not accept instructions or OpenAI SSE. Use /api/speech/stream for streamed audio.", 422);
-        var model = request.Voice is { Length: > 0 } voice && voice.StartsWith("aura-", StringComparison.Ordinal) ? voice : request.Model;
+        var model = request.Voice is { Length: > 0 } voice && (voice.StartsWith("aura-", StringComparison.Ordinal) || voice.StartsWith("flux-", StringComparison.Ordinal)) ? voice : request.Model;
         if (request.Voice is { Length: > 0 } && model == request.Model && request.Voice != model)
-            throw new ProviderRequestException("Use a Deepgram Aura model ID as the voice.", 422);
-        var query = Options(request.AdditionalProperties, ["sample_rate", "bit_rate", "mip_opt_out"]);
+            throw new ProviderRequestException("Use a Deepgram Aura or Flux model ID as the voice.", 422);
+        var flux = model.StartsWith("flux-", StringComparison.Ordinal);
+        var nativeOptions = NativeMediaOptions.Read(Id, request.AdditionalProperties, new HashSet<string>(StringComparer.OrdinalIgnoreCase));
+        var query = Options(nativeOptions, flux ? ["sample_rate", "bit_rate", "mip_opt_out", "expressivity", "tag"] : ["sample_rate", "bit_rate", "mip_opt_out", "tag"]);
+        var tags = new Dictionary<string, JsonElement>();
+        if (nativeOptions.TryGetValue("tag", out var tag))
+        {
+            if (tag.ValueKind == JsonValueKind.Array) tags["tag"] = tag;
+            else if (tag.ValueKind is not (JsonValueKind.String or JsonValueKind.Null))
+                throw new ProviderRequestException("Deepgram tag must be a string or an array of strings.");
+        }
         query["model"] = model;
         var format = request.ResponseFormat ?? "mp3";
         (query["encoding"], var container, var mediaType) = format switch
@@ -60,9 +69,16 @@ public sealed class DeepgramProvider(IHttpClientFactory clients, IProviderCreden
         if (request.Speed is { } speed) query["speed"] = speed.ToString(CultureInfo.InvariantCulture);
         var key = RequiredKey(credentials, Id);
         using var client = clients.CreateClient(Id);
-        var response = await SendAsync(client, HttpMethod.Post, "v1/speak?" + Query(query), JsonContent.Create(new { text = request.Input }), "Token", key, headers, ct);
+        using var response = await SendAsync(client, HttpMethod.Post, (flux ? "v2/speak?" : "v1/speak?") + TranscriptionQuery(query, tags), JsonContent.Create(new { text = request.Input }), "Token", key, headers, ct);
         response.Content.Headers.ContentType ??= new(mediaType);
-        return response;
+        var responseHeaders = NativeHttp.SafeResponseMetadataHeaders(response);
+        foreach (var name in new[] { "dg-request-id", "dg-model-uuid", "dg-char-count" })
+            if (response.Headers.TryGetValues(name, out var values)) responseHeaders[name] = string.Join(", ", values);
+        var metadata = NativeMediaOptions.SafeResult(JsonSerializer.SerializeToElement(new { headers = responseHeaders }, Json), key);
+        var result = new SpeechProviderResponse(response.Content, NativeMediaOptions.Metadata(Id, metadata)) { StatusCode = response.StatusCode };
+        foreach (var header in response.Headers) result.Headers.TryAddWithoutValidation(header.Key, header.Value);
+        response.Content = null;
+        return result;
     }
 
     public async Task<TranscriptionResponse> TranscribeAsync(string model, Stream audio, string mediaType, string fileName, string? language,
