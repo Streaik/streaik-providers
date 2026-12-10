@@ -110,7 +110,14 @@ internal sealed partial class GoogleGeminiProvider : IEmbeddingsProvider, IImage
             OutputFormat = mime == "image/jpeg" ? "jpeg" : mime.Split('/')[^1] };
     }
 
-    public async Task<HttpResponseMessage> SpeakAsync(AudioSpeechRequest request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
+    public Task<HttpResponseMessage> SpeakAsync(AudioSpeechRequest request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
+        => SpeakInteractionAsync(request, ct);
+
+    internal Task<HttpResponseMessage> SpeakChatAsync(AudioSpeechRequest request, JsonElement options, CancellationToken ct)
+        => SpeakInteractionAsync(request, ct, chat: true, nativeFormat: DedicatedChatFormat(options, "audio"));
+
+    private async Task<HttpResponseMessage> SpeakInteractionAsync(AudioSpeechRequest request, CancellationToken ct,
+        bool chat = false, JsonElement? nativeFormat = null)
     {
         if (request.Speed is not (null or 1)) throw new ProviderRequestException("Gemini speech does not support an explicit speed multiplier.", 422);
         var modelAndVoice = request.Model.Split(':', 2);
@@ -124,7 +131,8 @@ internal sealed partial class GoogleGeminiProvider : IEmbeddingsProvider, IImage
                 if (name is "generation_config" or "service_tier") body[name] = Copy(value);
         var generation = body["generation_config"] as JsonObject;
         if (generation is null) body["generation_config"] = generation = new JsonObject();
-        generation["speech_config"] ??= new JsonArray(new JsonObject { ["voice"] = string.IsNullOrWhiteSpace(voice) ? "Kore" : voice });
+        if (generation["structured_speech_config"] is null)
+            generation["speech_config"] ??= new JsonArray(new JsonObject { ["voice"] = string.IsNullOrWhiteSpace(voice) ? "Kore" : voice });
         body["model"] = model;
         body["input"] = StructuredSpeechInput(request.Input) ?? JsonValue.Create(string.IsNullOrWhiteSpace(request.Instructions)
             ? request.Input : request.Instructions + "\n\n" + request.Input);
@@ -132,14 +140,16 @@ internal sealed partial class GoogleGeminiProvider : IEmbeddingsProvider, IImage
         var responseFormat = new JsonObject { ["type"] = "audio" };
         var defaultsToWav = model is "gemini-3.8-flash-tts" or "gemini-3.8-flash-lite-tts";
         if (defaultsToWav && output == "pcm") responseFormat["mime_type"] = "audio/l16";
-        body["response_format"] = responseFormat;
+        body["response_format"] = nativeFormat is { } format ? Copy(format) : responseFormat;
         var result = await RunInteractionAsync(body, ct);
         var audioParts = OutputParts(result).Where(x => String(x, "type") == "audio").ToArray();
-        var bytes = audioParts.SelectMany(x => Convert.FromBase64String(String(x, "data") ?? throw new JsonException("Missing Google audio data."))).ToArray();
+        var bytes = chat ? ChatMediaBytes(JsonSerializer.SerializeToElement(JoinChatMedia("audio", [..audioParts]), Json))
+            : audioParts.SelectMany(x => Convert.FromBase64String(String(x, "data") ?? throw new JsonException("Missing Google audio data."))).ToArray();
         if (bytes.Length is 0 or > InlineLimit) throw new JsonException("Invalid Google audio output length.");
         var wave = bytes.Length >= 12 && bytes.AsSpan(0, 4).SequenceEqual("RIFF"u8) && bytes.AsSpan(8, 4).SequenceEqual("WAVE"u8);
         var mime = wave ? "audio/wav" : String(audioParts.FirstOrDefault(), "mime_type") ?? "audio/L16";
-        if (output == "wav" && mime.StartsWith("audio/l16", StringComparison.OrdinalIgnoreCase))
+        if (chat) (bytes, mime) = PlayableGoogleAudio(bytes, audioParts[0]);
+        else if (output == "wav" && mime.StartsWith("audio/l16", StringComparison.OrdinalIgnoreCase))
         {
             var rate = audioParts.Select(x => String(x, "mime_type")).FirstOrDefault()?.Split(';').Skip(1)
                 .Select(x => x.Trim()).FirstOrDefault(x => x.StartsWith("rate=", StringComparison.OrdinalIgnoreCase));
@@ -261,12 +271,12 @@ internal sealed partial class GoogleGeminiProvider : IEmbeddingsProvider, IImage
         return new() { ["type"] = "image", ["mime_type"] = mime, ["data"] = value };
     }
 
-    private static byte[] WrapPcmAsWave(byte[] pcm, int rate)
+    private static byte[] WrapPcmAsWave(byte[] pcm, int rate, int channels = 1)
     {
         using var stream = new MemoryStream(pcm.Length + 44);
         using var writer = new BinaryWriter(stream);
         writer.Write("RIFF"u8); writer.Write(pcm.Length + 36); writer.Write("WAVEfmt "u8); writer.Write(16);
-        writer.Write((short)1); writer.Write((short)1); writer.Write(rate); writer.Write(rate * 2); writer.Write((short)2); writer.Write((short)16);
+        writer.Write((short)1); writer.Write((short)channels); writer.Write(rate); writer.Write(rate * channels * 2); writer.Write((short)(channels * 2)); writer.Write((short)16);
         writer.Write("data"u8); writer.Write(pcm.Length); writer.Write(pcm);
         return stream.ToArray();
     }

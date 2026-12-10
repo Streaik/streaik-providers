@@ -50,8 +50,10 @@ internal sealed partial class GoogleGeminiProvider : IChatBridgeProvider
             result = await WaitForChatAsync(result, id, body.Store == true, ct);
             var steps = Array(Property(result, "steps")).ToArray();
             var calls = FunctionSteps(result).Select(FunctionCall).ToArray();
-            var extras = body.Store == false ? CaptureInteractionReplay(request.Model, steps) : null;
+            var media = ChatMedia(steps, result);
+            var extras = body.Store == false && media is null ? CaptureInteractionReplay(request.Model, steps) : null;
             if (ChatImages(steps, result) is { } images) (extras ??= [])["images"] = images;
+            if (media is { } files) (extras ??= [])[InteractionMediaKey] = files;
             return new ChatCompletion { Id = "chatcmpl-" + Guid.NewGuid().ToString("N"), Model = request.Model,
                 Created = DateTimeOffset.UtcNow.ToUnixTimeSeconds(), Usage = ParseInteractionUsage(Property(result, "usage")),
                 Choices = [new() { Index = 0, FinishReason = FinishReason(result, calls.Length), Message = new()
@@ -115,6 +117,10 @@ internal sealed partial class GoogleGeminiProvider : IChatBridgeProvider
             if (images is { } generated)
                 yield return new ChatCompletionUpdate { Id = completionId, Created = created, Model = request.Model,
                     Choices = [new() { Index = 0, Delta = new() { Role = "assistant", AdditionalProperties = new() { ["images"] = generated } } }] };
+            var media = ChatMedia(steps, result);
+            if (media is { } files)
+                yield return new ChatCompletionUpdate { Id = completionId, Created = created, Model = request.Model,
+                    Choices = [new() { Index = 0, Delta = new() { Role = "assistant", AdditionalProperties = new() { [InteractionMediaKey] = files } } }] };
             var calls = steps.Where(step => String(step, "type") == "function_call").Select(FunctionCall).ToList();
             for (var i = 0; i < calls.Count; i++)
             {
@@ -125,7 +131,7 @@ internal sealed partial class GoogleGeminiProvider : IChatBridgeProvider
             }
             yield return new ChatCompletionUpdate { Id = completionId, Created = created, Model = request.Model,
                 Choices = [new() { Index = 0, Delta = new(), FinishReason = FinishReason(result, calls.Count) }],
-                AdditionalProperties = body.Store == false && images is null ? CaptureInteractionReplay(request.Model, steps) : null };
+                AdditionalProperties = body.Store == false && images is null && media is null ? CaptureInteractionReplay(request.Model, steps) : null };
             if (includeUsage && (ParseInteractionUsage(Property(result, "usage")) ?? usageFromStream) is { } usage)
                 yield return new ChatCompletionUpdate { Id = completionId, Created = created, Model = request.Model, Usage = usage };
         }

@@ -13,7 +13,7 @@ internal sealed partial class GoogleGeminiProvider
     public async Task<VideoOperationStartResult> StartVideoAsync(VideoRequest request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
     {
         var model = NormalizeModel(request.Model);
-        var omni = model.Contains("-omni-", StringComparison.OrdinalIgnoreCase);
+        var omni = GoogleModelIds.IsOmni(model);
         if (!omni && !model.StartsWith("veo-", StringComparison.OrdinalIgnoreCase))
             throw new ProviderRequestException("Use a Veo or Gemini Omni video model.", 422);
         if (request.Fps is not null || request.Seed is not null || request.N is < 1 or > 4 || omni && request.N is > 1)
@@ -45,8 +45,12 @@ internal sealed partial class GoogleGeminiProvider
             if (request.AspectRatio is { } ratio) format["aspect_ratio"] = ratio;
             if (resolution is not null) format["resolution"] = resolution;
             if (request.GenerateAudio is { } audio) format["generate_audio"] = audio;
-            created = await RunInteractionAsync(new() { ["model"] = model, ["input"] = input, ["response_format"] = format,
-                ["background"] = true, ["store"] = true, ["stream"] = false }, ct);
+            var options = request.ProviderOptions?.GetValueOrDefault("google") ?? default;
+            var nativeFormat = DedicatedChatFormat(options, "video");
+            var body = new JsonObject { ["model"] = model, ["input"] = input,
+                ["response_format"] = nativeFormat is { } raw ? Copy(raw) : format, ["background"] = true, ["store"] = true, ["stream"] = false };
+            if (Property(options, "service_tier") is { ValueKind: JsonValueKind.String } tier) body["service_tier"] = Copy(tier);
+            created = await RunInteractionAsync(body, ct);
             operation = "omni_" + ResourceId(String(created, "id") ?? throw new JsonException("Missing Google interaction ID."));
         }
         else

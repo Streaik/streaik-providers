@@ -161,7 +161,7 @@ internal sealed partial class GoogleGeminiProvider
         if (id.StartsWith("gemini-decision-", StringComparison.OrdinalIgnoreCase)) return "decision";
         if (id.StartsWith("veo-", StringComparison.OrdinalIgnoreCase)) return "video";
         if (id.Contains("embedding", StringComparison.OrdinalIgnoreCase) || methods.Contains("embedContent")) return "embedding";
-        if (id.Contains("-tts", StringComparison.OrdinalIgnoreCase)) return "speech";
+        if (GoogleModelIds.IsSpeech(id)) return "speech";
         if (id.StartsWith("imagen-", StringComparison.OrdinalIgnoreCase) || id.Contains("-image", StringComparison.OrdinalIgnoreCase)
             || GoogleModelIds.IsConversationalImage(id)) return "image";
         if (id.StartsWith("gemini-", StringComparison.OrdinalIgnoreCase) && methods.Contains("generateContent")) return "language";
@@ -178,6 +178,10 @@ internal sealed partial class GoogleGeminiProvider
 
 internal static class GoogleModelIds
 {
+    internal static bool IsSpeech(string model) => model.Contains("-tts", StringComparison.OrdinalIgnoreCase);
+
+    internal static bool IsOmni(string model) => model.Contains("-omni-", StringComparison.OrdinalIgnoreCase);
+
     internal static bool IsConversationalImage(string model)
     {
         if (model.StartsWith("models/", StringComparison.OrdinalIgnoreCase)) model = model[7..];
