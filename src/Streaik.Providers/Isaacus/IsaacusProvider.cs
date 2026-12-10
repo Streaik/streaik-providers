@@ -23,7 +23,7 @@ internal sealed class IsaacusProvider(IHttpClientFactory clients, IProviderCrede
 {
     internal const string Id = "isaacus";
     private const int BatchSize = 128;
-    private static readonly string[] Models = ["kanon-2-embedder", "kanon-2-reranker", "kanon-universal-classifier"];
+    private static readonly string[] Models = ["kanon-2-embedder", "kanon-2-reranker", "kanon-universal-classifier", "kanon-2.5-embedder"];
 
     public async IAsyncEnumerable<Model> ListModelsAsync([EnumeratorCancellation] CancellationToken ct)
     {
@@ -31,7 +31,7 @@ internal sealed class IsaacusProvider(IHttpClientFactory clients, IProviderCrede
         foreach (var id in Models)
         {
             ct.ThrowIfCancellationRequested();
-            yield return new() { Id = id, Name = id, OwnedBy = "Isaacus", Type = id == Models[0] ? "embedding" : "reranking" };
+            yield return new() { Id = id, Name = id, OwnedBy = "Isaacus", Type = id.EndsWith("-embedder", StringComparison.Ordinal) ? "embedding" : "reranking" };
         }
     }
 
