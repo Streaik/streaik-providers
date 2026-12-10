@@ -11,7 +11,7 @@ namespace Streaik.Providers;
 
 internal sealed partial class GradiumProvider
 {
-    private const string SpeechPath = "api/post/speech/tts";
+    private const string SpeechPath = "api/speech/tts";
     private static readonly HashSet<string> SpeechFields = new(StringComparer.OrdinalIgnoreCase)
         { "model", "input", "text", "type", "voice", "response_format", "stream_format", "stream", "only_audio", "instructions", "speed", "language" };
 
