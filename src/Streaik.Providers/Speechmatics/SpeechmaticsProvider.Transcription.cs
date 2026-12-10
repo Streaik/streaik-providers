@@ -24,7 +24,15 @@ internal sealed partial class SpeechmaticsProvider
         transcription.Remove("language");
         if (!string.IsNullOrWhiteSpace(language)) transcription["language"] = JsonSerializer.SerializeToElement(language, Json);
         transcription["model"] = JsonSerializer.SerializeToElement(model, Json);
-        var config = JsonSerializer.Serialize(new { type = "transcription", transcription_config = transcription }, Json);
+        var jobConfig = new Dictionary<string, object?> { ["type"] = "transcription", ["transcription_config"] = transcription };
+        foreach (var name in new[] { "language_identification_config", "auto_chapters_config" })
+        {
+            if (!transcription.Remove(name, out var value)) continue;
+            if (value.ValueKind == JsonValueKind.Null) continue;
+            if (value.ValueKind != JsonValueKind.Object) throw new ProviderRequestException($"Speechmatics {name} must be an object.");
+            jobConfig[name] = value;
+        }
+        var config = JsonSerializer.Serialize(jobConfig, Json);
 
         var key = RequiredKey(credentials, Id);
         using var client = clients.CreateClient(Id);
