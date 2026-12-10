@@ -16,7 +16,7 @@ internal static partial class ProviderErrorText
 {
     private const int MaxBodyBytes = 16 * 1024;
 
-    internal static async Task<string?> ReadAsync(HttpResponseMessage response, CancellationToken ct)
+    internal static async Task<string?> ReadAsync(HttpResponseMessage response, CancellationToken ct, Func<JsonElement, string?>? extract = null)
     {
         var content = response.Content;
         var mediaType = content.Headers.ContentType?.MediaType;
@@ -33,7 +33,7 @@ internal static partial class ProviderErrorText
             var count = await stream.ReadAtLeastAsync(bytes, bytes.Length, throwOnEndOfStream: false, deadline.Token);
             if (count > MaxBodyBytes) return null;
             using var document = JsonDocument.Parse(bytes.AsMemory(0, count));
-            return FromJson(document.RootElement);
+            return extract is null ? FromJson(document.RootElement) : extract(document.RootElement);
         }
         catch (Exception error) when (!ct.IsCancellationRequested && error is IOException or HttpRequestException or JsonException or OperationCanceledException)
         {
