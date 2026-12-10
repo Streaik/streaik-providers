@@ -26,6 +26,7 @@ internal sealed class AkashMLProvider(IHttpClientFactory clients, IProviderCrede
     internal const string Id = "akashml";
     internal const string AssetClient = "akashml-assets";
     private const string Flux = "black-forest-labs/FLUX.1-schnell";
+    private const string Flux2 = "black-forest-labs/FLUX.2-klein-4B";
     private const int ImageLimit = 25 * 1024 * 1024;
 
     public override async IAsyncEnumerable<Model> ListModelsAsync([EnumeratorCancellation] CancellationToken ct)
@@ -37,8 +38,8 @@ internal sealed class AkashMLProvider(IHttpClientFactory clients, IProviderCrede
         foreach (var item in Array(Property(result, "data")))
         {
             if (String(item, "id") is not { Length: > 0 } id || Property(item, "active").ValueKind == JsonValueKind.False) continue;
-            var isImage = IsFlux(id);
-            hasFlux |= isImage;
+            var isImage = IsImage(id);
+            hasFlux |= id.Equals(Flux, StringComparison.OrdinalIgnoreCase);
             yield return new Model
             {
                 Id = id, Object = String(item, "object") ?? "model", Name = String(item, "name") ?? id,
@@ -58,8 +59,9 @@ internal sealed class AkashMLProvider(IHttpClientFactory clients, IProviderCrede
     private static int? Integer(JsonElement item, string field)
         => Property(item, field) is { ValueKind: JsonValueKind.Number } number && number.TryGetInt32(out var value) ? value : null;
 
-    private static bool IsFlux(string model) => model.Equals(Flux, StringComparison.OrdinalIgnoreCase);
-    public Task<bool> IsImageModelAsync(string model, CancellationToken ct) => Task.FromResult(IsFlux(model));
+    private static bool IsImage(string model) => model.Equals(Flux, StringComparison.OrdinalIgnoreCase)
+        || model.Equals(Flux2, StringComparison.OrdinalIgnoreCase);
+    public Task<bool> IsImageModelAsync(string model, CancellationToken ct) => Task.FromResult(IsImage(model));
 
     public async Task<MessagesResponse> CreateMessageAsync(MessagesRequest request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
     {
@@ -80,10 +82,10 @@ internal sealed class AkashMLProvider(IHttpClientFactory clients, IProviderCrede
         IReadOnlyDictionary<string, string> headers, CancellationToken ct)
     {
         ValidateStreamCount(request.Stream, request.N);
-        var body = ToObject(request);
+        var body = NativeOptionsPayload.Build(request, Id, Json, mediaOptions: true);
         body.Remove("stream");
         body.Remove("partial_images");
-        body["response_format"] = "b64_json";
+        NativeMediaOptions.Set(body, "response_format", "b64_json");
         return ImagesAsync("generations", JsonContent.Create(body, options: Json), headers, ct);
     }
 
@@ -91,7 +93,7 @@ internal sealed class AkashMLProvider(IHttpClientFactory clients, IProviderCrede
     {
         ValidateStreamCount(request.Stream, request.N);
         using var form = new MultipartFormDataContent();
-        var fields = ToObject(request);
+        var fields = ToObject(NativeOptionsPayload.Build(request, Id, Json, mediaOptions: true));
         foreach (var field in fields.Select(p => p.Key).Where(EditReserved.Contains).ToArray()) fields.Remove(field);
         fields["response_format"] = "b64_json";
         AddFields(form, fields);
@@ -120,10 +122,10 @@ internal sealed class AkashMLProvider(IHttpClientFactory clients, IProviderCrede
         using (body)
         using (var client = CreateClient())
         {
-            var result = await JsonAsync<OpenAIImagesResponse>(client, HttpMethod.Post, $"v1/images/{operation}", body, "Bearer", ApiKey(), headers, ct);
-            if (result.Data is not { Count: > 0 })
-                throw new JsonException("AkashML did not return usable images.");
-            foreach (var image in result.Data)
+            using var response = await SendAsync(client, HttpMethod.Post, $"v1/images/{operation}", body, "Bearer", ApiKey(), headers, ct);
+            var raw = await NativeHttp.ReadAsync<JsonElement>(response, Json, ct);
+            var result = CompatibleImageGeneration.ReadResult(raw, Id, "png", wrapProviderMetadata: true);
+            foreach (var image in result.Data!)
             {
                 if (!string.IsNullOrWhiteSpace(image.B64Json)) continue;
 #pragma warning disable CS0618 // Normalize the upstream compatibility URL to inline gateway output.
@@ -133,8 +135,6 @@ internal sealed class AkashMLProvider(IHttpClientFactory clients, IProviderCrede
                 image.B64Json = encoded;
                 result.OutputFormat ??= format;
             }
-            if (result.AdditionalProperties is { Count: > 0 } extra && !extra.ContainsKey("providerMetadata"))
-                extra["providerMetadata"] = JsonSerializer.SerializeToElement(new Dictionary<string, Dictionary<string, JsonElement>> { [Id] = extra }, Json);
             return result;
         }
     }
