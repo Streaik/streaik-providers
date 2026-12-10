@@ -61,7 +61,7 @@ internal sealed partial class GoogleGeminiProvider
         var source = nativeModels.Count > 0 ? Enumerate(nativeModels, ct) : base.ListModelsAsync(ct);
         await foreach (var model in source.WithCancellation(ct))
         {
-            if (model.Id == "gemini-omni-flash-preview") continue;
+            if (model.Id is "gemini-omni-flash-preview" or "lyria-3-pro-preview" or "lyria-realtime-exp" or "aqa") continue;
             if (IsLiveTranscriptionModel(model.Id)) model.Type = "transcription";
             if (model.Id == GenieModel)
             {

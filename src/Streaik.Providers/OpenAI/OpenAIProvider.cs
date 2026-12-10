@@ -72,6 +72,7 @@ public sealed partial class OpenAIProvider(IHttpClientFactory clients, IProvider
         var hasLunaDecision = false;
         foreach (var model in page.Data.Where(a => a.ShutdownDate is null))
         {
+            if (model.Id is "tts-1-1106" or "tts-1-hd-1106") continue;
             if (model.Id.StartsWith("gpt-live")
                 && !model.Id.Contains("transcribe"))
             {
