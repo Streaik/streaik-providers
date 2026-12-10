@@ -26,6 +26,10 @@ internal sealed class GladiaProvider(IHttpClientFactory clients, IProviderCreden
     private const string LiveModel = "solaria-1";
     private const string Prerecorded = "v2/pre-recorded";
     private static readonly string[] Models = [LiveModel, "solaria-3"];
+    private static readonly HashSet<string> TranscriptionControls = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "model", "file", "audio_url", "from_session_id", "language", "callback", "callback_url", "callback_config", "webhook_config"
+    };
 
     public async IAsyncEnumerable<Model> ListModelsAsync([EnumeratorCancellation] CancellationToken ct)
     {
@@ -45,12 +49,10 @@ internal sealed class GladiaProvider(IHttpClientFactory clients, IProviderCreden
     {
         if (!Models.Contains(model, StringComparer.Ordinal)) throw new ProviderRequestException("Unknown Gladia transcription model.");
         var payload = new JsonObject();
-        foreach (var (name, value) in options ?? new Dictionary<string, JsonElement>())
+        foreach (var (name, value) in NativeMediaOptions.Read(Id, options, TranscriptionControls))
         {
-            // This adapter always operates on the submitted file, without asynchronous callbacks.
-            if (name is "model" or "file" or "audio_url" or "language" or "callback" or "callback_url" or "callback_config" or "webhook_config") continue;
             if (value.ValueKind is JsonValueKind.Null or JsonValueKind.Undefined) continue;
-            if (name == "prompt") throw new ProviderRequestException("Use Gladia custom_vocabulary instead of prompt.", 422);
+            if (name.Equals("prompt", StringComparison.OrdinalIgnoreCase)) throw new ProviderRequestException("Use Gladia custom_vocabulary instead of prompt.", 422);
             payload[name] = NormalizeOption(name, value);
         }
         if (!string.IsNullOrWhiteSpace(language))
@@ -81,7 +83,7 @@ internal sealed class GladiaProvider(IHttpClientFactory clients, IProviderCreden
                 var status = await SendJsonAsync(client, HttpMethod.Get, path, null, key, deadline.Token);
                 switch (String(status, "status"))
                 {
-                    case "done": return MapTranscript(status, id);
+                    case "done": return MapTranscript(status, id, key);
                     case "error": throw new ProviderRequestException("Gladia could not transcribe the submitted audio.", 422);
                     case "queued": case "processing": break;
                     default: throw new JsonException("Unknown Gladia transcription status.");
@@ -125,7 +127,7 @@ internal sealed class GladiaProvider(IHttpClientFactory clients, IProviderCreden
         return new() { Token = RealtimeOptions.Required(response, "id", key), Url = url };
     }
 
-    private static TranscriptionResponse MapTranscript(JsonElement root, string id)
+    private static TranscriptionResponse MapTranscript(JsonElement root, string id, string key)
     {
         var result = Property(root, "result");
         var transcript = Property(result, "transcription");
@@ -137,6 +139,7 @@ internal sealed class GladiaProvider(IHttpClientFactory clients, IProviderCreden
             if (property.Name != "transcription") details[property.Name] = Copy(property.Value);
         foreach (var name in new[] { "languages", "utterances", "subtitles" })
             if (Property(transcript, name) is { ValueKind: not JsonValueKind.Undefined } value) details[name] = Copy(value);
+        if (transcript.ValueKind == JsonValueKind.Object) details["transcription"] = Copy(transcript);
         return new TranscriptionResponse
         {
             Text = String(transcript, "full_transcript") ?? throw new JsonException("Missing Gladia transcript."),
@@ -144,7 +147,8 @@ internal sealed class GladiaProvider(IHttpClientFactory clients, IProviderCreden
             DurationInSeconds = Number(metadata, "audio_duration"),
             Segments = utterances.Where(x => String(x, "text") is not null).Select(x => new TranscriptionSegment
             { Text = String(x, "text")!, StartSecond = Number(x, "start") ?? 0, EndSecond = Number(x, "end") ?? Number(x, "start") ?? 0 }).ToArray(),
-            ProviderMetadata = new() { [Id] = JsonSerializer.SerializeToElement(details, Json) },
+            ProviderMetadata = NativeMediaOptions.Metadata(Id, NativeMediaOptions.SafeResult(
+                JsonSerializer.SerializeToElement(details, Json), key, String(result, "audio_url"))),
             Response = new() { Timestamp = DateTime.UtcNow }
         };
     }
