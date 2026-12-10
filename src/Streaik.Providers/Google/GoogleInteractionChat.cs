@@ -179,7 +179,23 @@ internal sealed partial class GoogleGeminiProvider : IChatBridgeProvider
             }
             else body[property.Name] = Copy(property.Value);
         }
+        // Conversational image models already return inline bytes by default, but reject
+        // an explicit inline delivery mode. Translate only that client setting, not other formats or options.
+        if (request.Model is { } model && GoogleModelIds.IsConversationalImage(model))
+        {
+            var format = body["response_format"];
+            if (format is JsonArray formats)
+                foreach (var entry in formats) UseDefaultImageDelivery(entry);
+            else UseDefaultImageDelivery(format);
+        }
         return body;
+
+        static void UseDefaultImageDelivery(JsonNode? entry)
+        {
+            if (entry is JsonObject format && format["type"] is JsonValue type && type.TryGetValue<string>(out var kind) && kind == "image"
+                && format["delivery"] is JsonValue delivery && delivery.TryGetValue<string>(out var mode) && mode == "inline")
+                format.Remove("delivery");
+        }
     }
 
     private static InteractionRequest ChatInteraction(ChatCompletionOptions request, bool stream, JsonElement? options,
@@ -292,7 +308,7 @@ internal sealed partial class GoogleGeminiProvider : IChatBridgeProvider
                 if (modalities.Length == 0 || modalities.Any(type => type is not ("text" or "image")))
                     throw new ProviderRequestException("Gemini image chat supports text and image output modalities.", 422);
                 var formats = modalities.Select<string, InteractionResponseFormat>(type => type == "image"
-                    ? new InteractionImageResponseFormat { Delivery = "inline" } : new InteractionTextResponseFormat()).ToArray();
+                    ? new InteractionImageResponseFormat() : new InteractionTextResponseFormat()).ToArray();
                 body.ResponseFormat = formats.Length == 1 ? new(formats[0]) : new(formats);
             }
         }
