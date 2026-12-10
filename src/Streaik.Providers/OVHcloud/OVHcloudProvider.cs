@@ -24,10 +24,12 @@ public static class OVHcloudRegistration
 
 internal sealed class OVHcloudProvider(IHttpClientFactory clients, IProviderCredentials credentials)
     : CompatibleChatProvider(clients, credentials, Id), INativeChatOptionsProvider, IResponsesProvider, IImageModelRoutingProvider,
-        IStreamingImagesProvider, IStreamingSpeechProvider, IChatAudioRoutingProvider, ITranscriptionProvider, INativeAudioTranscriptionProvider
+        IStreamingImagesProvider, IStreamingSpeechProvider, IChatAudioRoutingProvider, ITranscriptionProvider, INativeAudioTranscriptionProvider,
+        IEmbeddingMetadataProvider
 {
     internal const string Id = "ovhcloud";
     private static readonly string[] SpeechModels = ["nvr-tts-en-us", "nvr-tts-es-es", "nvr-tts-de-de", "nvr-tts-it-it"];
+    private static readonly string[] EmbeddingModels = ["bge-m3", "Qwen3-Embedding-8B"];
     private static readonly HashSet<string> ImageControls = new(StringComparer.OrdinalIgnoreCase)
         { "model", "prompt", "size", "response_format", "stream", "partial_images", "n", "seed", "images", "mask" };
     private static readonly HashSet<string> SpeechControls = new(StringComparer.OrdinalIgnoreCase)
@@ -52,10 +54,13 @@ internal sealed class OVHcloudProvider(IHttpClientFactory clients, IProviderCred
             if (IsImageModel(model.Id)) model.Type = "image";
             else if (IsSpeechModel(model.Id)) model.Type = "speech";
             else if (IsTranscriptionModel(model.Id)) model.Type = "transcription";
+            else if (IsEmbeddingModel(model.Id)) model.Type = "embedding";
             yield return model;
         }
         foreach (var model in SpeechModels)
             if (seen.Add(model)) yield return new() { Id = model, Name = model, Type = "speech", OwnedBy = "OVHcloud" };
+        foreach (var model in EmbeddingModels)
+            if (seen.Add(model)) yield return new() { Id = model, Name = model, Type = "embedding", OwnedBy = "OVHcloud" };
     }
 
     protected override ModelPricing? Pricing(JsonElement model)
@@ -65,6 +70,23 @@ internal sealed class OVHcloudProvider(IHttpClientFactory clients, IProviderCred
     public Task<bool> IsImageModelAsync(string model, CancellationToken ct) => Task.FromResult(IsImageModel(model));
     public bool IsSpeechModel(string model) => SpeechModels.Contains(model, StringComparer.OrdinalIgnoreCase);
     public bool IsTranscriptionModel(string model) => model.Contains("whisper", StringComparison.OrdinalIgnoreCase);
+    private static bool IsEmbeddingModel(string model) => model.Contains("embedding", StringComparison.OrdinalIgnoreCase)
+        || model[(model.LastIndexOf('/') + 1)..].Equals("bge-m3", StringComparison.OrdinalIgnoreCase);
+
+    public async Task<OpenAIEmbeddingResponse> EmbedAsync(OpenAIEmbeddingRequest request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
+        => (await EmbedWithMetadataAsync(request, headers, ct)).Result;
+
+    public async Task<(OpenAIEmbeddingResponse Result, JsonElement Body, Dictionary<string, string?> Headers)> EmbedWithMetadataAsync(
+        OpenAIEmbeddingRequest request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
+    {
+        using var client = CreateClient();
+        var (body, upstream) = await NativeHttp.PostJsonAsync(client, "embeddings",
+            NativeOptionsPayload.Build(request, Id, Json), Bearer(ApiKey()), headers, Json, ct);
+        if (Property(body, "data").ValueKind != JsonValueKind.Array) throw new JsonException("Missing OVHcloud embeddings.");
+        var result = body.Deserialize<OpenAIEmbeddingResponse>(Json) ?? throw new JsonException("Missing OVHcloud embedding response.");
+        result.Model = String(body, "model") ?? request.Model;
+        return (result, body, NativeHttp.SafeResponseMetadataHeaders(upstream));
+    }
 
     public async Task<OpenAIImagesResponse> GenerateImageAsync(OpenAIImageGenerationRequest request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
     {
