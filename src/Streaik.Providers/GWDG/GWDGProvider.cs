@@ -16,9 +16,10 @@ public static class GWDGProviderRegistration
 }
 
 internal sealed class GWDGProvider(IHttpClientFactory clients, IProviderCredentials credentials)
-    : CompatibleChatProvider(clients, credentials, Id), INativeChatOptionsProvider
+    : CompatibleChatProvider(clients, credentials, Id), INativeChatOptionsProvider, IEmbeddingMetadataProvider
 {
     internal const string Id = "gwdg";
+    private static readonly string[] EmbeddingModels = ["e5-mistral-7b-instruct", "multilingual-e5-large-instruct", "qwen3-embedding-4b"];
 
     public override async IAsyncEnumerable<Model> ListModelsAsync([EnumeratorCancellation] CancellationToken ct)
     {
@@ -35,6 +36,23 @@ internal sealed class GWDGProvider(IHttpClientFactory clients, IProviderCredenti
             yield return new() { Id = id, Name = String(item, "name") ?? id, OwnedBy = String(item, "owned_by") ?? "GWDG",
                 Description = String(item, "description"), Created = ProviderModelJson.ReadCreated(item), Type = "language" };
         }
+        foreach (var model in EmbeddingModels)
+            if (seen.Add(model)) yield return new() { Id = model, Name = model, OwnedBy = "GWDG", Type = "embedding" };
+    }
+
+    public async Task<OpenAIEmbeddingResponse> EmbedAsync(OpenAIEmbeddingRequest request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
+        => (await EmbedWithMetadataAsync(request, headers, ct)).Result;
+
+    public async Task<(OpenAIEmbeddingResponse Result, JsonElement Body, Dictionary<string, string?> Headers)> EmbedWithMetadataAsync(
+        OpenAIEmbeddingRequest request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
+    {
+        using var client = CreateClient();
+        var (body, upstream) = await NativeHttp.PostJsonAsync(client, "embeddings", NativeOptionsPayload.Build(request, Id, Json),
+            Bearer(ApiKey()), headers, Json, ct);
+        if (Property(body, "data").ValueKind != JsonValueKind.Array) throw new JsonException("Missing GWDG embeddings.");
+        var result = body.Deserialize<OpenAIEmbeddingResponse>(Json) ?? throw new JsonException("Missing GWDG embedding response.");
+        result.Model = String(body, "model") ?? request.Model;
+        return (result, body, NativeHttp.SafeResponseMetadataHeaders(upstream));
     }
 
     private static bool HasText(JsonElement item, string name)
