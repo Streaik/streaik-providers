@@ -25,6 +25,9 @@ public static class CompatibleChatProviderRegistration
     public static IServiceCollection AddCerebras(this IServiceCollection services)
         => Add<Cerebras>(services, "cerebras", "https://api.cerebras.ai/v1/");
 
+    public static IServiceCollection AddLLM7(this IServiceCollection services)
+        => Add<LLM7>(services, "llm7", "https://api.llm7.io/v1/");
+
     public static IServiceCollection AddAPIyi(this IServiceCollection services)
         => Add<APIyi>(services, "apiyi", "https://api.apiyi.com/v1/");
 
@@ -145,6 +148,19 @@ public static class CompatibleChatProviderRegistration
     }
     private sealed class Cerebras(IHttpClientFactory clients, IProviderCredentials credentials)
         : CompatibleChatProvider(clients, credentials, "cerebras"), INativeChatOptionsProvider;
+
+    private sealed class LLM7(IHttpClientFactory clients, IProviderCredentials credentials)
+        : CompatibleChatProvider(clients, credentials, "llm7"), INativeChatOptionsProvider
+    {
+        protected override bool HasPublicCatalog => true;
+
+        protected override async Task<JsonElement> FetchModelsAsync(string key, CancellationToken ct)
+        {
+            using var client = CreateClient();
+            return await NativeHttp.GetAsync<JsonElement>(client, CompatiblePath("models"), _ => { }, ct);
+        }
+    }
+
     private sealed class SEALION(IHttpClientFactory clients, IProviderCredentials credentials)
         : CompatibleChatEmbeddingProvider(clients, credentials, "sealion", "")
     {
