@@ -18,8 +18,8 @@ public static class IsaacusRegistration
     }
 }
 
-internal sealed class IsaacusProvider(IHttpClientFactory clients, IProviderCredentials credentials)
-    : IModelListingProvider, IEmbeddingMetadataProvider, IRerankingProvider
+internal sealed partial class IsaacusProvider(IHttpClientFactory clients, IProviderCredentials credentials)
+    : IModelListingProvider, IEmbeddingMetadataProvider, IRerankingProvider, IDecisionsProvider
 {
     internal const string Id = "isaacus";
     private const int BatchSize = 128;
