@@ -55,8 +55,27 @@ internal static class NativeMediaOptions
     // Keep the native structure intact, except for credentials and private asset URLs.
     internal static JsonElement SafeResult(JsonElement result, string key, string? assetUrl = null)
     {
-        var privateUrl = Uri.TryCreate(assetUrl, UriKind.Absolute, out var uri) && (uri.Query.Length > 0 || uri.Fragment.Length > 0)
-            ? assetUrl : null;
+        var assets = new Dictionary<string, string>(StringComparer.Ordinal);
+        if (assetUrl is not null && Uri.TryCreate(assetUrl, UriKind.Absolute, out var uri) && (uri.Query.Length > 0 || uri.Fragment.Length > 0))
+            assets[assetUrl] = uri.GetLeftPart(UriPartial.Path);
+        return SafeResultCore(result, key, assets);
+    }
+
+    internal static JsonElement SafeMediaResult(JsonElement result, string key, IEnumerable<string> assets)
+    {
+        var privateAssets = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var asset in assets.Where(asset => !string.IsNullOrEmpty(asset)))
+            if (Uri.TryCreate(asset, UriKind.Absolute, out var uri) && uri.Scheme is "https" or "http")
+            {
+                if (uri.Query.Length > 0 || uri.Fragment.Length > 0 || uri.UserInfo.Length > 0)
+                    privateAssets[asset] = uri.UserInfo.Length > 0 ? "[redacted]" : uri.GetLeftPart(UriPartial.Path);
+            }
+            else privateAssets[asset] = "[inline media]";
+        return SafeResultCore(result, key, privateAssets);
+    }
+
+    private static JsonElement SafeResultCore(JsonElement result, string key, Dictionary<string, string> privateAssets)
+    {
         var copy = Rewrite(Copy(result));
         return JsonSerializer.SerializeToElement(copy, Json);
 
@@ -84,8 +103,11 @@ internal static class NativeMediaOptions
             else if (node is JsonValue scalar && scalar.TryGetValue<string>(out var text))
             {
                 if (text == key || key.Length >= 8 && text.Contains(key, StringComparison.Ordinal)) return JsonValue.Create("[redacted]");
-                if (privateUrl is not null && text.Contains(privateUrl, StringComparison.Ordinal))
-                    return JsonValue.Create(text.Replace(privateUrl, uri!.GetLeftPart(UriPartial.Path), StringComparison.Ordinal));
+                if (privateAssets.TryGetValue(text, out var replacement)) return JsonValue.Create(replacement);
+                var safeText = text;
+                foreach (var (asset, safe) in privateAssets)
+                    safeText = safeText.Replace(asset, safe, StringComparison.Ordinal);
+                if (!ReferenceEquals(text, safeText)) return JsonValue.Create(safeText);
             }
             return node;
         }
@@ -95,6 +117,11 @@ internal static class NativeMediaOptions
     {
         if (result.Data is not [{ B64Json: { Length: > 0 } image }])
             throw new JsonException("Image streaming requires a single base64 output.");
+        return CompletedImage(result, edit, image);
+    }
+
+    internal static JsonElement CompletedImage(OpenAIImagesResponse result, bool edit, string image)
+    {
         OpenAIImageStreamEventBase completed = edit
             ? new OpenAIImageEditCompleted { B64Json = image, Usage = result.Usage }
             : new OpenAIImageGenerationCompleted { B64Json = image, Usage = result.Usage };
