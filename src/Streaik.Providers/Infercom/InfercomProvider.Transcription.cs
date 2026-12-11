@@ -34,7 +34,7 @@ internal sealed partial class InfercomProvider
                 EndSecond = Time(part, "end") ?? Time(part, "end_second") ?? Time(part, "endSecond") ?? 0 }).ToArray();
         return new() { Text = String(raw, "text") ?? string.Join(" ", segments.Select(part => part.Text)), Language = String(raw, "language"),
             DurationInSeconds = Time(raw, "duration") ?? Time(Property(raw, "usage"), "seconds"), Segments = segments,
-            ProviderMetadata = NativeMediaOptions.Metadata(Id, raw), Response = new() { ModelId = String(raw, "model") ?? model,
+            ProviderMetadata = NativeMediaOptions.Metadata(Id, raw), Response = new() { ModelId = translate ? model : String(raw, "model") ?? model,
                 Timestamp = DateTime.UtcNow, Body = json ? raw : Property(raw, "text"), Headers = NativeHttp.SafeResponseMetadataHeaders(upstream) } };
 
         void Add(string name, JsonElement value)
