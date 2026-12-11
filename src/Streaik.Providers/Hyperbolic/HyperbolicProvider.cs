@@ -14,7 +14,7 @@ public static class HyperbolicProviderRegistration
     }
 }
 
-internal sealed class HyperbolicProvider(IHttpClientFactory clients, IProviderCredentials credentials)
+internal sealed partial class HyperbolicProvider(IHttpClientFactory clients, IProviderCredentials credentials)
     : CompatibleChatProvider(clients, credentials, Id), INativeChatOptionsProvider
 {
     internal const string Id = "hyperbolic";
