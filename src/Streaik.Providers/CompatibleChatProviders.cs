@@ -68,7 +68,7 @@ public static class CompatibleChatProviderRegistration
         => Add<Nvidia>(services, "nvidia", "https://integrate.api.nvidia.com/v1/");
 
     public static IServiceCollection AddMoonshot(this IServiceCollection services)
-        => Add<Moonshot>(services, "moonshot", "https://api.moonshot.ai/v1/");
+        => Add<MoonshotProvider>(services, MoonshotProvider.Id, "https://api.moonshot.ai/v1/", "anthropic-version", "anthropic-beta");
 
     public static IServiceCollection AddChutes(this IServiceCollection services)
         => Add<Chutes>(services, "chutes", "https://llm.chutes.ai/v1/");
@@ -333,15 +333,6 @@ public static class CompatibleChatProviderRegistration
         }
     }
 
-    private sealed class Moonshot(IHttpClientFactory clients, IProviderCredentials credentials)
-        : CompatibleChatProvider(clients, credentials, "moonshot"), INativeChatOptionsProvider
-    {
-        protected override ModelPricing? Pricing(JsonElement model)
-            => Property(model, "pricing") is { ValueKind: JsonValueKind.Object } pricing
-                && Property(pricing, "input").ValueKind is JsonValueKind.Number or JsonValueKind.String
-                && Property(pricing, "output").ValueKind is JsonValueKind.Number or JsonValueKind.String
-                    ? pricing.Deserialize<ModelPricing>(Json) : null;
-    }
 }
 
 internal abstract class CompatibleTextProvider(IHttpClientFactory clients, IProviderCredentials credentials, string id, string messagesPath, string prefix = "")
