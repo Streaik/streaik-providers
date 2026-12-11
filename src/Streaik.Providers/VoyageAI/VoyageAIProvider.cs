@@ -18,9 +18,11 @@ public static class VoyageAIRegistration
 }
 
 internal sealed class VoyageAIProvider(IHttpClientFactory clients, IProviderCredentials credentials)
-    : IModelListingProvider, IEmbeddingsProvider, IRerankingProvider
+    : IModelListingProvider, IEmbeddingMetadataProvider, IRerankingProvider
 {
     internal const string Id = "voyageai";
+    private static readonly HashSet<string> EmbeddingControls = new(StringComparer.OrdinalIgnoreCase)
+        { "model", "input", "dimensions", "encoding_format" };
 
     // Voyage has no model-list endpoint; keep the same catalog as the legacy provider.
     private static readonly string[] Models = ["rerank-2.5", "rerank-2.5-lite", "voyage-multimodal-3.5", "voyage-multimodal-3",
@@ -34,18 +36,25 @@ internal sealed class VoyageAIProvider(IHttpClientFactory clients, IProviderCred
         .ToAsyncEnumerable();
 
     public async Task<OpenAIEmbeddingResponse> EmbedAsync(OpenAIEmbeddingRequest request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
+        => (await EmbedWithMetadataAsync(request, headers, ct)).Result;
+
+    public async Task<(OpenAIEmbeddingResponse Result, JsonElement Body, Dictionary<string, string?> Headers)> EmbedWithMetadataAsync(
+        OpenAIEmbeddingRequest request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
     {
         var contextual = request.Model.StartsWith("voyage-context-", StringComparison.OrdinalIgnoreCase);
         var multimodal = request.Model.StartsWith("voyage-multimodal-", StringComparison.OrdinalIgnoreCase);
-        var fields = new JsonObject();
-        foreach (var (name, value) in request.AdditionalProperties ?? [])
-            if (name.ToLowerInvariant() is not ("model" or "input" or "dimensions" or "encoding_format")) fields[name] = Copy(value);
+        var fields = new JsonObject(new JsonNodeOptions { PropertyNameCaseInsensitive = true });
+        foreach (var (name, value) in NativeMediaOptions.Read(Id, request.AdditionalProperties, EmbeddingControls))
+            fields[name] = Copy(value);
         fields["model"] = request.Model;
         if (request.Dimensions is { } dimensions && !fields.ContainsKey("output_dimension")) fields["output_dimension"] = dimensions;
         if (string.Equals(request.EncodingFormat, "base64", StringComparison.OrdinalIgnoreCase))
             fields[multimodal ? "output_encoding" : "encoding_format"] = "base64";
 
-        if (multimodal) fields["inputs"] = MultimodalInputs(request.Input);
+        if (multimodal)
+        {
+            if (!fields.ContainsKey("inputs")) fields["inputs"] = MultimodalInputs(request.Input);
+        }
         else if (contextual)
         {
             if (!fields.ContainsKey("inputs")) fields["inputs"] = ContextualInputs(request.Input);
@@ -54,9 +63,10 @@ internal sealed class VoyageAIProvider(IHttpClientFactory clients, IProviderCred
         else throw new ProviderRequestException("Voyage text embeddings require a string or an array of strings.");
 
         using var client = clients.CreateClient(Id);
-        var root = await NativeHttp.PostAsync<JsonObject, JsonElement>(client,
+        var key = RequiredKey(credentials, Id);
+        var (root, responseHeaders) = await NativeHttp.PostJsonAsync(client,
             multimodal ? "multimodalembeddings" : contextual ? "contextualizedembeddings" : "embeddings",
-            fields, Auth(), headers, Json, ct);
+            fields, NativeHttp.Bearer(key), headers, Json, ct);
         var embeddings = new List<OpenAIEmbeddingData>();
         foreach (var item in Array(Property(root, "data")))
         {
@@ -65,8 +75,9 @@ internal sealed class VoyageAIProvider(IHttpClientFactory clients, IProviderCred
         }
         var count = Property(Property(root, "usage"), "total_tokens");
         var tokens = count.ValueKind == JsonValueKind.Number && count.TryGetInt32(out var n) ? n : 0;
-        return new() { Model = String(root, "model") ?? request.Model, Data = embeddings,
-            Usage = new() { PromptTokens = tokens, TotalTokens = tokens } };
+        return (new() { Model = String(root, "model") ?? request.Model, Data = embeddings,
+            Usage = new() { PromptTokens = tokens, TotalTokens = tokens } },
+            NativeMediaOptions.SafeResult(root, key), NativeHttp.SafeResponseMetadataHeaders(responseHeaders));
 
         void Add(JsonElement item)
         {
@@ -102,20 +113,16 @@ internal sealed class VoyageAIProvider(IHttpClientFactory clients, IProviderCred
         fields["documents"] = Copy(request.Documents.Values);
         if (request.TopN is { } top) fields["top_k"] = top;
         using var client = clients.CreateClient(Id);
-        var (root, responseHeaders) = await NativeHttp.PostJsonAsync(client, "rerank", fields, Auth(), headers, Json, ct);
+        var key = RequiredKey(credentials, Id);
+        var (root, responseHeaders) = await NativeHttp.PostJsonAsync(client, "rerank", fields, NativeHttp.Bearer(key), headers, Json, ct);
         return new()
         {
             Ranking = Array(Property(root, "data")).Select(item => new RerankingRanking
             { Index = item.GetProperty("index").GetInt32(), RelevanceScore = item.GetProperty("relevance_score").GetDouble() }).ToArray(),
+            ProviderMetadata = NativeMediaOptions.Metadata(Id, NativeMediaOptions.SafeResult(root, key)),
             Response = new() { Id = String(root, "id"), ModelId = request.Model, Timestamp = DateTime.UtcNow, Body = root,
                 Headers = responseHeaders.Where(pair => pair.Value is not null).ToDictionary(pair => pair.Key, pair => pair.Value!, StringComparer.OrdinalIgnoreCase) }
         };
-    }
-
-    private Action<System.Net.Http.Headers.HttpRequestHeaders> Auth()
-    {
-        var key = RequiredKey(credentials, Id);
-        return headers => headers.Authorization = new("Bearer", key);
     }
 
     private static bool IsStrings(JsonElement input) => input.ValueKind == JsonValueKind.Array
