@@ -24,7 +24,7 @@ internal sealed class VoyageAIProvider(IHttpClientFactory clients, IProviderCred
 
     // Voyage has no model-list endpoint; keep the same catalog as the legacy provider.
     private static readonly string[] Models = ["rerank-2.5", "rerank-2.5-lite", "voyage-multimodal-3.5", "voyage-multimodal-3",
-        "voyage-context-3", "voyage-4-large", "voyage-4", "voyage-4-lite", "voyage-3-large", "voyage-3.5", "voyage-3.5-lite",
+        "voyage-context-4", "voyage-context-3", "voyage-4-large", "voyage-4", "voyage-4-lite", "voyage-3-large", "voyage-3.5", "voyage-3.5-lite",
         "voyage-code-3", "voyage-finance-2", "voyage-law-2"];
 
     public IAsyncEnumerable<Model> ListModelsAsync(CancellationToken ct) =>
