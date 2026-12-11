@@ -23,11 +23,15 @@ internal sealed class JinaProvider(IHttpClientFactory clients, IProviderCredenti
     internal const string Id = "jina";
     internal const string SearchClient = "jina-search";
 
+    protected override string ChatEndpointFor(string model) => model == "jina-ocr-v1"
+        ? "https://api.jina.ai/v1/chat/completions" : base.ChatEndpointFor(model);
+
     public override async IAsyncEnumerable<Model> ListModelsAsync([EnumeratorCancellation] CancellationToken ct)
     {
         await Task.CompletedTask;
         ct.ThrowIfCancellationRequested();
         yield return new() { Id = "jina-deepsearch-v1", Name = "jina-deepsearch-v1", OwnedBy = "Jina", Type = "model", Created = 1740787200 };
+        yield return new() { Id = "jina-ocr-v1", Name = "jina-ocr-v1", OwnedBy = "Jina", Type = "model" };
         foreach (var id in new[] { "jina-reranker-v3.5", "jina-reranker-v3", "jina-reranker-m0", "jina-colbert-v2", "jina-reranker-v2-base-multilingual",
             "jina-reranker-v1-tiny-en", "jina-reranker-v1-turbo-en", "jina-reranker-v1-base-en", "jina-colbert-v1-en" })
         {
