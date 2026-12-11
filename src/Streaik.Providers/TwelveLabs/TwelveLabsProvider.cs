@@ -36,12 +36,22 @@ internal sealed class TwelveLabsProvider(IHttpClientFactory clients, IProviderCr
     public async Task<(OpenAIEmbeddingResponse Result, JsonElement Body, Dictionary<string, string?> Headers)> EmbedWithMetadataAsync(
         OpenAIEmbeddingRequest request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
     {
-        var inputType = request.Model switch
+        var defaultInputType = request.Model switch
         {
             "marengo3.0" => "text",
             "marengo3.5" => "multi_input",
             _ => throw new ProviderRequestException("Unsupported TwelveLabs embedding model.")
         };
+        var native = NativeOptionsPayload.Build(request, Id, Json, mediaOptions: true);
+        var inputType = defaultInputType;
+        if (request.Model == "marengo3.0" && native.TryGetValue("input_type", out var requestedType))
+        {
+            if (requestedType.ValueKind != JsonValueKind.String ||
+                requestedType.GetString() is not { } type ||
+                type is not ("text" or "image" or "text_image"))
+                throw new ProviderRequestException("Unsupported TwelveLabs embedding input_type for this model.");
+            inputType = type;
+        }
         if (request.User is not null) throw new ProviderRequestException("TwelveLabs does not support the user field.");
         var encoding = request.EncodingFormat?.ToLowerInvariant() ?? "float";
         if (encoding is not ("float" or "base64")) throw new ProviderRequestException("Expected float or base64 encoding_format.");
@@ -49,11 +59,10 @@ internal sealed class TwelveLabsProvider(IHttpClientFactory clients, IProviderCr
             ? [request.Input] : Array(request.Input).ToArray();
         if (inputs.Length == 0 || inputs.Any(input =>
             input.ValueKind == JsonValueKind.String ? string.IsNullOrEmpty(input.GetString())
-            : inputType != "multi_input" || input.ValueKind != JsonValueKind.Object))
-            throw new ProviderRequestException("TwelveLabs embeddings require nonempty text or Marengo 3.5 multi_input objects.");
+            : inputType is not ("multi_input" or "image" or "text_image") || input.ValueKind != JsonValueKind.Object))
+            throw new ProviderRequestException("TwelveLabs embeddings require nonempty text or a supported native input object.");
 
-        var native = NativeOptionsPayload.Build(request, Id, Json, mediaOptions: true);
-        foreach (var field in new[] { "input", "model", "encoding_format", "dimensions", "user", "text", "multi_input" }.Where(field => field != inputType))
+        foreach (var field in new[] { "input", "model", "encoding_format", "dimensions", "user", "text", "multi_input", "image", "text_image", "audio", "video" }.Where(field => field != inputType))
             native.Remove(field);
         var dimensions = request.Dimensions;
         if (dimensions is null && native.TryGetValue("embedding_dimension", out var dimension))
@@ -64,7 +73,7 @@ internal sealed class TwelveLabsProvider(IHttpClientFactory clients, IProviderCr
         }
         if (dimensions is not null)
         {
-            if (inputType == "text") throw new ProviderRequestException("Marengo 3.0 does not support dimensions.");
+            if (request.Model == "marengo3.0") throw new ProviderRequestException("Marengo 3.0 does not support dimensions.");
             if (dimensions is not (128 or 256 or 512)) throw new ProviderRequestException("Marengo 3.5 dimensions must be 128, 256, or 512.");
             Set(native, "embedding_dimension", dimensions.Value);
         }
@@ -80,16 +89,31 @@ internal sealed class TwelveLabsProvider(IHttpClientFactory clients, IProviderCr
         var batch = inputs.Select(input =>
         {
             var fields = new Dictionary<string, JsonElement>(inputFields, StringComparer.Ordinal);
-            if (input.ValueKind == JsonValueKind.String) Set(fields, "input_text", input);
+            if (input.ValueKind == JsonValueKind.String)
+            {
+                if (inputType == "image") Set(fields, "media_source", new { url = input.GetString() });
+                else Set(fields, "input_text", input);
+            }
             else
             {
                 foreach (var field in input.EnumerateObject()) fields[field.Name] = field.Value;
+            }
+            if (inputType == "multi_input")
+            {
                 var hasText = fields.TryGetValue("input_text", out var text)
                     && text.ValueKind == JsonValueKind.String && !string.IsNullOrEmpty(text.GetString());
                 var hasMedia = fields.TryGetValue("media_sources", out var media)
                     && media.ValueKind == JsonValueKind.Array && media.GetArrayLength() > 0;
                 if (!hasText && !hasMedia)
                     throw new ProviderRequestException("TwelveLabs multi_input requires input_text or media_sources.");
+            }
+            else if (inputType is "image" or "text_image")
+            {
+                if (!fields.TryGetValue("media_source", out var media) || media.ValueKind != JsonValueKind.Object)
+                    throw new ProviderRequestException("TwelveLabs image inputs require a media_source object.");
+                if (inputType == "text_image" && (!fields.TryGetValue("input_text", out var text)
+                    || text.ValueKind != JsonValueKind.String || string.IsNullOrEmpty(text.GetString())))
+                    throw new ProviderRequestException("TwelveLabs text_image inputs require input_text.");
             }
             return fields;
         }).ToArray();
