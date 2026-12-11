@@ -60,11 +60,6 @@ internal sealed partial class SarvamProvider : IStreamingSpeechEventsProvider, I
     private async IAsyncEnumerable<StreamingSpeechPart> StreamSpeechCoreAsync(SpeechPlan plan, string model, string? instructions, bool raw,
         IReadOnlyDictionary<string, string> headers, [EnumeratorCancellation] CancellationToken ct)
     {
-        if (Option(plan.Payload, "output_audio_codec") == "opus" && !plan.Payload.ContainsKey("speech_sample_rate"))
-        {
-            NativeMediaOptions.Set(plan.Payload, "speech_sample_rate", 24000);
-            plan = plan with { Rate = 24000 };
-        }
         using var client = CreateClient();
         using var request = new HttpRequestMessage(HttpMethod.Post, "text-to-speech/stream") { Content = JsonContent.Create(plan.Payload, options: Json) };
         Auth(ApiKey())(request.Headers);
@@ -97,14 +92,15 @@ internal sealed partial class SarvamProvider : IStreamingSpeechEventsProvider, I
         if (string.IsNullOrWhiteSpace(text)) throw new ProviderRequestException("Sarvam requires speech input text.");
         var codec = (format ?? Option(payload, "output_audio_codec") ?? "wav").ToLowerInvariant() switch
         {
-            "audio/wav" or "linear16" => "wav", "audio/mpeg" or "audio/mp3" => "mp3", "audio/opus" or "audio/ogg" or "ogg" => "opus",
-            "audio/flac" => "flac", "audio/aac" => "aac", "audio/basic" or "ulaw" => "mulaw", "pcm16" => "pcm",
+            "audio/wav" => "wav", "audio/mpeg" or "audio/mp3" => "mp3", "audio/opus" or "audio/ogg" or "ogg" => "opus",
+            "audio/flac" => "flac", "audio/aac" => "aac", "audio/basic" or "audio/mulaw" or "ulaw" => "mulaw",
+            "audio/alaw" => "alaw", "audio/pcm" or "pcm" or "pcm16" or "pcm_s16le" => "linear16",
             var value => value
         };
         var mime = codec switch
         {
             "wav" => "audio/wav", "mp3" => "audio/mpeg", "opus" => "audio/opus", "flac" => "audio/flac", "aac" => "audio/aac",
-            "mulaw" or "alaw" => "audio/basic", "pcm" or "pcm_s16le" => "application/octet-stream", _ => "application/octet-stream"
+            "mulaw" => "audio/mulaw", "alaw" => "audio/alaw", "linear16" => "audio/pcm", _ => "application/octet-stream"
         };
         NativeMediaOptions.Set(payload, "model", model);
         NativeMediaOptions.Set(payload, "text", text);
@@ -120,6 +116,8 @@ internal sealed partial class SarvamProvider : IStreamingSpeechEventsProvider, I
                 throw new ProviderRequestException("Sarvam sample rate must be a positive integer.");
             NativeMediaOptions.Set(payload, "speech_sample_rate", (int)sampleRate);
         }
+        if (codec == "opus" && !payload.ContainsKey("speech_sample_rate"))
+            NativeMediaOptions.Set(payload, "speech_sample_rate", 24000);
         var actualRate = payload.GetValueOrDefault("speech_sample_rate");
         return new(payload, mime, actualRate.ValueKind == JsonValueKind.Number && actualRate.TryGetInt32(out var n) ? n : null);
     }
