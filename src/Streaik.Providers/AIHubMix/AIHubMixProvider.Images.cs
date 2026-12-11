@@ -30,8 +30,8 @@ internal sealed partial class AIHubMixProvider : IImageModelRoutingProvider, ISt
 #pragma warning disable CS0618 // Legacy upstream URLs are converted to inline images without credentials.
             if (string.IsNullOrWhiteSpace(image.B64Json) && image.Url is { } url)
             {
-                var format = result.OutputFormat is "jpg" ? "jpeg" : result.OutputFormat;
-                var (data, mime) = await PublicMediaDelivery.DownloadAsync(delivery, url, $"image/{format}", remaining, ct);
+                var formatter = result.OutputFormat is "jpg" ? "jpeg" : result.OutputFormat;
+                var (data, mime) = await PublicMediaDelivery.DownloadAsync(delivery, url, $"image/{formatter}", remaining, ct);
                 if (data.Length == 0 || !mime.StartsWith("image/", StringComparison.OrdinalIgnoreCase))
                     throw new IOException("AIHubMix returned no image content.");
                 image.B64Json = data;
