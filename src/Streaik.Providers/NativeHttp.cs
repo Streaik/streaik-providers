@@ -83,7 +83,37 @@ internal static class NativeHttp
         throw new IOException("The upstream did not send a terminal event.");
     }
 
-    private static HttpRequestMessage Post<T>(string path, T body, Action<HttpRequestHeaders> auth,
+    // Some native APIs use the SSE event name rather than a field in their JSON envelope.
+    internal static async IAsyncEnumerable<(string? Event, string Data)> ReadNamedSseAsync(HttpResponseMessage response,
+        [EnumeratorCancellation] CancellationToken ct)
+    {
+        if (response.Content.Headers.ContentType?.MediaType != "text/event-stream")
+            throw new HttpRequestException("Expected an upstream event stream.");
+        await using var stream = await response.Content.ReadAsStreamAsync(ct);
+        using var reader = new StreamReader(stream);
+        var data = new List<string>();
+        string? name = null;
+        var size = 0;
+        while (await reader.ReadLineAsync(ct) is { } line)
+        {
+            if (line.StartsWith("event:", StringComparison.Ordinal)) name = line[6..].TrimStart(' ');
+            else if (line.StartsWith("data:", StringComparison.Ordinal))
+            {
+                if ((size += line.Length) > 16 * 1024 * 1024) throw new IOException("Upstream event exceeds the size limit.");
+                data.Add(line[5..].TrimStart(' '));
+            }
+            else if (line.Length == 0)
+            {
+                if (data.Count > 0) yield return (name, string.Join('\n', data));
+                data.Clear();
+                size = 0;
+                name = null;
+            }
+        }
+        if (data.Count > 0) yield return (name, string.Join('\n', data));
+    }
+
+    internal static HttpRequestMessage Post<T>(string path, T body, Action<HttpRequestHeaders> auth,
         IReadOnlyDictionary<string, string> headers, JsonSerializerOptions json, string accept)
     {
         var request = new HttpRequestMessage(HttpMethod.Post, path) { Content = JsonContent.Create(body, options: json) };
