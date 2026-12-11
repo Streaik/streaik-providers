@@ -27,7 +27,8 @@ internal sealed partial class InfercomProvider(IHttpClientFactory clients, IProv
     internal const string Id = "infercom";
     private readonly BearerTextEndpoints _text = new(clients, credentials, Id, defaultAnthropicVersion: "2023-06-01");
     private readonly CompatibleTranscriptionEndpoints _transcription = new(clients, credentials, Id, "audio/transcriptions",
-        includeResponseMetadata: true, batchResponseFormat: null, sanitizeResponseMetadata: true);
+        includeResponseMetadata: true, batchResponseFormat: null, translationPath: "audio/translations",
+        sanitizeResponseMetadata: true, translationSupportsStreaming: true);
 
     internal static bool UsesResponsesForChat(string model)
         => model.Contains("MiniMax-M2.5", StringComparison.OrdinalIgnoreCase) || model.Contains("gpt-oss-120b", StringComparison.OrdinalIgnoreCase);
@@ -56,11 +57,15 @@ internal sealed partial class InfercomProvider(IHttpClientFactory clients, IProv
             var region = String(Property(item, "sn_metadata"), "region");
             var name = String(item, "name") ?? id;
             var type = String(item, "type");
-            yield return new() { Id = id, Name = string.IsNullOrWhiteSpace(region) ? name : $"{name} ({region})",
+            var model = new Model { Id = id, Name = string.IsNullOrWhiteSpace(region) ? name : $"{name} ({region})",
                 OwnedBy = String(item, "owned_by") ?? "Infercom", Description = String(item, "description"),
                 Type = type is null or "model" ? IsTranscriptionModel(id) ? "transcription" : "language" : type,
                 ContextWindow = Integer(item, "context_length"), MaxTokens = Integer(item, "max_completion_tokens"),
                 Created = ProviderModelJson.ReadCreated(item), Pricing = ProviderPrices.ReadPair(Property(item, "pricing"), "prompt", "completion") };
+            yield return model;
+            if (id.Equals("Whisper-Large-v3", StringComparison.OrdinalIgnoreCase) && seen.Add(id + "/translate"))
+                yield return new() { Id = id + "/translate", Name = model.Name + " Translate to English", Type = "transcription",
+                    Tags = ["translate"], OwnedBy = model.OwnedBy, Pricing = model.Pricing };
         }
     }
 

@@ -13,7 +13,7 @@ namespace Streaik.Providers;
 internal sealed class CompatibleTranscriptionEndpoints(IHttpClientFactory clients, IProviderCredentials credentials, string id,
     string path = "v1/audio/transcriptions", string? batchOnlyModel = null, bool includeResponseMetadata = false,
     string? batchResponseFormat = "verbose_json", string? translationPath = null, bool parseSubRip = false, bool sanitizeResponseMetadata = false,
-    bool encodeNestedMultipart = false)
+    bool encodeNestedMultipart = false, bool translationSupportsStreaming = false)
 {
     private const int MaxAudioBytes = 25 * 1024 * 1024;
     private static readonly HashSet<string> Controls = new(StringComparer.OrdinalIgnoreCase) { "model", "file", "stream" };
@@ -199,7 +199,7 @@ internal sealed class CompatibleTranscriptionEndpoints(IHttpClientFactory client
     private (string Endpoint, string Model) Route(string model) => IsTranslation(model)
         ? (translationPath!, model[..^"/translate".Length]) : (path, model);
 
-    private bool IsBatchOnly(string model) => IsTranslation(model)
+    private bool IsBatchOnly(string model) => IsTranslation(model) && !translationSupportsStreaming
         || batchOnlyModel is not null && model.Equals(batchOnlyModel, StringComparison.OrdinalIgnoreCase);
 
     private static string TranscriptText(JsonElement body) => String(body, "text")
