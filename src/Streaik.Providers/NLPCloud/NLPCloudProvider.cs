@@ -21,7 +21,7 @@ public static class NLPCloudRegistration
 }
 
 internal sealed partial class NLPCloudProvider(IHttpClientFactory clients, IProviderCredentials credentials)
-    : IChatCompletionsProvider, IModelListingProvider, INativeChatOptionsProvider, IChatAudioRoutingProvider, ISpeechProvider, ITranscriptionProvider
+    : IChatCompletionsProvider, IModelListingProvider, INativeChatOptionsProvider, IChatAudioRoutingProvider, ISpeechProvider, ITranscriptionProvider, IEmbeddingMetadataProvider
 {
     internal const string Id = "nlpcloud", Assets = "nlpcloud-assets";
     private const string Speech = "speech-t5", Asr = "whisper/asr", Translation = "nllb-200-3-3b/translate-to/";
@@ -46,6 +46,7 @@ internal sealed partial class NLPCloudProvider(IHttpClientFactory clients, IProv
                 yield return Model(model + "/" + task, model + " " + definition.Name);
         yield return Model(Speech, Speech, "speech");
         yield return Model(Asr, "whisper", "transcription");
+        yield return Model("paraphrase-multilingual-mpnet-base-v2", "paraphrase-multilingual-mpnet-base-v2", "embedding");
         foreach (var (code, name) in TranslationLanguages) yield return Model(Translation + code, "nllb-200-3-3b Translate to " + name);
         await Task.CompletedTask;
     }
