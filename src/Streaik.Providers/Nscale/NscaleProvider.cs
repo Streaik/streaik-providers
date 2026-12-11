@@ -2,6 +2,8 @@ using System.Runtime.CompilerServices;
 using System.Text.Json;
 using Microsoft.Extensions.DependencyInjection;
 using Streaik.OpenAI.Models;
+using Streaik.Responses;
+using Streaik.Responses.Streaming;
 using static Streaik.Providers.MediaHttp;
 
 namespace Streaik.Providers;
@@ -16,9 +18,17 @@ public static class NscaleProviderRegistration
 }
 
 internal sealed class NscaleProvider(IHttpClientFactory clients, IProviderCredentials credentials)
-    : CompatibleChatProvider(clients, credentials, Id, "v1/"), INativeChatOptionsProvider, IEmbeddingMetadataProvider, IImageModelRoutingProvider
+    : CompatibleChatProvider(clients, credentials, Id, "v1/"), INativeChatOptionsProvider, IEmbeddingMetadataProvider, IImageModelRoutingProvider,
+        IResponsesProvider
 {
     internal const string Id = "nscale";
+    private readonly BearerTextEndpoints text = new(clients, credentials, Id, prefix: "v1/");
+
+    public Task<ResponseResult> CreateResponseAsync(ResponseRequest request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
+        => text.CreateResponseAsync(request, headers, ct);
+
+    public IAsyncEnumerable<ResponseStreamPart> StreamResponseAsync(ResponseRequest request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
+        => text.StreamResponseAsync(request, headers, ct);
 
     public override async IAsyncEnumerable<Model> ListModelsAsync([EnumeratorCancellation] CancellationToken ct)
     {
@@ -62,7 +72,8 @@ internal sealed class NscaleProvider(IHttpClientFactory clients, IProviderCreden
         OpenAIEmbeddingRequest request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
     {
         using var client = CreateClient();
-        var (body, upstream) = await NativeHttp.PostJsonAsync(client, "v1/embeddings", request, Bearer(ApiKey()), headers, Json, ct);
+        var (body, upstream) = await NativeHttp.PostJsonAsync(client, "v1/embeddings", NativeOptionsPayload.Build(request, Id, Json),
+            Bearer(ApiKey()), headers, Json, ct);
         return (body.Deserialize<OpenAIEmbeddingResponse>(Json) ?? throw new JsonException("Missing embeddings."), body,
             NativeHttp.SafeResponseMetadataHeaders(upstream));
     }
