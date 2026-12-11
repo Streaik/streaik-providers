@@ -58,12 +58,28 @@ internal sealed partial class AIHordeProvider
         if (String(submission, "id") is not { Length: > 0 } id || id is "." or "..")
             throw new JsonException("AI Horde did not return an image job ID.");
         var pathId = Uri.EscapeDataString(id);
-        while (true)
+        var pending = true;
+        try
         {
-            var check = await NativeHttp.GetAsync<JsonElement>(client, $"generate/check/{pathId}", Auth, token);
-            if (Property(check, "faulted").ValueKind == JsonValueKind.True) throw new IOException("AI Horde image generation failed.");
-            if (Property(check, "done").ValueKind == JsonValueKind.True) break;
-            await Task.Delay(TimeSpan.FromSeconds(2), token);
+            while (true)
+            {
+                var check = await NativeHttp.GetAsync<JsonElement>(client, $"generate/check/{pathId}", Auth, token);
+                if (Property(check, "faulted").ValueKind == JsonValueKind.True)
+                {
+                    pending = false;
+                    throw new IOException("AI Horde image generation failed.");
+                }
+                if (Property(check, "done").ValueKind == JsonValueKind.True)
+                {
+                    pending = false;
+                    break;
+                }
+                await Task.Delay(TimeSpan.FromSeconds(2), token);
+            }
+        }
+        finally
+        {
+            if (pending) await CancelImageAsync(client, pathId, Auth);
         }
         var status = await NativeHttp.GetAsync<JsonElement>(client, $"generate/status/{pathId}", Auth, token);
         if (Property(status, "faulted").ValueKind == JsonValueKind.True) throw new IOException("AI Horde image generation failed.");
@@ -86,6 +102,20 @@ internal sealed partial class AIHordeProvider
         var extensions = new Dictionary<string, JsonElement> { ["providerMetadata"] = JsonSerializer.SerializeToElement(new Dictionary<string, JsonElement> { [Id] = status }) };
         if (warnAspect) extensions["warnings"] = JsonSerializer.SerializeToElement(new[] { new { type = "unsupported", feature = "aspectRatio" } });
         return new() { Created = DateTimeOffset.UtcNow.ToUnixTimeSeconds(), Data = data, OutputFormat = format, Size = size, AdditionalProperties = extensions };
+    }
+
+    private static async Task CancelImageAsync(HttpClient client, string pathId, Action<HttpRequestHeaders> auth)
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        try
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Delete, $"generate/status/{pathId}");
+            auth(request.Headers);
+            using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeout.Token);
+        }
+        catch (Exception error) when (error is HttpRequestException or IOException or OperationCanceledException)
+        {
+        }
     }
 
     private static JsonObject ImagePayload(string prompt, int? n, string? size, Dictionary<string, JsonElement>? extras,
