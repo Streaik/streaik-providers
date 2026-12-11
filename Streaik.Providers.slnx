@@ -1,0 +1,13 @@
+<Solution>
+  <Project Path="src/Streaik.Providers/Streaik.Providers.csproj" />
+
+  <Folder Name="/Dependencies/">
+    <Project Path="../streaik-catalog/src/Streaik.Catalog/Streaik.Catalog.csproj" />
+    <Project Path="../streaik-openai/src/Streaik.OpenAI/Streaik.OpenAI.csproj" />
+    <Project Path="../streaik-chat-completions/src/Streaik.ChatCompletions/Streaik.ChatCompletions.csproj" />
+    <Project Path="../streaik-responses/src/Streaik.Responses/Streaik.Responses.csproj" />
+    <Project Path="../streaik-messages/src/Streaik.Messages/Streaik.Messages.csproj" />
+    <Project Path="../streaik-interactions/src/Streaik.Interactions/Streaik.Interactions.csproj" />
+    <Project Path="../streaik-vercel/src/Streaik.Vercel/Streaik.Vercel.csproj" />
+  </Folder>
+</Solution>

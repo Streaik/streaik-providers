@@ -3,7 +3,7 @@
   <ItemGroup>
     <EmbeddedResource Include="Echo/EchoFixture.webm" />
     <InternalsVisibleTo Include="Streaik.Gateway" />
-    <PackageReference Include="Microsoft.Extensions.Http" Version="11.0.0" />
+    <PackageReference Include="Microsoft.Extensions.Http" Version="11.0.1" />
     <ProjectReference Include="../../../streaik-catalog/src/Streaik.Catalog/Streaik.Catalog.csproj" />
     <ProjectReference Include="../../../streaik-openai/src/Streaik.OpenAI/Streaik.OpenAI.csproj" />
     <ProjectReference Include="../../../streaik-chat-completions/src/Streaik.ChatCompletions/Streaik.ChatCompletions.csproj" />
