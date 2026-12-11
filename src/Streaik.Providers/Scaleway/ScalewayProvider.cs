@@ -37,7 +37,8 @@ internal sealed class ScalewayProvider(IHttpClientFactory clients, IProviderCred
             {
                 var name when IsTranscriptionModel(name) => "transcription",
                 var name when name.Contains("rerank", StringComparison.OrdinalIgnoreCase) => "reranking",
-                var name when name.Contains("embed", StringComparison.OrdinalIgnoreCase) => "embedding",
+                var name when name.Contains("embed", StringComparison.OrdinalIgnoreCase)
+                    || name.Equals("bge-multilingual-gemma2", StringComparison.OrdinalIgnoreCase) => "embedding",
                 _ => "language"
             };
             yield return model;
