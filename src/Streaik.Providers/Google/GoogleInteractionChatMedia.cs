@@ -1,4 +1,5 @@
 using System.Buffers.Text;
+using System.Buffers.Binary;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using static Streaik.Providers.MediaHttp;
@@ -88,6 +89,48 @@ internal sealed partial class GoogleGeminiProvider
         return Convert.FromBase64String(data);
     }
 
+    // The card stores one playable payload. For raw telephony/PCM audio, its WAV
+    // projection is reversible, so replay can restore Google's original codec.
+    private static (string Mime, string Data, string? Codec) ReplayChatMedia(string type, string? mime, string data, JsonElement part)
+    {
+        var bytes = ChatMediaBytes(part);
+        if (type == "audio")
+        {
+            mime = AudioMime(mime);
+            if (mime is "audio/l16" or "audio/alaw" or "audio/mulaw")
+            {
+                var (wave, format) = PlayableGoogleAudio(bytes, part, reversible: true);
+                return (format, Convert.ToBase64String(wave), ReferenceEquals(wave, bytes) ? null : mime);
+            }
+        }
+        else if (type == "video")
+        {
+            if ((mime ??= "video/mp4") is not ("video/mp4" or "video/webm" or "video/mpeg" or "video/mpg" or "video/mov"
+                or "video/avi" or "video/x-flv" or "video/wmv" or "video/3gpp" or "video/jpeg2000")) throw InvalidChatMedia();
+        }
+        else if (string.IsNullOrEmpty(mime)) throw InvalidChatMedia();
+        return (mime, data, null);
+    }
+
+    private static bool TryRestoreChatMedia(string data, string? codec, out string restored)
+    {
+        restored = data;
+        if (!Base64.IsValid(data, out var length) || length == 0 || length > InlineLimit) return false;
+        if (codec is null) return true;
+        var wave = Convert.FromBase64String(data);
+        if (wave.Length <= 44 || !wave.AsSpan(0, 4).SequenceEqual("RIFF"u8) || !wave.AsSpan(36, 4).SequenceEqual("data"u8)) return false;
+        var pcm = wave.AsSpan(44);
+        if (codec == "audio/l16") { restored = Convert.ToBase64String(pcm); return true; }
+        if (codec is not ("audio/alaw" or "audio/mulaw") || pcm.Length % 2 != 0) return false;
+        var aLaw = codec == "audio/alaw";
+        var codes = Enumerable.Range(0, 256).ToDictionary(code => ReplayG711Sample(code, aLaw), code => (byte)code);
+        var bytes = new byte[pcm.Length / 2];
+        for (var index = 0; index < bytes.Length; index++)
+            if (!codes.TryGetValue(BinaryPrimitives.ReadInt16LittleEndian(pcm[(index * 2)..]), out bytes[index])) return false;
+        restored = Convert.ToBase64String(bytes);
+        return true;
+    }
+
     private static string AudioMime(string? mime) => mime?.Split(';', 2)[0].Trim().ToLowerInvariant() switch
     {
         null or "audio/l16" => "audio/l16",
@@ -98,7 +141,7 @@ internal sealed partial class GoogleGeminiProvider
         _ => throw InvalidChatMedia()
     };
 
-    private static (byte[] Bytes, string Mime) PlayableGoogleAudio(byte[] bytes, JsonElement part)
+    private static (byte[] Bytes, string Mime) PlayableGoogleAudio(byte[] bytes, JsonElement part, bool reversible = false)
     {
         if (bytes.Length >= 12 && bytes.AsSpan(0, 4).SequenceEqual("RIFF"u8) && bytes.AsSpan(8, 4).SequenceEqual("WAVE"u8))
             return (bytes, "audio/wav");
@@ -113,7 +156,7 @@ internal sealed partial class GoogleGeminiProvider
             var pcm = new byte[bytes.Length * 2];
             for (var i = 0; i < bytes.Length; i++)
             {
-                var sample = DecodeG711(bytes[i], mime == "audio/alaw");
+                var sample = reversible ? ReplayG711Sample(bytes[i], mime == "audio/alaw") : DecodeG711(bytes[i], mime == "audio/alaw");
                 pcm[i * 2] = (byte)sample;
                 pcm[i * 2 + 1] = (byte)(sample >> 8);
             }
@@ -132,6 +175,10 @@ internal sealed partial class GoogleGeminiProvider
                 ? number : fallback;
         }
     }
+
+    // µ-law has two zero codes. A one-LSB distinction preserves the original byte
+    // without storing a second payload, and is inaudible at 16-bit playback depth.
+    private static int ReplayG711Sample(int code, bool aLaw) => !aLaw && code == 127 ? -1 : DecodeG711(code, aLaw);
 
     private static int DecodeG711(int value, bool aLaw)
     {

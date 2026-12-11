@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -8,16 +9,17 @@ namespace Streaik.Providers;
 internal sealed partial class GoogleGeminiProvider
 {
     internal const string InteractionReplayKey = "googleInteractionsReplay";
+    internal const string InteractionReplayMediaKey = "googleInteractionsReplayMedia";
+    private const string MediaSlot = "streaik_replay_media";
 
     private sealed class InteractionChatSteps
     {
         private readonly SortedDictionary<int, JsonObject> steps = [];
         private readonly Dictionary<int, StringBuilder> arguments = [];
-        private readonly Dictionary<int, StringBuilder> text = [];
-        private readonly Dictionary<int, JsonArray> summaries = [];
-        private readonly Dictionary<int, JsonArray> images = [];
-        private readonly Dictionary<(int Index, string Type), List<JsonElement>> mediaChunks = [];
+        private readonly Dictionary<int, List<OutputContent>> content = [];
         private long mediaChars;
+
+        private sealed record OutputContent(JsonObject Part, StringBuilder? Text = null, List<JsonElement>? Fragments = null);
 
         public void Observe(JsonElement item, string? type)
         {
@@ -25,47 +27,57 @@ internal sealed partial class GoogleGeminiProvider
             if ((type is "step.start" or "step.stop") && Property(item, "step") is { ValueKind: JsonValueKind.Object } step)
             {
                 if (!steps.TryGetValue(index, out var current)) steps[index] = (JsonObject)Copy(step)!;
-                else foreach (var field in step.EnumerateObject()) current[field.Name] = Copy(field.Value);
+                else MergeStep(current, step);
             }
             if (type != "step.delta") return;
             var delta = Property(item, "delta");
-            switch (String(delta, "type"))
+            var kind = String(delta, "type");
+            switch (kind)
             {
-                case "function_call" or "tool_search_call" or "mcp_server_tool_call" or "arguments_delta" when steps.TryGetValue(index, out var call):
-                    if (String(delta, "signature") is { Length: > 0 } signature) call["signature"] = signature;
-                    var args = Property(delta, "arguments");
-                    if (args.ValueKind == JsonValueKind.Object) call["arguments"] = Copy(args);
-                    if (args.ValueKind == JsonValueKind.String) Buffer(arguments, index).Append(args.GetString());
-                    break;
-                case "tool_search_result" or "mcp_server_tool_result" when steps.TryGetValue(index, out var result):
-                    if (String(delta, "signature") is { Length: > 0 } resultSignature) result["signature"] = resultSignature;
-                    if (Property(delta, "result") is { ValueKind: not (JsonValueKind.Undefined or JsonValueKind.Null) } payload)
-                        result["result"] = Copy(payload);
+                case "arguments_delta" when String(delta, "arguments") is { } args:
+                    if (!arguments.TryGetValue(index, out var buffer)) arguments[index] = buffer = new();
+                    buffer.Append(args);
                     break;
                 case "thought_signature" when String(delta, "signature") is { Length: > 0 } thoughtSignature:
                     Step(index, "thought")["signature"] = thoughtSignature;
                     break;
-                case "thought_summary" when Property(delta, "content") is { ValueKind: JsonValueKind.Object } content:
-                    Step(index, "thought");
-                    if (!summaries.TryGetValue(index, out var summary)) summaries[index] = summary = [];
-                    summary.Add(Copy(content));
+                case "thought_summary" when Property(delta, "content") is { ValueKind: JsonValueKind.Object } summary:
+                    var thought = Step(index, "thought");
+                    if (thought["summary"] is not JsonArray summaries) thought["summary"] = summaries = [];
+                    summaries.Add(Copy(summary));
                     break;
                 case "text" when String(delta, "text") is { Length: > 0 } chunk:
-                    Step(index, "model_output");
-                    Buffer(text, index).Append(chunk);
+                    var parts = Content(index);
+                    if (parts.LastOrDefault()?.Text is not { } text)
+                        parts.Add(new(new JsonObject { ["type"] = "text" }, text = new()));
+                    text.Append(chunk);
                     break;
-                case "image":
-                    Step(index, "model_output");
-                    if (!images.TryGetValue(index, out var media)) images[index] = media = [];
-                    media.Add(Copy(delta));
+                case "image" or "document":
+                    Content(index).Add(new((JsonObject)Copy(delta)!));
+                    break;
+                case "text_annotation_delta" or "image_annotation_delta":
+                    var target = Content(index).LastOrDefault(entry => (string?)entry.Part["type"] == (kind == "text_annotation_delta" ? "text" : "image"));
+                    var part = target?.Part ?? (Step(index, "model_output")["content"] as JsonArray)?.OfType<JsonObject>()
+                        .LastOrDefault(entry => (string?)entry["type"] == (kind == "text_annotation_delta" ? "text" : "image"));
+                    if (part is not null && Copy(Property(delta, "annotations")) is JsonArray annotations)
+                        AppendAnnotations(part, annotations);
                     break;
                 case "audio" or "video" when String(delta, "data") is { Length: > 0 } data:
                     mediaChars += data.Length;
                     if (mediaChars > InlineLimit * 4L / 3 + 8) throw InvalidChatMedia();
-                    Step(index, "model_output");
-                    var key = (index, String(delta, "type")!);
-                    if (!mediaChunks.TryGetValue(key, out var fragments)) mediaChunks[key] = fragments = [];
+                    var media = Content(index);
+                    var previous = media.FindLast(entry => (string?)entry.Part["type"] == kind);
+                    if (previous?.Fragments is not { } fragments)
+                        media.Add(new(new JsonObject { ["type"] = kind }, Fragments: fragments = []));
                     fragments.Add(delta);
+                    break;
+                case "audio" or "video":
+                    Content(index).Add(new((JsonObject)Copy(delta)!));
+                    break;
+                default:
+                    // Native tool deltas carry step fields, not content. Keep the start's IDs and
+                    // copy the remaining provider fields, including signatures and rich results.
+                    if (kind == "function_call" || IsInternalToolStep(kind)) MergeStep(Step(index, kind!), delta);
                     break;
             }
         }
@@ -73,96 +85,144 @@ internal sealed partial class GoogleGeminiProvider
         public JsonElement[] Complete(JsonElement result)
         {
             var terminal = Array(Property(result, "steps")).ToArray();
-            var positions = terminal.Select((step, index) => (Key: Key(step), Index: index)).GroupBy(entry => entry.Key)
-                .ToDictionary(group => group.Key, group => new Queue<int>(group.Select(entry => entry.Index)));
-            var matched = new Dictionary<int, int>();
             var observed = steps.ToArray();
-            var projected = new JsonElement[observed.Length];
-            for (var i = 0; i < observed.Length; i++)
-            {
-                var (index, step) = observed[i];
-                var canonical = default(JsonElement);
-                var key = Key(JsonSerializer.SerializeToElement(step, Json));
-                if (positions.TryGetValue(key, out var candidates) && candidates.TryDequeue(out var position))
+            foreach (var (index, step) in observed)
+                if (content.TryGetValue(index, out var parts))
                 {
-                    canonical = terminal[position];
-                    matched.Add(position, i);
-                    foreach (var field in canonical.EnumerateObject())
-                        if (field.Value.ValueKind != JsonValueKind.Null)
-                        {
-                            if (field.NameEquals("content") && step["content"] is JsonArray prior && Copy(field.Value) is JsonArray final)
-                                step["content"] = MergeContent(final, prior);
-                            else step[field.Name] = Copy(field.Value);
-                        }
+                    var streamed = new JsonArray(parts.Select(entry =>
+                    {
+                        if (entry.Fragments is { } fragments) return JoinChatMedia((string)entry.Part["type"]!, fragments);
+                        if (entry.Text is { } text) entry.Part["text"] = text.ToString();
+                        return entry.Part;
+                    }).ToArray<JsonNode?>());
+                    step["content"] = step["content"] is JsonArray prior ? MergeContent(prior, streamed) : streamed;
                 }
+
+            var merged = new List<JsonElement>();
+            var cursor = 0;
+            var unmatched = new List<JsonElement>();
+            foreach (var canonical in terminal)
+            {
+                var best = -1;
+                var score = 0;
+                for (var i = cursor; i < observed.Length; i++)
+                {
+                    var candidate = MatchStep(observed[i].Value, canonical);
+                    if (candidate > score) { best = i; score = candidate; }
+                }
+                if (best < 0) { unmatched.Add(canonical); continue; }
+                while (cursor < best) merged.Add(Finish(observed[cursor++]));
+                merged.AddRange(unmatched);
+                unmatched.Clear();
+                merged.Add(Finish(observed[cursor++], canonical));
+            }
+            while (cursor < observed.Length) merged.Add(Finish(observed[cursor++]));
+            merged.AddRange(unmatched);
+            return merged.ToArray();
+
+            JsonElement Finish(KeyValuePair<int, JsonObject> entry, JsonElement canonical = default)
+            {
+                var (index, step) = entry;
+                if (canonical.ValueKind == JsonValueKind.Object) MergeStep(step, canonical);
                 // Deltas are the full arguments, not a suffix of the JSON at step.start.
-                // Use a non-empty final object when present, otherwise rebuild from the deltas.
                 var finalArgs = Property(canonical, "arguments");
                 if (arguments.TryGetValue(index, out var args) && args.Length > 0
                     && (finalArgs.ValueKind != JsonValueKind.Object || !finalArgs.EnumerateObject().Any()))
                     step["arguments"] = ParseArguments(args.ToString());
-                if (summaries.TryGetValue(index, out var summary) && step["summary"] is not JsonArray { Count: > 0 }) step["summary"] = summary;
-                var output = step["content"] as JsonArray;
-                if (text.TryGetValue(index, out var content) && (output is null || !output.Any(part => HasContent(part, "text"))))
-                {
-                    output ??= [];
-                    output.Insert(0, TextPart(content.ToString()));
-                }
-                if (images.TryGetValue(index, out var media)) output = MergeContent(output ?? [], media);
-                foreach (var type in new[] { "audio", "video" })
-                {
-                    if (!mediaChunks.TryGetValue((index, type), out var fragments)
-                        || output?.Any(part => HasInlineContent(part, type)) == true) continue;
-                    output ??= [];
-                    // A URI-only snapshot cannot replace the inline bytes requested by chat.
-                    for (var partIndex = output.Count - 1; partIndex >= 0; partIndex--)
-                        if (HasContent(output[partIndex], type)) output.RemoveAt(partIndex);
-                    output.Add(JoinChatMedia(type, fragments));
-                }
-                if (output is not null && output.Parent is null) step["content"] = output;
-                projected[i] = JsonSerializer.SerializeToElement(step, Json);
+                return JsonSerializer.SerializeToElement(step, Json);
             }
+        }
 
-            if (matched.Count == observed.Length)
-                return terminal.Select((step, index) => matched.TryGetValue(index, out var i) ? projected[i] : step).ToArray();
-            // A sparse completion must not discard already assembled steps. Insert any terminal-only
-            // steps before their next known neighbor, leaving other streamed steps in index order.
-            var merged = projected.ToList();
-            for (var i = 0; i < terminal.Length; i++)
-            {
-                if (matched.ContainsKey(i)) continue;
-                var next = i + 1;
-                while (next < terminal.Length && !matched.ContainsKey(next)) next++;
-                if (next < terminal.Length) merged.Insert(merged.IndexOf(projected[matched[next]]), terminal[i]);
-                else merged.Add(terminal[i]);
-            }
-            return merged.ToArray();
-
-            static (string? Type, string? CallId) Key(JsonElement step) => (String(step, "type"), String(step, "id") ?? String(step, "call_id"));
+        private static int MatchStep(JsonObject observed, JsonElement canonical)
+        {
+            if ((string?)observed["type"] != String(canonical, "type")) return 0;
+            var id = String(canonical, "id") ?? String(canonical, "call_id");
+            var observedId = (string?)observed["id"] ?? (string?)observed["call_id"];
+            if (id is not null && observedId is not null) return id == observedId ? 3 : 0;
+            if (String(canonical, "signature") is { } signature && (string?)observed["signature"] is { } observedSignature)
+                return signature == observedSignature ? 3 : 0;
+            if (observed["content"] is JsonArray { Count: > 0 } parts && Copy(Property(canonical, "content")) is JsonArray { Count: > 0 } final)
+                return final.Any(part => parts.Any(prior => SameBlock(part, prior))) ? 2 : 0;
+            return 1;
         }
 
         private JsonObject Step(int index, string type)
             => steps.TryGetValue(index, out var step) ? step : steps[index] = new JsonObject { ["type"] = type };
 
-        private static StringBuilder Buffer(Dictionary<int, StringBuilder> buffers, int index)
-            => buffers.TryGetValue(index, out var buffer) ? buffer : buffers[index] = new();
-
-        // Snapshots may repeat a modality or omit it entirely. Prefer the richer snapshot for a
-        // modality that it actually carries, otherwise retain the assembled deltas for that step.
-        private static JsonArray MergeContent(JsonArray preferred, JsonArray fallback)
+        private List<OutputContent> Content(int index)
         {
-            foreach (var type in new[] { "text", "image", "audio", "video" })
-                if (!preferred.Any(part => HasContent(part, type)))
-                    foreach (var part in fallback.Where(part => HasContent(part, type))) preferred.Add(part!.DeepClone());
-            return preferred;
+            Step(index, "model_output");
+            return content.TryGetValue(index, out var parts) ? parts : content[index] = [];
         }
 
-        private static bool HasContent(JsonNode? part, string type) => part is JsonObject obj && (string?)obj["type"] == type
-            && (type == "text" ? (string?)obj["text"] is { Length: > 0 }
-                : (string?)obj["data"] is { Length: > 0 } || (string?)obj["uri"] is { Length: > 0 });
+        private static void MergeStep(JsonObject step, JsonElement snapshot)
+        {
+            foreach (var field in snapshot.EnumerateObject())
+            {
+                if (field.Value.ValueKind == JsonValueKind.Null) continue;
+                var value = Copy(field.Value);
+                step[field.Name] = field.Name is "content" or "summary" && value is JsonArray final && step[field.Name] is JsonArray prior
+                    ? MergeContent(final, prior) : value;
+            }
+        }
 
-        private static bool HasInlineContent(JsonNode? part, string type) => part is JsonObject obj
-            && (string?)obj["type"] == type && (string?)obj["data"] is { Length: > 0 };
+        // A terminal snapshot can be sparse even within a modality. Align individual content
+        // blocks, retaining any unmatched deltas before their next known neighbor.
+        private static JsonArray MergeContent(JsonArray preferred, JsonArray fallback)
+        {
+            // SSE has no content index for adjacent text deltas. When the final output
+            // supplies the same text in distinct blocks, use its original boundaries.
+            if (preferred.Count > 1 && fallback is [JsonObject single] && (string?)single["type"] == "text"
+                && preferred.All(part => part is JsonObject field && (string?)field["type"] == "text")
+                && string.Concat(preferred.Select(part => (string?)part?["text"])) == (string?)single["text"])
+                return preferred;
+            var merged = new JsonArray();
+            var next = 0;
+            foreach (var current in preferred)
+            {
+                var match = next;
+                while (match < fallback.Count && !SameBlock(current, fallback[match])) match++;
+                if (match == fallback.Count || current is not JsonObject final || fallback[match] is not JsonObject prior)
+                {
+                    merged.Add(current?.DeepClone());
+                    continue;
+                }
+                while (next < match) merged.Add(fallback[next++]?.DeepClone());
+                next++;
+                var block = (JsonObject)prior.DeepClone();
+                foreach (var (key, value) in final)
+                {
+                    if (value is null && block.ContainsKey(key)) continue;
+                    if (key == "text" && (string?)block[key] is { } text && (string?)value is { } terminal && text.Length > terminal.Length) continue;
+                    if (key == "annotations" && value is JsonArray annotations) AppendAnnotations(block, annotations);
+                    else block[key] = value?.DeepClone();
+                }
+                merged.Add(block);
+            }
+            while (next < fallback.Count) merged.Add(fallback[next++]?.DeepClone());
+            return merged;
+        }
+
+        private static bool SameBlock(JsonNode? first, JsonNode? second)
+        {
+            if (first is not JsonObject a || second is not JsonObject b || (string?)a["type"] != (string?)b["type"]) return false;
+            if ((string?)a["type"] == "text")
+            {
+                var x = (string?)a["text"] ?? "";
+                var y = (string?)b["text"] ?? "";
+                return x.StartsWith(y, StringComparison.Ordinal) || y.StartsWith(x, StringComparison.Ordinal);
+            }
+            if (a["data"] is not null && b["data"] is not null) return JsonNode.DeepEquals(a["data"], b["data"]);
+            if (a["uri"] is not null && b["uri"] is not null) return JsonNode.DeepEquals(a["uri"], b["uri"]);
+            return (string?)a["type"] is "audio" or "video" || JsonNode.DeepEquals(a, b);
+        }
+
+        private static void AppendAnnotations(JsonObject block, JsonArray annotations)
+        {
+            if (block["annotations"] is not JsonArray values) block["annotations"] = values = [];
+            foreach (var annotation in annotations)
+                if (!values.Any(value => JsonNode.DeepEquals(value, annotation))) values.Add(annotation?.DeepClone());
+        }
     }
 
     private static Dictionary<string, JsonElement>? CaptureInteractionReplay(string model, JsonElement[] steps)
@@ -171,20 +231,75 @@ internal sealed partial class GoogleGeminiProvider
         // or replay a partial signed turn without its media. Explicit media input is independent.
         if (steps.Any(step => String(step, "type") == "model_output"
             && Array(Property(step, "content")).Any(part => String(part, "type") is "image" or "audio" or "video"))) return null;
-        var replay = steps.Where(step => String(step, "type") is "thought" or "model_output" or "function_call"
-            || IsInternalToolStep(String(step, "type"))).ToArray();
+        var replay = steps.Where(IsReplayStep).ToArray();
         if (!replay.Any(step => String(step, "type") == "thought" || IsInternalToolStep(String(step, "type")))
-            && !replay.Skip(1).Any(step => String(step, "type") == "model_output"))
+            && replay.Length < 2)
             return null;
         return new() { [InteractionReplayKey] = JsonSerializer.SerializeToElement(new { model, steps = replay }, Json) };
     }
 
-    private static bool IsInternalToolStep(string? type) => type is "tool_search_call" or "tool_search_result"
-        or "mcp_server_tool_call" or "mcp_server_tool_result";
+    private static Dictionary<string, JsonElement>? CaptureInteractionReplay(string model, JsonElement[] steps, out JsonElement? media)
+    {
+        media = null;
+        var replay = new JsonArray();
+        var files = new List<object>();
+        var hasMedia = false;
+        long length = 0;
+        foreach (var step in steps.Where(IsReplayStep))
+        {
+            var native = (JsonObject)Copy(step)!;
+            if (String(step, "type") == "model_output" && native["content"] is JsonArray output)
+            {
+                foreach (var part in output.OfType<JsonObject>())
+                {
+                    var type = (string?)part["type"];
+                    if (type is not ("image" or "audio" or "video" or "document") || (string?)part["data"] is not { Length: > 0 } data) continue;
+                    if ((length += data.Length) > InlineLimit * 4L / 3 + 8) throw InvalidChatMedia();
+                    var mime = (string?)part["mime_type"];
+                    string? codec = null;
+                    if (type != "image")
+                    {
+                        var projection = ReplayChatMedia(type, mime, data, JsonSerializer.SerializeToElement(part, Json));
+                        (mime, data, codec) = projection;
+                        files.Add(new { type, mediaType = mime, data });
+                    }
+                    if (mime is null) throw InvalidChatMedia();
+                    var slot = new JsonObject { ["mime_type"] = mime, ["digest"] = MediaDigest(data) };
+                    if (codec is not null) slot["codec"] = codec;
+                    part[MediaSlot] = slot;
+                    part.Remove("data");
+                    hasMedia = true;
+                }
+            }
+            replay.Add(native);
+        }
+        if (files.Count > 0) media = JsonSerializer.SerializeToElement(files, Json);
+        if (!hasMedia && replay.Count == 0) return null;
+        return new() { [InteractionReplayKey] = JsonSerializer.SerializeToElement(new { model, steps = replay, media = hasMedia }, Json) };
+    }
+
+    private static bool IsReplayStep(JsonElement step) => String(step, "type") is "thought" or "model_output" or "function_call"
+        || IsInternalToolStep(String(step, "type"));
+
+    internal static bool HasReplayMedia(JsonElement snapshot) => Property(snapshot, "media").ValueKind == JsonValueKind.True;
+
+    private static string MediaDigest(string data) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(data)));
+
+    private static bool IsInternalToolStep(string? type) => type is
+        "tool_search_call" or "tool_search_result" or "mcp_server_tool_call" or "mcp_server_tool_result"
+        or "google_search_call" or "google_search_result" or "google_maps_call" or "google_maps_result"
+        or "file_search_call" or "file_search_result" or "url_context_call" or "url_context_result"
+        or "code_execution_call" or "code_execution_result" or "processing_call" or "processing_result";
 
     // A returned snapshot supplies native thought steps and boundaries, never extra client calls or results.
     // The original UI message and its checked approvals still own the text and function call arguments.
-    private static List<JsonNode>? TryReplayInteractionRound(JsonElement snapshot, string model, JsonArray output, List<JsonObject> calls)
+    private static List<JsonNode>? TryReplayInteractionRound(JsonElement snapshot, string model, JsonArray output, List<JsonObject> calls, JsonElement media)
+    {
+        try { return ReadReplayInteractionRound(snapshot, model, output, calls, media); }
+        catch (InvalidOperationException) { return null; } // JSON fields from saved conversations are untrusted.
+    }
+
+    private static List<JsonNode>? ReadReplayInteractionRound(JsonElement snapshot, string model, JsonArray output, List<JsonObject> calls, JsonElement media)
     {
         if (String(snapshot, "model") != model || Property(snapshot, "steps") is not { ValueKind: JsonValueKind.Array } steps
             || output.Any(part => (string?)part?["type"] != "text")) return null;
@@ -192,42 +307,62 @@ internal sealed partial class GoogleGeminiProvider
         var text = new StringBuilder();
         var callIndex = 0;
         var internalCalls = new HashSet<(string Type, string Id)>();
+        var payloads = Array(media).ToLookup(part => String(part, "type"), StringComparer.Ordinal)
+            .ToDictionary(group => group.Key ?? "", group => new Queue<JsonElement>(group), StringComparer.Ordinal);
         foreach (var step in Array(steps))
         {
-            switch (String(step, "type"))
+            var type = String(step, "type");
+            switch (type)
             {
                 case "thought":
                     replay.Add(Copy(step)!);
                     break;
-                case "tool_search_call" or "mcp_server_tool_call":
-                    if (String(step, "id") is not { Length: > 0 } id || String(step, "signature") is not { Length: > 0 }
-                        || !internalCalls.Add((String(step, "type")!, id))) return null;
+                case not null when IsInternalToolStep(type) && type.EndsWith("_call", StringComparison.Ordinal):
+                    if (String(step, "id") is not { Length: > 0 } id || !internalCalls.Add((type, id))
+                        || type == "tool_search_call" && String(step, "signature") is not { Length: > 0 }) return null;
                     replay.Add(Copy(step)!);
                     break;
-                case "tool_search_result" or "mcp_server_tool_result":
-                    var callType = String(step, "type") == "tool_search_result" ? "tool_search_call" : "mcp_server_tool_call";
-                    if (String(step, "call_id") is not { Length: > 0 } callId || String(step, "signature") is not { Length: > 0 }
-                        || !internalCalls.Remove((callType, callId))) return null;
+                case not null when IsInternalToolStep(type) && type.EndsWith("_result", StringComparison.Ordinal):
+                    var callType = type[..^7] + "_call";
+                    if (String(step, "call_id") is not { Length: > 0 } callId || !internalCalls.Remove((callType, callId))
+                        || type == "tool_search_result" && String(step, "signature") is not { Length: > 0 }) return null;
                     replay.Add(Copy(step)!);
                     break;
-                case "model_output" when Property(step, "content") is { ValueKind: JsonValueKind.Array } content:
-                    foreach (var part in Array(content))
+                case "model_output":
+                    var native = (JsonObject)Copy(step)!;
+                    if (native["content"] is JsonArray content)
+                    foreach (var part in content)
                     {
-                        if (String(part, "type") != "text" || String(part, "text") is not { } value) return null;
-                        text.Append(value);
+                        if (part is not JsonObject block) return null;
+                        switch ((string?)block["type"])
+                        {
+                            case "text" when (string?)block["text"] is { } value: text.Append(value); break;
+                            case "image" or "audio" or "video" or "document" when block[MediaSlot] is JsonObject slot:
+                                var kind = (string)block["type"]!;
+                                if (!HasReplayMedia(snapshot) || !payloads.TryGetValue(kind, out var queue) || !queue.TryDequeue(out var payload)
+                                    || String(payload, "mime_type") != (string?)slot["mime_type"] || String(payload, "data") is not { Length: > 0 } data
+                                    || data.Length > InlineLimit * 4L / 3 + 8 || MediaDigest(data) != (string?)slot["digest"]
+                                    || !TryRestoreChatMedia(data, (string?)slot["codec"], out var restored)) return null;
+                                block.Remove(MediaSlot);
+                                block["data"] = restored;
+                                break;
+                            case "image" or "audio" or "video" or "document" when block["data"] is null && (string?)block["uri"] is { Length: > 0 }: break;
+                            default: return null;
+                        }
                     }
-                    replay.Add(Copy(step)!);
+                    replay.Add(native);
                     break;
                 case "function_call" when callIndex < calls.Count:
                     var call = calls[callIndex++];
                     if (String(step, "id") != (string?)call["id"] || String(step, "name") != (string?)call["name"]
                         || String(step, "signature") != (string?)call["signature"]
                         || !JsonNode.DeepEquals(call["arguments"], Property(step, "arguments") is { ValueKind: JsonValueKind.Object } args ? Copy(args) : new JsonObject())) return null;
-                    replay.Add(call);
+                    replay.Add(Copy(step)!);
                     break;
                 default: return null;
             }
         }
-        return callIndex == calls.Count && text.ToString() == string.Concat(output.Select(part => (string?)part?["text"])) ? replay : null;
+        return callIndex == calls.Count && payloads.Values.All(queue => queue.Count == 0)
+            && text.ToString() == string.Concat(output.Select(part => (string?)part?["text"])) ? replay : null;
     }
 }

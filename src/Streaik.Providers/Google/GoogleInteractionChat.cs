@@ -14,17 +14,17 @@ internal sealed partial class GoogleGeminiProvider : IChatBridgeProvider
 {
     public IChatCompletionsProvider ChatBridge => new InteractionBridge(this);
 
-    internal IChatCompletionsProvider InteractionChat(JsonElement? options, IReadOnlyList<InteractionMcpServerTool>? mcp = null)
-        => new InteractionBridge(this, options, mcp);
+    internal IChatCompletionsProvider InteractionChat(JsonElement? options, IReadOnlyList<InteractionMcpServerTool>? mcp = null, bool replayMedia = false)
+        => new InteractionBridge(this, options, mcp, replayMedia);
 
     private sealed class InteractionBridge(GoogleGeminiProvider provider, JsonElement? options = null,
-        IReadOnlyList<InteractionMcpServerTool>? mcp = null) : IChatCompletionsProvider
+        IReadOnlyList<InteractionMcpServerTool>? mcp = null, bool replayMedia = false) : IChatCompletionsProvider
     {
         public Task<ChatCompletion> CompleteChatAsync(ChatCompletionOptions request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
             => provider.CompleteInteractionChatAsync(request, ct, options, mcp);
 
         public IAsyncEnumerable<ChatCompletionUpdate> StreamChatAsync(ChatCompletionOptions request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
-            => provider.StreamInteractionChatAsync(request, request.StreamOptions?.IncludeUsage != false, ct, options, mcp);
+            => provider.StreamInteractionChatAsync(request, request.StreamOptions?.IncludeUsage != false, ct, options, mcp, replayMedia);
     }
 
     public override Task<ChatCompletion> CompleteChatAsync(ChatCompletionOptions request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
@@ -65,7 +65,7 @@ internal sealed partial class GoogleGeminiProvider : IChatBridgeProvider
 
     internal async IAsyncEnumerable<ChatCompletionUpdate> StreamInteractionChatAsync(ChatCompletionOptions request, bool includeUsage,
         [EnumeratorCancellation] CancellationToken ct, JsonElement? nativeOptions = null,
-        IReadOnlyList<InteractionMcpServerTool>? mcp = null)
+        IReadOnlyList<InteractionMcpServerTool>? mcp = null, bool replayMedia = false)
     {
         var body = ChatInteraction(request, true, nativeOptions, mcp);
         var completionId = "chatcmpl-" + Guid.NewGuid().ToString("N");
@@ -110,14 +110,19 @@ internal sealed partial class GoogleGeminiProvider : IChatBridgeProvider
                 }
             }
             result = await WaitForChatAsync(result, id, body.Store == true, ct);
-            if (ChatText(result) is { } full && full.StartsWith(accumulated.ToString(), StringComparison.Ordinal) && full.Length > accumulated.Length)
-                yield return Chunk(full[accumulated.Length..]);
             var steps = streamSteps.Complete(result);
+            if ((ChatText(steps) ?? ChatText(result)) is { } full && full.StartsWith(accumulated.ToString(), StringComparison.Ordinal) && full.Length > accumulated.Length)
+                yield return Chunk(full[accumulated.Length..]);
             var images = ChatImages(steps, result);
             if (images is { } generated)
                 yield return new ChatCompletionUpdate { Id = completionId, Created = created, Model = request.Model,
                     Choices = [new() { Index = 0, Delta = new() { Role = "assistant", AdditionalProperties = new() { ["images"] = generated } } }] };
-            var media = ChatMedia(steps, result);
+            var replayable = replayMedia && body.Store == false;
+            Dictionary<string, JsonElement>? replay = null;
+            JsonElement? media = null;
+            if (replayable)
+                replay = CaptureInteractionReplay(request.Model, steps, out media);
+            media ??= ChatMedia(steps, result);
             if (media is { } files)
                 yield return new ChatCompletionUpdate { Id = completionId, Created = created, Model = request.Model,
                     Choices = [new() { Index = 0, Delta = new() { Role = "assistant", AdditionalProperties = new() { [InteractionMediaKey] = files } } }] };
@@ -131,7 +136,7 @@ internal sealed partial class GoogleGeminiProvider : IChatBridgeProvider
             }
             yield return new ChatCompletionUpdate { Id = completionId, Created = created, Model = request.Model,
                 Choices = [new() { Index = 0, Delta = new(), FinishReason = FinishReason(result, calls.Count) }],
-                AdditionalProperties = body.Store == false && images is null && media is null ? CaptureInteractionReplay(request.Model, steps) : null };
+                AdditionalProperties = replay ?? (body.Store == false && images is null && media is null ? CaptureInteractionReplay(request.Model, steps) : null) };
             if (includeUsage && (ParseInteractionUsage(Property(result, "usage")) ?? usageFromStream) is { } usage)
                 yield return new ChatCompletionUpdate { Id = completionId, Created = created, Model = request.Model, Usage = usage };
         }
@@ -252,12 +257,15 @@ internal sealed partial class GoogleGeminiProvider : IChatBridgeProvider
                         if (signature is not null) next["signature"] = signature;
                         calls.Add(next);
                     }
-                    if (!isAgent && TryReplayInteractionRound(Property(message, InteractionReplayKey), request.Model, output, calls) is { } replay)
+                    var snapshot = Property(message, InteractionReplayKey);
+                    if (!isAgent && TryReplayInteractionRound(snapshot, request.Model, output, calls, Property(message, InteractionReplayMediaKey)) is { } replay)
                     {
                         foreach (var step in replay) steps.Add(step);
                     }
                     else
                     {
+                        if (!isAgent && String(snapshot, "model") == request.Model && HasReplayMedia(snapshot))
+                            throw new ProviderRequestException("Google generated media history is missing or does not match the saved interaction.", 422);
                         AddStep("model_output", output);
                         foreach (var call in calls) steps.Add(call);
                     }
@@ -383,7 +391,12 @@ internal sealed partial class GoogleGeminiProvider : IChatBridgeProvider
 
     private static ProviderRequestException UnsupportedTool() => new("Google compatible chat requires standard function tools with JSON object arguments.", 422);
     private static IEnumerable<JsonElement> FunctionSteps(JsonElement result) => Array(Property(result, "steps")).Where(x => String(x, "type") == "function_call");
-    private static string? ChatText(JsonElement result) => string.Concat(OutputParts(result).Where(x => String(x, "type") == "text").Select(x => String(x, "text")))
+    private static string? ChatText(JsonElement result) => ChatTextParts(OutputParts(result));
+
+    private static string? ChatText(IEnumerable<JsonElement> steps) => ChatTextParts(steps.Where(step => String(step, "type") == "model_output")
+        .SelectMany(step => Array(Property(step, "content"))));
+
+    private static string? ChatTextParts(IEnumerable<JsonElement> parts) => string.Concat(parts.Where(x => String(x, "type") == "text").Select(x => String(x, "text")))
         is { Length: > 0 } text ? text : null;
 
     private static JsonElement? ChatImages(IEnumerable<JsonElement> steps, JsonElement result)
