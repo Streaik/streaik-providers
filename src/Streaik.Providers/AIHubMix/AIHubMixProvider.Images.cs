@@ -17,7 +17,12 @@ internal sealed partial class AIHubMixProvider : IImageModelRoutingProvider, ISt
     {
         using var client = CreateClient();
         var (body, _) = await NativeHttp.PostJsonAsync(client, ImagePath, ImagePayload(request, stream: false), Bearer(ApiKey()), headers, Json, ct);
-        var result = CompatibleImageGeneration.ReadResult(body, Id, request.OutputFormat ?? "png");
+        return await ReadImagesAsync(body, request.OutputFormat, ct);
+    }
+
+    private async Task<OpenAIImagesResponse> ReadImagesAsync(JsonElement body, string? format, CancellationToken ct)
+    {
+        var result = CompatibleImageGeneration.ReadResult(body, Id, format ?? "png");
         using var delivery = CreateClient(Assets);
         var remaining = ImageLimit;
         foreach (var image in result.Data!)
@@ -48,11 +53,29 @@ internal sealed partial class AIHubMixProvider : IImageModelRoutingProvider, ISt
             part => String(part, "type") is "image_generation.completed" or "error", ct)) yield return part;
     }
 
-    public Task<OpenAIImagesResponse> EditImageAsync(OpenAIImageEditRequest request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
-        => throw new ProviderRequestException("AIHubMix does not support an image editing endpoint.", 422);
+    public async Task<OpenAIImagesResponse> EditImageAsync(OpenAIImageEditRequest request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
+    {
+        var fields = NativeOptionsPayload.Build(request, Id, Json);
+        foreach (var name in fields.Keys.Where(name => name.Equals("image", StringComparison.OrdinalIgnoreCase)
+            || name.Equals("image[]", StringComparison.OrdinalIgnoreCase) || name.Equals("images", StringComparison.OrdinalIgnoreCase)
+            || name.Equals("mask", StringComparison.OrdinalIgnoreCase) || name.Equals("mask[]", StringComparison.OrdinalIgnoreCase)
+            || name.Equals("stream", StringComparison.OrdinalIgnoreCase) || name.Equals("partial_images", StringComparison.OrdinalIgnoreCase)
+            || name.Equals("response_format", StringComparison.OrdinalIgnoreCase)).ToArray())
+            fields.Remove(name);
+
+        using var form = new MultipartFormDataContent();
+        AddFields(form, ToObject(fields));
+        foreach (var file in request.ImageFiles ?? []) AddFile(form, "image", file);
+        foreach (var image in request.Images ?? []) AddDataImage(form, "image", image.ImageUrl);
+        if (request.MaskFile is { } mask) AddFile(form, "mask", mask);
+        else if (request.Mask is { } reference) AddDataImage(form, "mask", reference.ImageUrl);
+        using var client = CreateClient();
+        var body = await JsonAsync<JsonElement>(client, HttpMethod.Post, "images/edits", form, "Bearer", ApiKey(), headers, ct);
+        return await ReadImagesAsync(body, request.OutputFormat, ct);
+    }
 
     public IAsyncEnumerable<JsonElement> StreamImagesAsync(OpenAIImageEditRequest request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
-        => throw new ProviderRequestException("AIHubMix does not support an image editing endpoint.", 422);
+        => CompatibleImageGeneration.CompleteBatchAsync(EditImageAsync(request, headers, ct), edit: true, ct);
 
     private static Dictionary<string, JsonElement> ImagePayload(OpenAIImageGenerationRequest request, bool stream)
     {
