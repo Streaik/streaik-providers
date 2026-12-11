@@ -53,7 +53,7 @@ internal sealed partial class BrowserUseProvider
         if (texts.Count == 0 && files.Count != 0) texts.Add("Use the attached files.");
         var task = string.Join("\n\n", instructions.Concat(texts));
 
-        var options = ReadNativeOptions(request.AdditionalProperties);
+        var options = NativeMediaOptions.ReadFlat(Id, request.AdditionalProperties, Reserved);
         var session = Replay(items);
         if (options.Keys.Any(name => name.Replace("_", "", StringComparison.Ordinal).Equals("sessionId", StringComparison.OrdinalIgnoreCase)))
             throw new ProviderRequestException("Browser Use sessionId is set by replaying the protected session receipt.", 422);
@@ -76,17 +76,6 @@ internal sealed partial class BrowserUseProvider
                 throw new ProviderRequestException("Browser Use attachments exceed 50 MiB total.", 422);
             files.Add(file);
         }
-    }
-
-    private static Dictionary<string, JsonElement> ReadNativeOptions(Dictionary<string, JsonElement>? extras)
-    {
-        if (extras?.TryGetValue("providerMetadata", out var metadata) == true)
-        {
-            if (metadata.ValueKind != JsonValueKind.Object) throw new ProviderRequestException("providerMetadata must be an object.", 422);
-            if (metadata.TryGetProperty(Id, out var scoped) && !extras.ContainsKey(Id))
-                extras = new(extras) { [Id] = scoped };
-        }
-        return NativeMediaOptions.Read(Id, extras, Reserved);
     }
 
     private BrowserUseSession? Replay(IEnumerable<ResponseInputItem>? items)

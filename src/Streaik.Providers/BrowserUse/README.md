@@ -4,23 +4,19 @@ Register with `AddBrowserUse()`. Use `browseruse/agent` for the project's defaul
 
 ## Native options
 
-For Vercel Chat use `providerMetadata.browseruse`. For Responses, Messages, and Chat Completions, send `providerOptions.browseruse`, a `browseruse` object, `providerMetadata.browseruse`, or native extension properties. JSON values and field names inside the options are preserved, including explicit nulls, unknown fields, and empty objects; the [V4 API](https://docs.browser-use.com/cloud/api-v4/runs/create-run.md) validates them. For example:
+On `/api/chat`, put options directly in `providerMetadata.browseruse`. On `/v1/responses`, `/v1/messages`, and `/v1/chat/completions`, send native options as top-level request properties, without a wrapper. JSON values and field names are preserved, including explicit nulls, unknown fields, and empty objects; the [V4 API](https://docs.browser-use.com/cloud/api-v4/runs/create-run.md) validates them. For example, on `/v1/responses`:
 
 ```json
 {
   "model": "browseruse/bu-4.0",
   "input": "Summarize the public report",
-  "providerOptions": {
-    "browseruse": {
-      "modelParams": {},
-      "browserSettings": { "record": false },
-      "maxCostUsd": "0.30",
-      "outputSchema": {
-        "type": "object",
-        "properties": { "summary": { "type": "string" } },
-        "required": ["summary"]
-      }
-    }
+  "modelParams": {},
+  "browserSettings": { "record": false },
+  "maxCostUsd": "0.30",
+  "outputSchema": {
+    "type": "object",
+    "properties": { "summary": { "type": "string" } },
+    "required": ["summary"]
   }
 }
 ```

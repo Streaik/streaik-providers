@@ -16,12 +16,23 @@ internal static class NativeMediaOptions
         IReadOnlySet<string> reserved)
         => Read(id, options?.TryGetValue(id, out var native) == true ? new Dictionary<string, JsonElement> { [id] = native } : null, reserved);
 
-    internal static Dictionary<string, JsonElement> Read(string id, IReadOnlyDictionary<string, JsonElement>? options,
+    internal static Dictionary<string, JsonElement> ReadFlat(string id, IReadOnlyDictionary<string, JsonElement>? options,
         IReadOnlySet<string> reserved)
     {
         var result = new Dictionary<string, JsonElement>(StringComparer.Ordinal);
         if (options is not null)
-            foreach (var (name, value) in options) Add(name, value);
+            foreach (var (name, value) in options)
+                if (CanForward(id, reserved, name)) result[name] = value;
+        return result;
+    }
+
+    private static bool CanForward(string id, IReadOnlySet<string> reserved, string name)
+        => !TransportFields.Contains(name) && !reserved.Contains(name) && !name.Equals(id, StringComparison.OrdinalIgnoreCase);
+
+    internal static Dictionary<string, JsonElement> Read(string id, IReadOnlyDictionary<string, JsonElement>? options,
+        IReadOnlySet<string> reserved)
+    {
+        var result = ReadFlat(id, options, reserved);
         if (options?.TryGetValue(id, out var scoped) == true) Merge(scoped);
         if (options?.TryGetValue("providerOptions", out var envelope) == true)
         {
@@ -30,16 +41,11 @@ internal static class NativeMediaOptions
         }
         return result;
 
-        void Add(string name, JsonElement value)
-        {
-            if (!TransportFields.Contains(name) && !reserved.Contains(name) && !name.Equals(id, StringComparison.OrdinalIgnoreCase))
-                result[name] = value;
-        }
-
         void Merge(JsonElement value)
         {
             if (value.ValueKind != JsonValueKind.Object) throw new ProviderRequestException($"{id} options must be an object.");
-            foreach (var property in value.EnumerateObject()) Add(property.Name, property.Value);
+            foreach (var property in value.EnumerateObject())
+                if (CanForward(id, reserved, property.Name)) result[property.Name] = property.Value;
         }
     }
 
