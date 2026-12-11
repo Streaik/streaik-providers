@@ -15,7 +15,7 @@ internal sealed partial class GoogleGeminiProvider(IHttpClientFactory clients, I
 {
     private readonly ILogger<GoogleGeminiProvider> _logger = logger;
 
-    internal static bool IsLiveTranscriptionModel(string model) => model == "gemini-3.5-transcribe-live";
+    internal static bool IsLiveTranscriptionModel(string model) => model is "gemini-3.5-transcribe-live" or "gemini-transcribe-live-1";
 
     internal static bool IsLiveModel(string model) => model.StartsWith("gemini-", StringComparison.Ordinal) && !model.Contains('/')
         && (model.Contains("-live", StringComparison.Ordinal) || model.Contains("-native-audio", StringComparison.Ordinal));

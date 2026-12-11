@@ -62,7 +62,13 @@ internal sealed partial class GoogleGeminiProvider
         await foreach (var model in source.WithCancellation(ct))
         {
             if (model.Id is "gemini-omni-flash-preview" or "lyria-3-pro-preview" or "lyria-realtime-exp" or "aqa") continue;
-            if (IsLiveTranscriptionModel(model.Id)) model.Type = "transcription";
+            if (IsLiveTranscriptionModel(model.Id) || GoogleModelIds.IsBatchTranscription(model.Id))
+            {
+                model.Type = "transcription";
+                var tags = (model.Tags ?? []).Where(tag => !tag.Equals("realtime", StringComparison.OrdinalIgnoreCase)).ToList();
+                if (IsLiveTranscriptionModel(model.Id)) tags.Add("realtime");
+                model.Tags = tags.Count == 0 ? null : tags.ToArray();
+            }
             if (model.Id == GenieModel)
             {
                 model.Type = "language";
@@ -155,7 +161,7 @@ internal sealed partial class GoogleGeminiProvider
     private static string GoogleModelType(string id, JsonElement entry)
     {
         if (GoogleModelIds.IsAgent(id)) return "language";
-        if (IsLiveTranscriptionModel(id)) return "transcription";
+        if (IsLiveTranscriptionModel(id) || GoogleModelIds.IsBatchTranscription(id)) return "transcription";
         if (IsLiveModel(id)) return "audio";
         var methods = Array(Property(entry, "supportedGenerationMethods")).Where(x => x.ValueKind == JsonValueKind.String).Select(x => x.GetString()).ToHashSet();
         if (id.StartsWith("gemini-decision-", StringComparison.OrdinalIgnoreCase)) return "decision";
@@ -178,6 +184,8 @@ internal sealed partial class GoogleGeminiProvider
 
 internal static class GoogleModelIds
 {
+    internal static bool IsBatchTranscription(string model) => model is "gemini-transcribe-1" or "gemini-3.5-transcribe";
+
     internal static bool IsSpeech(string model) => model.Contains("-tts", StringComparison.OrdinalIgnoreCase);
 
     internal static bool IsOmni(string model) => model.Contains("-omni-", StringComparison.OrdinalIgnoreCase);

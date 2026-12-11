@@ -197,6 +197,7 @@ internal sealed partial class GoogleGeminiProvider : IEmbeddingsProvider, IImage
         var native = NormalizeModel(model);
         if (IsLiveTranscriptionModel(native)) throw new ProviderRequestException("This Google transcription model requires a Real-time session.", 422);
         if (!mediaType.StartsWith("audio/", StringComparison.OrdinalIgnoreCase)) throw new ProviderRequestException("Gemini transcription requires audio.", 422);
+        if (GoogleModelIds.IsBatchTranscription(native)) return await TranscribeDedicatedAsync(native, audio, mediaType, language, options, ct);
         var prompt = "Generate a transcript of the speech. Do not include any other text.";
         if (!string.IsNullOrWhiteSpace(language)) prompt += " The expected spoken language is " + language + ".";
         if (options?.TryGetValue("prompt", out var hint) == true && hint.ValueKind == JsonValueKind.String) prompt += " Context: " + hint.GetString();
