@@ -61,11 +61,10 @@ internal sealed class NomicProvider(IHttpClientFactory clients, IProviderCredent
         if (image)
         {
             if (request.Dimensions is not null) throw new ProviderRequestException("Nomic image embeddings do not support dimensions.");
-            if (inputs.Any(input => !Uri.TryCreate(input, UriKind.Absolute, out var url)
-                || url.Scheme is not ("http" or "https") || !string.IsNullOrEmpty(url.UserInfo)))
-                throw new ProviderRequestException("Nomic image embeddings require HTTP(S) image URLs.");
+            var inline = inputs[0].StartsWith("data:", StringComparison.OrdinalIgnoreCase);
+            if (inputs.Any(input => input.StartsWith("data:", StringComparison.OrdinalIgnoreCase) != inline))
+                throw new ProviderRequestException("Nomic image embeddings require either image URLs or inline images, not both.");
             var fields = new List<KeyValuePair<string, string>> { new("model", request.Model) };
-            foreach (var input in inputs) fields.Add(new("urls", input));
             foreach (var (name, value) in payload)
             {
                 if (value.ValueKind == JsonValueKind.Array)
@@ -74,7 +73,29 @@ internal sealed class NomicProvider(IHttpClientFactory clients, IProviderCredent
                 }
                 else fields.Add(new(name, FormValue(value)));
             }
-            using var form = new FormUrlEncodedContent(fields);
+            HttpContent form;
+            if (inline)
+            {
+                var images = inputs.Select(ReadImage).ToArray();
+                var multipart = new MultipartFormDataContent();
+                foreach (var (name, value) in fields) multipart.Add(new StringContent(value), name);
+                foreach (var (bytes, mediaType) in images)
+                {
+                    var content = new ByteArrayContent(bytes);
+                    content.Headers.ContentType = new(mediaType);
+                    multipart.Add(content, "images", $"image.{mediaType[6..]}");
+                }
+                form = multipart;
+            }
+            else
+            {
+                if (inputs.Any(input => !Uri.TryCreate(input, UriKind.Absolute, out var url)
+                    || url.Scheme is not ("http" or "https") || !string.IsNullOrEmpty(url.UserInfo)))
+                    throw new ProviderRequestException("Nomic image embeddings require HTTP(S) image URLs or inline images.");
+                foreach (var input in inputs) fields.Add(new("urls", input));
+                form = new FormUrlEncodedContent(fields);
+            }
+            using var ownedForm = form;
             using var response = await SendAsync(client, HttpMethod.Post, "v1/embedding/image", form, "Bearer", key, headers, ct);
             body = await NativeHttp.ReadAsync<JsonElement>(response, Json, ct);
             upstream = NativeHttp.SafeResponseMetadataHeaders(response).ToDictionary(x => x.Key, x => (string?)x.Value);
@@ -98,6 +119,24 @@ internal sealed class NomicProvider(IHttpClientFactory clients, IProviderCredent
         return (new() { Model = String(body, "model") ?? request.Model, Data = data,
             Usage = usage.ValueKind == JsonValueKind.Object ? usage.Deserialize<OpenAIEmbeddingUsage>(Json)! : new() },
             image ? NativeMediaOptions.SafeMediaResult(body, key, inputs) : body, NativeHttp.SafeResponseMetadataHeaders(upstream));
+    }
+
+    private static (byte[] Bytes, string MediaType) ReadImage(string input)
+    {
+        var comma = input.IndexOf(',');
+        var mediaType = comma < 0 ? "" : input[..comma].ToLowerInvariant() switch
+        {
+            "data:image/png;base64" => "image/png",
+            "data:image/jpeg;base64" => "image/jpeg",
+            "data:image/webp;base64" => "image/webp",
+            _ => ""
+        };
+        if (mediaType.Length == 0) throw new ProviderRequestException("Nomic inline images must be base64 PNG, JPEG, or WebP data URLs.");
+        byte[] bytes;
+        try { bytes = Convert.FromBase64String(input[(comma + 1)..]); }
+        catch (FormatException) { throw new ProviderRequestException("Nomic inline image data must be valid base64."); }
+        if (bytes.Length == 0) throw new ProviderRequestException("Nomic inline images must not be empty.");
+        return (bytes, mediaType);
     }
 
     private static string FormValue(JsonElement value) => value.ValueKind switch
