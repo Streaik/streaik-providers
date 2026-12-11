@@ -125,7 +125,8 @@ internal sealed partial class AIHordeProvider
         if (images.Count > 0)
         {
             body["source_image"] = images[0];
-            body["source_processing"] = mask is null ? "img2img" : "inpainting";
+            if (!body.ContainsKey("source_processing"))
+                body["source_processing"] = mask is null ? "img2img" : "inpainting";
             if (mask is not null) body["source_mask"] = mask;
             if (images.Count > 1)
                 body["extra_source_images"] = new JsonArray(images.Skip(1).Select(image => (JsonNode)new JsonObject { ["image"] = image, ["strength"] = 1 }).ToArray());
