@@ -122,6 +122,7 @@ internal sealed partial class GoogleGeminiProvider : IEmbeddingsProvider, IImage
         if (request.Speed is not (null or 1)) throw new ProviderRequestException("Gemini speech does not support an explicit speed multiplier.", 422);
         var modelAndVoice = request.Model.Split(':', 2);
         var model = NormalizeModel(modelAndVoice[0]);
+        if (GoogleModelIds.IsLyria(model)) return await GenerateLyriaAsync(model, request, nativeFormat, ct);
         var voice = modelAndVoice.Length == 2 ? modelAndVoice[1] : request.Voice;
         var output = request.ResponseFormat?.ToLowerInvariant();
         if (output is not (null or "pcm" or "wav")) throw new ProviderRequestException("Gemini speech supports pcm or wav on compatible routes.", 422);
@@ -159,6 +160,36 @@ internal sealed partial class GoogleGeminiProvider : IEmbeddingsProvider, IImage
         var message = new HttpResponseMessage(System.Net.HttpStatusCode.OK) { Content = new ByteArrayContent(bytes) };
         message.Content.Headers.ContentType = MediaTypeHeaderValue.TryParse(mime, out var type) ? type : new("audio/L16");
         return message;
+    }
+
+    private async Task<HttpResponseMessage> GenerateLyriaAsync(string model, AudioSpeechRequest request, JsonElement? nativeFormat, CancellationToken ct)
+    {
+        var format = request.ResponseFormat?.ToLowerInvariant();
+        if (format is not (null or "mp3") && !(format == "wav" && model == GoogleModelIds.Lyria35))
+            throw new ProviderRequestException(model == GoogleModelIds.Lyria35 ? "Lyria 3.5 supports mp3 or wav." : "Lyria 3 Clip supports mp3.", 422);
+        if (nativeFormat is not null && model != GoogleModelIds.Lyria35)
+            throw new ProviderRequestException("Lyria 3 Clip uses the default MP3 output format.", 422);
+        var body = new JsonObject { ["model"] = model, ["input"] = string.IsNullOrWhiteSpace(request.Instructions)
+            ? request.Input : request.Instructions + "\n\n" + request.Input, ["store"] = false };
+        if (nativeFormat is { } native) body["response_format"] = Copy(native);
+        else if (format == "wav") body["response_format"] = new JsonObject { ["type"] = "audio", ["mime_type"] = "audio/wav" };
+        var result = await RunInteractionAsync(body, ct);
+        var audio = OutputParts(result).LastOrDefault(part => String(part, "type") == "audio" && String(part, "data") is { Length: > 0 });
+        var data = String(audio, "data") ?? throw new JsonException("Google did not return Lyria audio.");
+        if (data.Length > (InlineLimit + 2) / 3 * 4) throw new JsonException("Lyria audio exceeds the inline audio limit.");
+        var bytes = Convert.FromBase64String(data);
+        if (bytes.Length is 0 or > InlineLimit) throw new JsonException("Invalid Lyria audio output length.");
+        var mime = String(audio, "mime_type") switch
+        {
+            "audio/mp3" or "audio/mpeg" => "audio/mpeg",
+            "audio/wav" or "audio/x-wav" => "audio/wav",
+            null => bytes.Length >= 12 && bytes.AsSpan(0, 4).SequenceEqual("RIFF"u8) && bytes.AsSpan(8, 4).SequenceEqual("WAVE"u8)
+                ? "audio/wav" : "audio/mpeg",
+            _ => throw new JsonException("Google returned an unsupported Lyria audio format.")
+        };
+        var response = new HttpResponseMessage(System.Net.HttpStatusCode.OK) { Content = new ByteArrayContent(bytes) };
+        response.Content.Headers.ContentType = new MediaTypeHeaderValue(mime);
+        return response;
     }
 
     private static JsonNode? StructuredSpeechInput(string input)

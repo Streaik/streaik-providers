@@ -26,12 +26,20 @@ internal sealed partial class GoogleGeminiProvider(IHttpClientFactory clients, I
         RealtimeOptions.ValidateNativeConfig(request.SessionConfig);
         var native = model.StartsWith("models/", StringComparison.Ordinal) ? model : "models/" + model;
         if (native[7..] == GenieModel) return await CreateWorldTokenAsync(request, ct);
-        if (!IsLiveModel(native[7..]))
+        var robotics = native[7..] == GoogleModelIds.RoboticsStreaming;
+        if (!robotics && !IsLiveModel(native[7..]))
             throw new ProviderRequestException("Use a Gemini Live model.", 400);
         var payload = RealtimeOptions.Read(request, "google");
         if (!payload.TryGetPropertyValue("bidiGenerateContentSetup", out var setup)) payload["bidiGenerateContentSetup"] = setup = new JsonObject();
         if (setup is not JsonObject live) throw new ProviderRequestException("Gemini Live setup must be an object.", 400);
         live["model"] = native;
+        if (robotics)
+        {
+            if (live["generationConfig"] is null) live["generationConfig"] = new JsonObject();
+            if (live["generationConfig"] is not JsonObject generation)
+                throw new ProviderRequestException("Gemini Live generationConfig must be an object.", 400);
+            generation["responseModalities"] = new JsonArray(JsonValue.Create("TEXT"));
+        }
         var now = DateTimeOffset.UtcNow;
         payload["uses"] ??= 1;
         payload["expireTime"] ??= now.AddMinutes(15).ToString("O", CultureInfo.InvariantCulture);
@@ -42,7 +50,7 @@ internal sealed partial class GoogleGeminiProvider(IHttpClientFactory clients, I
         var key = ApiKey();
         using var client = CreateClient();
         // Live Transcribe is documented on v1beta. Leave the existing voice-model routes on v1alpha.
-        var version = IsLiveTranscriptionModel(native[7..]) ? "v1beta" : "v1alpha";
+        var version = robotics || IsLiveTranscriptionModel(native[7..]) ? "v1beta" : "v1alpha";
         var result = await NativeHttp.PostAsync<JsonObject, JsonElement>(client, $"{version}/auth_tokens", payload,
             outgoing => outgoing.Add("x-goog-api-key", key), headers, Json, ct);
         return new() { Token = RealtimeOptions.Required(result, "name", key),

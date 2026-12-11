@@ -28,12 +28,12 @@ internal sealed partial class GoogleGeminiProvider : IChatBridgeProvider
     }
 
     public override Task<ChatCompletion> CompleteChatAsync(ChatCompletionOptions request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
-        => GoogleModelIds.IsAgent(request.Model) || GoogleModelIds.IsConversationalImage(request.Model)
+        => GoogleModelIds.IsAgent(request.Model) || GoogleModelIds.IsConversationalImage(request.Model) || GoogleModelIds.IsGemma4(request.Model)
             ? CompleteInteractionChatAsync(request, ct) : base.CompleteChatAsync(request, headers, ct);
 
     public override IAsyncEnumerable<ChatCompletionUpdate> StreamChatAsync(ChatCompletionOptions request,
         IReadOnlyDictionary<string, string> headers, CancellationToken ct)
-        => GoogleModelIds.IsAgent(request.Model) || GoogleModelIds.IsConversationalImage(request.Model)
+        => GoogleModelIds.IsAgent(request.Model) || GoogleModelIds.IsConversationalImage(request.Model) || GoogleModelIds.IsGemma4(request.Model)
             ? StreamInteractionChatAsync(request, request.StreamOptions?.IncludeUsage == true, ct)
             : base.StreamChatAsync(request, headers, ct);
 
@@ -209,6 +209,10 @@ internal sealed partial class GoogleGeminiProvider : IChatBridgeProvider
         var isAgent = GoogleModelIds.IsAgent(request.Model);
         var custom = request.Model.StartsWith("agents/", StringComparison.OrdinalIgnoreCase);
         var model = isAgent ? ResourceId(custom ? request.Model[7..] : request.Model) : NormalizeModel(request.Model);
+        if (model == GoogleModelIds.RoboticsStreaming)
+            throw new ProviderRequestException("Use Gemini Live for the Robotics Streaming Preview model.", 422);
+        if (GoogleModelIds.IsLyria(model))
+            throw new ProviderRequestException("Use the single-turn speech generation route for Lyria.", 422);
         var native = JsonSerializer.SerializeToElement(request, Json);
         var search = InteractionSearch(options);
         var clientSearch = search?.Execution == "client" ? search.Name : null;

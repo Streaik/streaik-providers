@@ -69,11 +69,17 @@ internal sealed partial class GoogleGeminiProvider
                 if (IsLiveTranscriptionModel(model.Id)) tags.Add("realtime");
                 model.Tags = tags.Count == 0 ? null : tags.ToArray();
             }
-            if (model.Id == GenieModel)
+            if (model.Id is GenieModel or GoogleModelIds.RoboticsStreaming)
             {
                 model.Type = "language";
-                model.Tags = ["realtime"];
+                model.Tags = [.. (model.Tags ?? []).Where(t => !t.Equals("realtime", StringComparison.OrdinalIgnoreCase)), "realtime"];
             }
+            else if (GoogleModelIds.IsGemma4(model.Id)) model.Type = "language";
+            else if (GoogleModelIds.IsLyria(model.Id)) model.Type = "speech";
+            else if (IsLiveModel(model.Id) && model.Type != "transcription") model.Type = "audio";
+            if (model.Id == GoogleModelIds.RoboticsStreaming || IsLiveModel(model.Id) && model.Type == "audio"
+                && !model.Id.Contains("-translate", StringComparison.Ordinal))
+                model.Tags = [.. (model.Tags ?? []).Where(t => !t.Equals("video", StringComparison.OrdinalIgnoreCase)), "video"];
             var imageChat = GoogleModelIds.IsConversationalImage(model.Id);
             if (imageChat) model.Type = "language";
             if (GoogleModelIds.IsAgent(model.Id) || model.Type is "agent" or "agents")
@@ -184,6 +190,11 @@ internal sealed partial class GoogleGeminiProvider
 
 internal static class GoogleModelIds
 {
+    internal const string RoboticsStreaming = "gemini-robotics-er-2-streaming-preview";
+    internal const string Lyria35 = "lyria-3.5";
+    internal static bool IsGemma4(string model) => model is "gemma-4-26b-a4b-it" or "gemma-4-31b-it";
+    internal static bool IsLyria(string model) => model is "lyria-3-clip-preview" or Lyria35;
+
     internal static bool IsBatchTranscription(string model) => model is "gemini-transcribe-1" or "gemini-3.5-transcribe";
 
     internal static bool IsSpeech(string model) => model.Contains("-tts", StringComparison.OrdinalIgnoreCase);
