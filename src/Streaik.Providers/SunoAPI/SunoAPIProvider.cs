@@ -23,9 +23,9 @@ internal sealed class SunoAPIProvider(IHttpClientFactory clients, IProviderCrede
 {
     internal const string Id = "sunoapi", Assets = "sunoapi-assets";
     private const string Generate = "api/v1/generate";
-    private static readonly string[] Models = ["V4", "V4_5", "V4_5ALL", "V4_5PLUS", "V5"];
+    private static readonly string[] Models = ["V4", "V4_5", "V4_5ALL", "V4_5PLUS", "V5", "V6", "V6_MINI", "V6_WILD"];
     private static readonly HashSet<string> Reserved = new(StringComparer.OrdinalIgnoreCase)
-        { "model", "prompt", "input", "callBackUrl", "customMode", "stream", "stream_format", "response_format", "voice", "speed", "language", "instructions" };
+        { "model", "prompt", "input", "callBackUrl", "stream", "stream_format", "response_format", "voice", "speed", "language", "instructions" };
 
     public async IAsyncEnumerable<Model> ListModelsAsync([EnumeratorCancellation] CancellationToken ct)
     {
@@ -42,8 +42,8 @@ internal sealed class SunoAPIProvider(IHttpClientFactory clients, IProviderCrede
     {
         var key = RequiredKey(credentials, Id);
         var prompt = request.Input?.Trim();
-        if (prompt is not { Length: > 0 and <= 500 }) throw new ProviderRequestException("Suno requires a prompt of 1–500 characters.");
-        var model = request.Model?.Trim().ToUpperInvariant() ?? "V4_5ALL";
+        if (string.IsNullOrEmpty(prompt)) throw new ProviderRequestException("Suno requires a nonempty prompt.");
+        var model = request.Model?.Trim().ToUpperInvariant() ?? "V6";
         if (!Models.Contains(model, StringComparer.Ordinal)) throw new ProviderRequestException("Unknown Suno model.", 404);
         var callback = configuration[$"Providers:{Id}:CallbackUrl"];
         if (!Uri.TryCreate(callback, UriKind.Absolute, out var uri) || uri.Scheme is not ("http" or "https")
@@ -51,9 +51,14 @@ internal sealed class SunoAPIProvider(IHttpClientFactory clients, IProviderCrede
             throw new ProviderRequestException("Configure Providers:sunoapi:CallbackUrl with an absolute HTTP(S) URL on the gateway host.", 503);
 
         var body = NativeMediaOptions.Read(Id, request.AdditionalProperties, Reserved);
+        var customMode = body.LastOrDefault(pair => pair.Key.Equals("customMode", StringComparison.OrdinalIgnoreCase)).Value;
+        if (customMode.ValueKind is not (JsonValueKind.Undefined or JsonValueKind.True or JsonValueKind.False))
+            throw new ProviderRequestException("Suno customMode must be a boolean.");
+        if (customMode.ValueKind != JsonValueKind.True && prompt.Length > 3000)
+            throw new ProviderRequestException("Suno non-custom prompts must not exceed 3000 characters.");
         NativeMediaOptions.Set(body, "prompt", prompt);
         NativeMediaOptions.Set(body, "model", model);
-        NativeMediaOptions.Set(body, "customMode", false);
+        NativeMediaOptions.Set(body, "customMode", customMode.ValueKind == JsonValueKind.True);
         if (!body.Keys.Contains("instrumental", StringComparer.OrdinalIgnoreCase)) NativeMediaOptions.Set(body, "instrumental", false);
         NativeMediaOptions.Set(body, "callBackUrl", callback);
 
