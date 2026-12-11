@@ -19,7 +19,9 @@ public static class NomicProviderRegistration
 internal sealed class NomicProvider(IHttpClientFactory clients, IProviderCredentials credentials) : IModelListingProvider, IEmbeddingMetadataProvider
 {
     internal const string Id = "nomic";
-    private static readonly string[] Models = ["nomic-embed-text-v1.5", "nomic-embed-text-v1"];
+    private static readonly string[] Models = ["nomic-embed-text-v1.5", "nomic-embed-text-v1", "nomic-embed-vision-v1.5", "nomic-embed-vision-v1"];
+    private static readonly HashSet<string> EmbeddingControls = new(StringComparer.OrdinalIgnoreCase)
+        { "model", "texts", "input", "encoding_format", "user", "dimensions", "urls", "images" };
 
     public async IAsyncEnumerable<Model> ListModelsAsync([EnumeratorCancellation] CancellationToken ct)
     {
@@ -41,28 +43,52 @@ internal sealed class NomicProvider(IHttpClientFactory clients, IProviderCredent
         var encoding = request.EncodingFormat?.ToLowerInvariant() ?? "float";
         if (encoding is not ("float" or "base64") || request.Dimensions is <= 0 || request.User is not null)
             throw new ProviderRequestException("Nomic supports float or base64 embeddings, positive dimensions, and no user field.");
-        var texts = request.Input.ValueKind switch
+        var inputs = request.Input.ValueKind switch
         {
             JsonValueKind.String => [request.Input.GetString()!],
             JsonValueKind.Array when request.Input.EnumerateArray().All(item => item.ValueKind == JsonValueKind.String)
                 => request.Input.EnumerateArray().Select(item => item.GetString()!).ToArray(),
             _ => throw new ProviderRequestException("Nomic requires text strings, not token IDs.")
         };
-        if (texts.Length == 0) throw new ProviderRequestException("Nomic requires at least one input string.");
-
-        var payload = new Dictionary<string, JsonElement>(StringComparer.Ordinal);
-        foreach (var (name, value) in request.AdditionalProperties ?? [])
-            if (name is not ("model" or "texts" or "input" or "encoding_format" or "user" or "dimensions")) payload[name] = value;
-        payload["model"] = JsonSerializer.SerializeToElement(request.Model);
-        payload["texts"] = JsonSerializer.SerializeToElement(texts);
-        if (request.Dimensions is { } dimensions) payload["dimensionality"] = JsonSerializer.SerializeToElement(dimensions);
+        if (inputs.Length == 0) throw new ProviderRequestException("Nomic requires at least one input string.");
 
         var key = RequiredKey(credentials, Id);
         using var client = clients.CreateClient(Id);
-        var (body, upstream) = await NativeHttp.PostJsonAsync(client, "v1/embedding/text", payload,
-            h => h.Authorization = new("Bearer", key), headers, Json, ct);
+        var payload = NativeMediaOptions.Read(Id, request.AdditionalProperties, EmbeddingControls);
+        var image = request.Model is "nomic-embed-vision-v1" or "nomic-embed-vision-v1.5";
+        JsonElement body;
+        Dictionary<string, string?> upstream;
+        if (image)
+        {
+            if (request.Dimensions is not null) throw new ProviderRequestException("Nomic image embeddings do not support dimensions.");
+            if (inputs.Any(input => !Uri.TryCreate(input, UriKind.Absolute, out var url)
+                || url.Scheme is not ("http" or "https") || !string.IsNullOrEmpty(url.UserInfo)))
+                throw new ProviderRequestException("Nomic image embeddings require HTTP(S) image URLs.");
+            var fields = new List<KeyValuePair<string, string>> { new("model", request.Model) };
+            foreach (var input in inputs) fields.Add(new("urls", input));
+            foreach (var (name, value) in payload)
+            {
+                if (value.ValueKind == JsonValueKind.Array)
+                {
+                    foreach (var item in value.EnumerateArray()) fields.Add(new(name, FormValue(item)));
+                }
+                else fields.Add(new(name, FormValue(value)));
+            }
+            using var form = new FormUrlEncodedContent(fields);
+            using var response = await SendAsync(client, HttpMethod.Post, "v1/embedding/image", form, "Bearer", key, headers, ct);
+            body = await NativeHttp.ReadAsync<JsonElement>(response, Json, ct);
+            upstream = NativeHttp.SafeResponseMetadataHeaders(response).ToDictionary(x => x.Key, x => (string?)x.Value);
+        }
+        else
+        {
+            NativeMediaOptions.Set(payload, "model", request.Model);
+            NativeMediaOptions.Set(payload, "texts", inputs);
+            if (request.Dimensions is { } dimensions) NativeMediaOptions.Set(payload, "dimensionality", dimensions);
+            (body, upstream) = await NativeHttp.PostJsonAsync(client, "v1/embedding/text", payload,
+                h => h.Authorization = new("Bearer", key), headers, Json, ct);
+        }
         var vectors = Property(body, "embeddings");
-        if (vectors.ValueKind != JsonValueKind.Array || vectors.GetArrayLength() != texts.Length)
+        if (vectors.ValueKind != JsonValueKind.Array || vectors.GetArrayLength() != inputs.Length)
             throw new JsonException("Nomic did not return one embedding per input.");
         var data = vectors.EnumerateArray().Select((vector, index) => new OpenAIEmbeddingData
         {
@@ -71,8 +97,15 @@ internal sealed class NomicProvider(IHttpClientFactory clients, IProviderCredent
         var usage = Property(body, "usage");
         return (new() { Model = String(body, "model") ?? request.Model, Data = data,
             Usage = usage.ValueKind == JsonValueKind.Object ? usage.Deserialize<OpenAIEmbeddingUsage>(Json)! : new() },
-            body, NativeHttp.SafeResponseMetadataHeaders(upstream));
+            image ? NativeMediaOptions.SafeMediaResult(body, key, inputs) : body, NativeHttp.SafeResponseMetadataHeaders(upstream));
     }
+
+    private static string FormValue(JsonElement value) => value.ValueKind switch
+    {
+        JsonValueKind.String => value.GetString()!,
+        JsonValueKind.Number or JsonValueKind.True or JsonValueKind.False => value.GetRawText(),
+        _ => throw new ProviderRequestException("Nomic image options must be scalar values or arrays of scalar values.")
+    };
 
     private static JsonElement ReadVector(JsonElement vector, bool base64)
     {
