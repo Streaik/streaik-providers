@@ -13,15 +13,17 @@ internal sealed partial class InfercomProvider
         IReadOnlyDictionary<string, JsonElement>? options, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
     {
         using var form = new MultipartFormDataContent();
+        var translate = model.EndsWith("/translate", StringComparison.OrdinalIgnoreCase);
         AddFile(form, "file", audio, mediaType, fileName);
-        form.Add(new StringContent(model), "model");
+        form.Add(new StringContent(translate ? model[..^"/translate".Length] : model), "model");
         var fields = NativeMediaOptions.Read(Id, options, TranscriptionFields);
         if (!string.IsNullOrWhiteSpace(language)) NativeMediaOptions.Set(fields, "language", language);
         foreach (var (name, value) in fields) Add(name, value);
 
         using var client = CreateClient();
         var key = ApiKey();
-        using var upstream = await SendAsync(client, HttpMethod.Post, "audio/transcriptions", form, "Bearer", key, headers, ct);
+        using var upstream = await SendAsync(client, HttpMethod.Post, translate ? "audio/translations" : "audio/transcriptions",
+            form, "Bearer", key, headers, ct);
         await upstream.Content.LoadIntoBufferAsync(4 * 1024 * 1024, ct);
         var text = await upstream.Content.ReadAsStringAsync(ct);
         var json = text.TrimStart().StartsWith('{') || text.TrimStart().StartsWith('[');
@@ -32,7 +34,7 @@ internal sealed partial class InfercomProvider
                 EndSecond = Time(part, "end") ?? Time(part, "end_second") ?? Time(part, "endSecond") ?? 0 }).ToArray();
         return new() { Text = String(raw, "text") ?? string.Join(" ", segments.Select(part => part.Text)), Language = String(raw, "language"),
             DurationInSeconds = Time(raw, "duration") ?? Time(Property(raw, "usage"), "seconds"), Segments = segments,
-            ProviderMetadata = NativeMediaOptions.Metadata(Id, raw), Response = new() { ModelId = String(raw, "model") ?? model,
+            ProviderMetadata = NativeMediaOptions.Metadata(Id, raw), Response = new() { ModelId = translate ? model : String(raw, "model") ?? model,
                 Timestamp = DateTime.UtcNow, Body = json ? raw : Property(raw, "text"), Headers = NativeHttp.SafeResponseMetadataHeaders(upstream) } };
 
         void Add(string name, JsonElement value)
