@@ -17,7 +17,8 @@ public static class DigitalOceanProviderRegistration
 }
 
 internal sealed partial class DigitalOceanProvider(IHttpClientFactory clients, IProviderCredentials credentials)
-    : CompatibleChatProvider(clients, credentials, Id, "v1/"), INativeChatOptionsProvider, IImageModelRoutingProvider, IDecisionsProvider
+    : CompatibleChatProvider(clients, credentials, Id, "v1/"), INativeChatOptionsProvider, IImageModelRoutingProvider, IDecisionsProvider,
+        IEmbeddingMetadataProvider
 {
     internal const string Id = "digitalocean";
 
@@ -29,12 +30,13 @@ internal sealed partial class DigitalOceanProvider(IHttpClientFactory clients, I
     {
         await foreach (var model in base.ListModelsAsync(ct))
         {
-            if (model.Type is not ("model" or "language" or "chat" or "image" or "decision")) continue;
+            if (model.Type is not ("model" or "language" or "chat" or "image" or "decision" or "embedding")) continue;
             if (model.Type == "model")
             {
-                if (new[] { "embed", "rerank", "whisper", "transcribe", "tts", "realtime", "video" }
+                if (new[] { "rerank", "whisper", "transcribe", "tts", "realtime", "video" }
                     .Any(marker => model.Id.Contains(marker, StringComparison.OrdinalIgnoreCase))) continue;
-                model.Type = IsImageModel(model.Id) ? "image"
+                model.Type = model.Id.Contains("embed", StringComparison.OrdinalIgnoreCase) ? "embedding"
+                    : IsImageModel(model.Id) ? "image"
                     : model.Id.Contains("systemone", StringComparison.OrdinalIgnoreCase) ? "decision" : "language";
             }
             yield return model;
@@ -42,6 +44,21 @@ internal sealed partial class DigitalOceanProvider(IHttpClientFactory clients, I
     }
 
     public Task<bool> IsImageModelAsync(string model, CancellationToken ct) => Task.FromResult(IsImageModel(model));
+
+    public async Task<OpenAIEmbeddingResponse> EmbedAsync(OpenAIEmbeddingRequest request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
+        => (await EmbedWithMetadataAsync(request, headers, ct)).Result;
+
+    public async Task<(OpenAIEmbeddingResponse Result, JsonElement Body, Dictionary<string, string?> Headers)> EmbedWithMetadataAsync(
+        OpenAIEmbeddingRequest request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
+    {
+        using var client = CreateClient();
+        var (body, upstream) = await NativeHttp.PostJsonAsync(client, "v1/embeddings",
+            NativeOptionsPayload.Build(request, Id, Json), Bearer(ApiKey()), headers, Json, ct);
+        if (Property(body, "data").ValueKind != JsonValueKind.Array) throw new JsonException("Missing DigitalOcean embeddings.");
+        var result = body.Deserialize<OpenAIEmbeddingResponse>(Json) ?? throw new JsonException("Missing DigitalOcean embedding response.");
+        result.Model = String(body, "model") ?? request.Model;
+        return (result, body, NativeHttp.SafeResponseMetadataHeaders(upstream));
+    }
 
     public override Task<ChatCompletion> CompleteChatAsync(ChatCompletionOptions request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
     {
