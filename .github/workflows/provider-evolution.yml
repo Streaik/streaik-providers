@@ -1,0 +1,43 @@
+name: Provider Evolution
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '15 */6 * * *'
+      timezone: 'Europe/Amsterdam'
+
+permissions:
+  contents: write
+  pull-requests: write
+  copilot-requests: write
+
+concurrency:
+  group: provider-evolution
+  cancel-in-progress: false
+
+jobs:
+  evolve:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+
+      - name: Install Copilot CLI
+        run: npm install -g @github/copilot
+
+      - name: Evolve provider
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          copilot \
+            -p "$(cat .github/prompts/provider-evolution.md)" \
+            --allow-all-tools \
+            --allow-all-urls
