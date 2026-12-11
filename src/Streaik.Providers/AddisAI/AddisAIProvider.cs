@@ -23,7 +23,7 @@ internal sealed partial class AddisAIProvider(IHttpClientFactory clients, IProvi
     private const string ChatModel = "addis-1-alef";
     private static readonly Dictionary<string, string> Languages = new(StringComparer.OrdinalIgnoreCase)
     {
-        ["am"] = "Amharic", ["om"] = "Afan Oromo", ["en"] = "English"
+        ["am"] = "Amharic", ["om"] = "Afan Oromo", ["en"] = "English", ["ti"] = "Tigrinya"
     };
     private static readonly HashSet<string> ChatControls = new(StringComparer.OrdinalIgnoreCase)
     {
