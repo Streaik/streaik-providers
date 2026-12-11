@@ -58,7 +58,7 @@ internal sealed class TwelveLabsProvider(IHttpClientFactory clients, IProviderCr
         var inputs = request.Input.ValueKind is JsonValueKind.String or JsonValueKind.Object
             ? [request.Input] : Array(request.Input).ToArray();
         if (inputs.Length == 0 || inputs.Any(input =>
-            input.ValueKind == JsonValueKind.String ? inputType == "image" || string.IsNullOrEmpty(input.GetString())
+            input.ValueKind == JsonValueKind.String ? string.IsNullOrEmpty(input.GetString())
             : inputType is not ("multi_input" or "image" or "text_image") || input.ValueKind != JsonValueKind.Object))
             throw new ProviderRequestException("TwelveLabs embeddings require nonempty text or a supported native input object.");
 
@@ -89,7 +89,11 @@ internal sealed class TwelveLabsProvider(IHttpClientFactory clients, IProviderCr
         var batch = inputs.Select(input =>
         {
             var fields = new Dictionary<string, JsonElement>(inputFields, StringComparer.Ordinal);
-            if (input.ValueKind == JsonValueKind.String) Set(fields, "input_text", input);
+            if (input.ValueKind == JsonValueKind.String)
+            {
+                if (inputType == "image") Set(fields, "media_source", new { url = input.GetString() });
+                else Set(fields, "input_text", input);
+            }
             else
             {
                 foreach (var field in input.EnumerateObject()) fields[field.Name] = field.Value;
