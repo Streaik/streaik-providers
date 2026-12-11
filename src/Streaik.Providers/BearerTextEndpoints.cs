@@ -8,7 +8,8 @@ using Streaik.Responses.Streaming;
 namespace Streaik.Providers;
 
 internal class BearerTextEndpoints(IHttpClientFactory clients, IProviderCredentials credentials, string id, bool allowAnonymous = false,
-    string prefix = "", string? defaultAnthropicVersion = null, string messagesPath = "messages", string responsesPath = "responses")
+    string prefix = "", string? defaultAnthropicVersion = null, string messagesPath = "messages", string responsesPath = "responses",
+    bool messagesApiKeyHeader = false)
     : IResponsesProvider, IMessagesProvider, INativeChatOptionsProvider
 {
     public Task<ResponseResult> CreateResponseAsync(ResponseRequest request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
@@ -44,12 +45,15 @@ internal class BearerTextEndpoints(IHttpClientFactory clients, IProviderCredenti
     private Action<HttpRequestHeaders> Auth(string path, IReadOnlyDictionary<string, string> headers)
     {
         var authenticate = Auth();
-        if (path != messagesPath || defaultAnthropicVersion is null
-            || headers.Keys.Any(name => name.Equals("anthropic-version", StringComparison.OrdinalIgnoreCase))) return authenticate;
+        if (path != messagesPath) return authenticate;
         return outbound =>
         {
             authenticate(outbound);
-            outbound.Add("anthropic-version", defaultAnthropicVersion);
+            if (messagesApiKeyHeader && outbound.Authorization?.Parameter is { } key)
+                outbound.Add("x-api-key", key);
+            if (defaultAnthropicVersion is not null
+                && !headers.Keys.Any(name => name.Equals("anthropic-version", StringComparison.OrdinalIgnoreCase)))
+                outbound.Add("anthropic-version", defaultAnthropicVersion);
         };
     }
 
