@@ -23,7 +23,7 @@ public static class ArliAIProviderRegistration
 }
 
 internal sealed class ArliAIProvider(IHttpClientFactory clients, IProviderCredentials credentials, IMemoryCache cache)
-    : CompatibleChatProvider(clients, credentials, Id), INativeChatOptionsProvider, IImageModelRoutingProvider
+    : CompatibleChatProvider(clients, credentials, Id), INativeChatOptionsProvider, IImageModelRoutingProvider, IEmbeddingMetadataProvider
 {
     internal const string Id = "arliai";
     private const int ImageLimit = 25 * 1024 * 1024;
@@ -49,11 +49,47 @@ internal sealed class ArliAIProvider(IHttpClientFactory clients, IProviderCreden
                 if (model.Type == "model") model.Type = "language";
                 yield return model;
             }
+        foreach (var model in await EmbeddingModelsAsync(ct))
+            if (seen.Add(model.Id)) yield return model;
         foreach (var model in await ImageModelsAsync(ct))
             if (seen.Add(model)) yield return new Model { Id = model, Name = model, OwnedBy = Id, Type = "image" };
     }
 
     public async Task<bool> IsImageModelAsync(string model, CancellationToken ct) => (await ImageModelsAsync(ct)).Contains(model);
+
+    private async Task<IReadOnlyList<Model>> EmbeddingModelsAsync(CancellationToken ct)
+    {
+        if (ConfiguredApiKey() is not { } key || string.IsNullOrWhiteSpace(key)) return [];
+        using var client = CreateClient();
+        JsonElement catalog;
+        try { catalog = await NativeHttp.GetAsync<JsonElement>(client, "embedding-models", Bearer(key), ct); }
+        catch (HttpRequestException ex) when (!ct.IsCancellationRequested && ex.StatusCode is not null) { return []; }
+        return Array(Property(catalog, "data"))
+            .Where(item => !string.IsNullOrWhiteSpace(String(item, "id")))
+            .Select(item => new Model
+            {
+                Id = String(item, "id")!, Name = String(item, "name") ?? String(item, "id")!, Type = "embedding",
+                OwnedBy = String(item, "owned_by") ?? Id, Description = String(item, "description"),
+                ContextWindow = ProviderModelJson.ReadInt32(item, "context_length")
+                    ?? ProviderModelJson.ReadInt32(item, "context_window"),
+                Created = ProviderModelJson.ReadCreated(item)
+            }).ToArray();
+    }
+
+    public async Task<OpenAIEmbeddingResponse> EmbedAsync(OpenAIEmbeddingRequest request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
+        => (await EmbedWithMetadataAsync(request, headers, ct)).Result;
+
+    public async Task<(OpenAIEmbeddingResponse Result, JsonElement Body, Dictionary<string, string?> Headers)> EmbedWithMetadataAsync(
+        OpenAIEmbeddingRequest request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
+    {
+        using var client = CreateClient();
+        var (body, upstream) = await NativeHttp.PostJsonAsync(client, "embeddings", NativeOptionsPayload.Build(request, Id, Json),
+            Bearer(ApiKey()), headers, Json, ct);
+        if (Property(body, "data").ValueKind != JsonValueKind.Array) throw new JsonException("Missing ArliAI embeddings.");
+        var result = body.Deserialize<OpenAIEmbeddingResponse>(Json) ?? throw new JsonException("Missing ArliAI embedding response.");
+        result.Model = String(body, "model") ?? request.Model;
+        return (result, body, NativeHttp.SafeResponseMetadataHeaders(upstream));
+    }
 
     private async Task<IReadOnlySet<string>> ImageModelsAsync(CancellationToken ct)
     {
