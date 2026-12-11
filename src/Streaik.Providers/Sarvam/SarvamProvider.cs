@@ -32,7 +32,7 @@ internal sealed partial class SarvamProvider(IHttpClientFactory clients, IProvid
     private static readonly (string Code, string Name)[] SarvamLanguages = [.. MayuraLanguages,
         ("as", "Assamese"), ("brx", "Bodo"), ("doi", "Dogri"), ("kok", "Konkani"), ("ks", "Kashmiri"), ("mai", "Maithili"),
         ("mni", "Manipuri"), ("ne", "Nepali"), ("sa", "Sanskrit"), ("sat", "Santali"), ("sd", "Sindhi"), ("ur", "Urdu")];
-    private static readonly string[] SpeechModels = ["bulbul:v2", "bulbul:v3"];
+    private static readonly string[] SpeechModels = ["bulbul:v2", "bulbul:v3", "bulbul:v4-flash"];
     private static readonly string[] TranscriptionModels = ["saarika:v2.5", "saaras:v3", "saaras:v4"];
 
     protected override string ChatEndpointFor(string model) => model is "sarvam-105b" or "sarvam-105b-conversations" ? "v1/chat/completions" : base.ChatEndpointFor(model);

@@ -60,6 +60,11 @@ internal sealed partial class SarvamProvider : IStreamingSpeechEventsProvider, I
     private async IAsyncEnumerable<StreamingSpeechPart> StreamSpeechCoreAsync(SpeechPlan plan, string model, string? instructions, bool raw,
         IReadOnlyDictionary<string, string> headers, [EnumeratorCancellation] CancellationToken ct)
     {
+        if (Option(plan.Payload, "output_audio_codec") == "opus" && !plan.Payload.ContainsKey("speech_sample_rate"))
+        {
+            NativeMediaOptions.Set(plan.Payload, "speech_sample_rate", 24000);
+            plan = plan with { Rate = 24000 };
+        }
         using var client = CreateClient();
         using var request = new HttpRequestMessage(HttpMethod.Post, "text-to-speech/stream") { Content = JsonContent.Create(plan.Payload, options: Json) };
         Auth(ApiKey())(request.Headers);
