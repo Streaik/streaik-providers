@@ -21,6 +21,8 @@ internal sealed class ZeroEntropyProvider(IHttpClientFactory clients, IProviderC
     : IModelListingProvider, IEmbeddingMetadataProvider, IRerankingProvider
 {
     internal const string Id = "zeroentropy";
+    private static readonly HashSet<string> EmbeddingControls = new(StringComparer.OrdinalIgnoreCase)
+        { "model", "input", "dimensions", "encoding_format", "user" };
 
     public async IAsyncEnumerable<Model> ListModelsAsync([EnumeratorCancellation] CancellationToken ct)
     {
@@ -38,29 +40,36 @@ internal sealed class ZeroEntropyProvider(IHttpClientFactory clients, IProviderC
     public async Task<(OpenAIEmbeddingResponse Result, JsonElement Body, Dictionary<string, string?> Headers)> EmbedWithMetadataAsync(
         OpenAIEmbeddingRequest request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
     {
-        if (request.Input.ValueKind is not (JsonValueKind.Array or JsonValueKind.String)) throw new ProviderRequestException("'input' is required.");
-        var payload = new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase);
-        foreach (var (name, value) in request.AdditionalProperties ?? [])
+        var count = request.Input.ValueKind switch
         {
-            if (name.ToLowerInvariant() is "model" or "input" or "dimensions" or "encoding_format" or "user") continue;
-            payload[name.Equals("input_type", StringComparison.OrdinalIgnoreCase) ? "input_type" : name] = value;
-        }
-        payload.TryAdd("input_type", "document");
-        payload["model"] = request.Model;
-        payload["input"] = request.Input;
-        if (request.Dimensions is { } dimensions) payload["dimensions"] = dimensions;
-        if (!string.IsNullOrWhiteSpace(request.EncodingFormat)) payload["encoding_format"] = request.EncodingFormat;
+            JsonValueKind.String => 1,
+            JsonValueKind.Array when request.Input.EnumerateArray().All(item => item.ValueKind == JsonValueKind.String)
+                => request.Input.GetArrayLength(),
+            _ => throw new ProviderRequestException("ZeroEntropy embeddings require text strings, not token IDs.")
+        };
+        if (count == 0) throw new ProviderRequestException("ZeroEntropy embeddings require at least one input.");
+        var payload = new Dictionary<string, JsonElement>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (name, value) in NativeMediaOptions.Read(Id, request.AdditionalProperties, EmbeddingControls))
+            payload[name] = value;
+        if (!payload.ContainsKey("input_type")) NativeMediaOptions.Set(payload, "input_type", "document");
+        else NativeMediaOptions.Set(payload, "input_type", payload["input_type"]);
+        NativeMediaOptions.Set(payload, "model", request.Model);
+        NativeMediaOptions.Set(payload, "input", request.Input);
+        if (request.Dimensions is { } dimensions) NativeMediaOptions.Set(payload, "dimensions", dimensions);
+        if (!string.IsNullOrWhiteSpace(request.EncodingFormat)) NativeMediaOptions.Set(payload, "encoding_format", request.EncodingFormat);
 
         using var client = clients.CreateClient(Id);
         var (root, responseHeaders) = await NativeHttp.PostJsonAsync(client, "embed", payload, Auth(), headers, Json, ct);
-        var data = Results(root).Select((item, index) => new OpenAIEmbeddingData
+        var results = Results(root).ToArray();
+        if (results.Length != count) throw new JsonException("ZeroEntropy did not return one embedding per input.");
+        var data = results.Select((item, index) => new OpenAIEmbeddingData
         {
             Index = index,
             Embedding = Property(item, "embedding") is { ValueKind: JsonValueKind.Array or JsonValueKind.String } vector
                 ? vector : throw new JsonException("ZeroEntropy did not return an embedding.")
         }).ToArray();
         var usage = Property(Property(root, "usage"), "total_tokens");
-        var tokens = usage.ValueKind == JsonValueKind.Number && usage.TryGetInt32(out var count) ? count : 0;
+        var tokens = usage.ValueKind == JsonValueKind.Number && usage.TryGetInt32(out var tokenCount) ? tokenCount : 0;
         return (new() { Model = request.Model, Data = data, Usage = new() { PromptTokens = tokens, TotalTokens = tokens } }, root, responseHeaders);
     }
 
@@ -81,8 +90,9 @@ internal sealed class ZeroEntropyProvider(IHttpClientFactory clients, IProviderC
                 if (property.Name.ToLowerInvariant() is not ("model" or "query" or "documents" or "top_n")) payload[property.Name] = property.Value;
         }
 
+        var key = RequiredKey(credentials, Id);
         using var client = clients.CreateClient(Id);
-        var (root, responseHeaders) = await NativeHttp.PostJsonAsync(client, "rerank", payload, Auth(), headers, Json, ct);
+        var (root, responseHeaders) = await NativeHttp.PostJsonAsync(client, "rerank", payload, NativeHttp.Bearer(key), headers, Json, ct);
         return new()
         {
             Ranking = Results(root).Select(item => new RerankingRanking
@@ -92,6 +102,7 @@ internal sealed class ZeroEntropyProvider(IHttpClientFactory clients, IProviderC
                 RelevanceScore = Property(item, "relevance_score") is { ValueKind: JsonValueKind.Number } score && score.TryGetDouble(out var value)
                     ? value : throw new JsonException("ZeroEntropy did not return a relevance score.")
             }).ToArray(),
+            ProviderMetadata = NativeMediaOptions.Metadata(Id, NativeMediaOptions.SafeResult(root, key)),
             Response = new() { Id = String(root, "id"), ModelId = request.Model, Timestamp = DateTime.UtcNow, Body = root,
                 Headers = responseHeaders.Where(pair => pair.Value is not null).ToDictionary(pair => pair.Key, pair => pair.Value!, StringComparer.OrdinalIgnoreCase) }
         };
