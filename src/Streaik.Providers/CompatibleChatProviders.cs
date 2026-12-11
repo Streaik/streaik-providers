@@ -20,7 +20,10 @@ public static class CompatibleChatProviderRegistration
         => Add<GroqProvider>(services, "groq", "https://api.groq.com/openai/v1/");
 
     public static IServiceCollection AddTogether(this IServiceCollection services)
-        => Add<Together>(services, "together", "https://api.together.ai/v1/", "anthropic-version", "anthropic-beta");
+    {
+        services.AddMemoryCache();
+        return Add<TogetherProvider>(services, TogetherProvider.Id, "https://api.together.ai/v1/", "anthropic-version", "anthropic-beta");
+    }
 
     public static IServiceCollection AddCerebras(this IServiceCollection services)
         => Add<Cerebras>(services, "cerebras", "https://api.cerebras.ai/v1/");
@@ -126,8 +129,6 @@ public static class CompatibleChatProviderRegistration
 
     private sealed class DeepSeek(IHttpClientFactory clients, IProviderCredentials credentials)
         : CompatibleTextProvider(clients, credentials, "deepseek", "anthropic/v1/messages");
-    private sealed class Together(IHttpClientFactory clients, IProviderCredentials credentials)
-        : CompatibleTextProvider(clients, credentials, "together", "messages");
     private sealed class Edgee(IHttpClientFactory clients, IProviderCredentials credentials)
         : CompatibleTextProvider(clients, credentials, "edgee", "messages")
     {
