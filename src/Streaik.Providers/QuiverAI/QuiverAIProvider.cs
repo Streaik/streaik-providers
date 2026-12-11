@@ -130,7 +130,8 @@ internal sealed class QuiverAIProvider(IHttpClientFactory clients, IProviderCred
             part.OutputFormat = "svg";
             var wire = (JsonObject)JsonSerializer.SerializeToNode(part, part.GetType(), Json)!;
             var nested = Property(root, "data");
-            var asset = String(root, "svg") ?? String(root, "url") ?? String(nested, "svg") ?? String(nested, "url");
+            var asset = root.ValueKind == JsonValueKind.String ? root.GetString()
+                : String(root, "svg") ?? String(root, "url") ?? String(nested, "svg") ?? String(nested, "url");
             var safe = NativeMediaOptions.SafeMediaResult(root, key, asset is null ? [] : [asset]);
             wire["providerMetadata"] = JsonSerializer.SerializeToNode(NativeMediaOptions.Metadata(Id, safe), Json);
             yield return JsonSerializer.SerializeToElement(wire, Json);
@@ -166,26 +167,36 @@ internal sealed class QuiverAIProvider(IHttpClientFactory clients, IProviderCred
         if (request.Mask is not null || request.MaskFile is not null)
             throw new ProviderRequestException("QuiverAI does not support image masks.");
         var count = (request.Images?.Length ?? 0) + (request.ImageFiles?.Length ?? 0);
-        if (count == 0) throw new ProviderRequestException("QuiverAI image editing requires an image.");
+        var body = CommonPayload(request.Model, request.Size, request.AdditionalProperties, stream);
+        var nativeReferences = body.FirstOrDefault(pair => pair.Key.Equals("references", StringComparison.OrdinalIgnoreCase)).Value;
+        var references = new List<JsonElement>();
+        var remaining = ImageLimit;
+        if (nativeReferences.ValueKind != JsonValueKind.Undefined)
+        {
+            if (nativeReferences.ValueKind != JsonValueKind.Array)
+                throw new ProviderRequestException("QuiverAI references must be an array.");
+            foreach (var reference in nativeReferences.EnumerateArray())
+            {
+                if (Property(reference, "base64") is { ValueKind: JsonValueKind.String } value)
+                {
+                    var encoded = StripDataUrl(value.GetString()!, ImageLimit);
+                    remaining -= Base64Size(encoded);
+                    if (remaining < 0) throw new ProviderRequestException("Images exceed the inline size limit.", 413);
+                }
+                references.Add(reference);
+            }
+        }
+        if (count == 0 && references.Count == 0) throw new ProviderRequestException("QuiverAI image editing requires an image.");
         var routing = NativeMediaOptions.Read(Id, request.AdditionalProperties, new HashSet<string>(StringComparer.OrdinalIgnoreCase));
         if (UseVectorization(routing, true, request.Prompt))
         {
-            if (count != 1) throw new ProviderRequestException("QuiverAI vectorization requires exactly one image.");
+            if (count != 1 || references.Count != 0)
+                throw new ProviderRequestException("QuiverAI vectorization requires exactly one image and does not support references.");
             return (Vectorization, await VectorizationPayload(request, stream, ct));
         }
 
         if (string.IsNullOrWhiteSpace(request.Prompt))
             throw new ProviderRequestException("QuiverAI generation requires a prompt.");
-        var body = CommonPayload(request.Model, request.Size, request.AdditionalProperties, stream);
-        var references = new List<JsonElement>();
-        var nativeReferences = body.FirstOrDefault(pair => pair.Key.Equals("references", StringComparison.OrdinalIgnoreCase)).Value;
-        if (nativeReferences.ValueKind != JsonValueKind.Undefined)
-        {
-            if (nativeReferences.ValueKind != JsonValueKind.Array)
-                throw new ProviderRequestException("QuiverAI references must be an array.");
-            references.AddRange(nativeReferences.EnumerateArray());
-        }
-        var remaining = ImageLimit;
         foreach (var image in request.Images ?? [])
         {
             if (image.ImageUrl is not { Length: > 0 } reference)
