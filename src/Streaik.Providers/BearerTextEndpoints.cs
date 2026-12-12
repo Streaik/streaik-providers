@@ -9,7 +9,7 @@ namespace Streaik.Providers;
 
 internal class BearerTextEndpoints(IHttpClientFactory clients, IProviderCredentials credentials, string id, bool allowAnonymous = false,
     string prefix = "", string? defaultAnthropicVersion = null, string messagesPath = "messages", string responsesPath = "responses",
-    bool messagesApiKeyHeader = false, bool providerOptionsEnvelope = false)
+    bool messagesApiKeyHeader = false, bool providerOptionsEnvelope = false, bool legacyMetadata = false)
     : IResponsesProvider, IMessagesProvider, INativeChatOptionsProvider
 {
     public Task<ResponseResult> CreateResponseAsync(ResponseRequest request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
@@ -31,7 +31,8 @@ internal class BearerTextEndpoints(IHttpClientFactory clients, IProviderCredenti
     {
         using var client = CreateClient();
         return await NativeHttp.PostAsync<Dictionary<string, JsonElement>, TResult>(client, prefix + path,
-            NativeOptionsPayload.Build(request, id, json, false, mediaOptions: providerOptionsEnvelope), Auth(path, headers), headers, json, ct);
+            NativeOptionsPayload.Build(request, id, json, false, mediaOptions: providerOptionsEnvelope, legacyMetadata: legacyMetadata),
+            Auth(path, headers), headers, json, ct);
     }
 
     private async IAsyncEnumerable<TEvent> StreamAsync<TRequest, TEvent>(string path, TRequest request,
@@ -39,7 +40,8 @@ internal class BearerTextEndpoints(IHttpClientFactory clients, IProviderCredenti
     {
         using var client = CreateClient();
         await foreach (var part in NativeHttp.StreamAsync<Dictionary<string, JsonElement>, TEvent>(client, prefix + path,
-            NativeOptionsPayload.Build(request, id, json, true, mediaOptions: providerOptionsEnvelope), Auth(path, headers), headers, json, terminal, ct)) yield return part;
+            NativeOptionsPayload.Build(request, id, json, true, mediaOptions: providerOptionsEnvelope, legacyMetadata: legacyMetadata),
+            Auth(path, headers), headers, json, terminal, ct)) yield return part;
     }
 
     private Action<HttpRequestHeaders> Auth(string path, IReadOnlyDictionary<string, string> headers)

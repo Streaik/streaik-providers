@@ -389,8 +389,11 @@ internal abstract class CompatibleChatProvider(IHttpClientFactory clients, IProv
         }
     }
 
+    protected virtual bool AcceptChatOptionEnvelopes => false;
+
     private object ChatBody(ChatCompletionOptions request, bool stream)
-        => this is INativeChatOptionsProvider && request.AdditionalProperties?.ContainsKey(id) == true
+        => AcceptChatOptionEnvelopes ? NativeOptionsPayload.Build(request, id, Json, stream, mediaOptions: true, legacyMetadata: true)
+            : this is INativeChatOptionsProvider && request.AdditionalProperties?.ContainsKey(id) == true
             ? NativeOptionsPayload.Build(request, id, Json, stream) : request;
 
     public virtual async IAsyncEnumerable<Model> ListModelsAsync([EnumeratorCancellation] CancellationToken ct)
