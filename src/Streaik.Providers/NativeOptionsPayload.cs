@@ -10,7 +10,8 @@ internal static class NativeOptionsPayload
         "authorization", "api-key", "api_key", "apiKey", "x-api-key", "headers"
     };
 
-    public static Dictionary<string, JsonElement> Build<T>(T request, string provider, JsonSerializerOptions json, bool? stream = null, bool mediaOptions = false)
+    public static Dictionary<string, JsonElement> Build<T>(T request, string provider, JsonSerializerOptions json, bool? stream = null,
+        bool mediaOptions = false, bool legacyMetadata = false)
     {
         var source = JsonSerializer.SerializeToElement(request, json);
         var typed = json.GetTypeInfo(typeof(T)).Properties.Where(property => !property.IsExtensionData)
@@ -19,13 +20,17 @@ internal static class NativeOptionsPayload
         reserved.UnionWith(Controls);
         reserved.Add(provider);
         var body = new Dictionary<string, JsonElement>(StringComparer.Ordinal);
-        if (mediaOptions)
+        if (mediaOptions || legacyMetadata)
         {
             reserved.Add("providerOptions");
             reserved.Add("providerMetadata");
-            if (source.TryGetProperty("providerOptions", out var envelope))
+            if (legacyMetadata) MergeEnvelope("providerMetadata");
+            MergeEnvelope("providerOptions");
+
+            void MergeEnvelope(string name)
             {
-                if (envelope.ValueKind != JsonValueKind.Object) throw new ProviderRequestException("providerOptions must be an object.");
+                if (!source.TryGetProperty(name, out var envelope)) return;
+                if (envelope.ValueKind != JsonValueKind.Object) throw new ProviderRequestException($"{name} must be an object.");
                 if (envelope.TryGetProperty(provider, out var native)) Merge(native);
             }
         }
