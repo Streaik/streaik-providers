@@ -6,11 +6,14 @@ namespace Streaik.Providers;
 
 // The exception message stays generic for callers and logs. Only the gateway
 // deliberately exposes the separately validated diagnostic in its error envelope.
-internal sealed class UpstreamHttpException(HttpStatusCode status, string diagnostic)
+internal sealed class UpstreamHttpException(HttpStatusCode status, string diagnostic, UpstreamRetryHint? retry = null)
     : HttpRequestException("The upstream provider rejected the request.", null, status)
 {
     internal string Diagnostic { get; } = diagnostic;
+    internal UpstreamRetryHint? Retry { get; } = retry;
 }
+
+internal sealed record UpstreamRetryHint(bool ShouldRetry, string Code, long? DelayMilliseconds = null);
 
 internal static partial class ProviderErrorText
 {
