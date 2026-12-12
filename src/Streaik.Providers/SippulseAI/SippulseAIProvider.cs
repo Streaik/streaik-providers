@@ -24,16 +24,18 @@ internal sealed class SippulseAIProvider(IHttpClientFactory clients, IProviderCr
     internal const string Id = "sippulseai";
     internal const string SessionTool = "sippulseai_session";
     internal const string ReceiptPrefix = "sippulseai-session-";
-    private static readonly HashSet<string> ThreadControls = new(StringComparer.OrdinalIgnoreCase) { "model", "stream", "thread", "raw", "events" };
+    private static readonly HashSet<string> ThreadControls = new(StringComparer.OrdinalIgnoreCase) { "model", "stream", "thread", "raw", "events", "close", "close_thread" };
     private static readonly HashSet<string> RunControls = new(StringComparer.OrdinalIgnoreCase) { "model", "stream", "agent_id", "thread_id", "role", "content", "name", "tool_call_id" };
 
     public async Task<ResponseResult> CreateResponseAsync(ResponseRequest request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
     {
-        var (agent, existing, create, run) = Plan(request);
+        var (agent, existing, close, create, run) = Plan(request);
         var key = RequiredKey(credentials, Id);
         using var client = clients.CreateClient(Id);
         var (thread, created) = await OpenThreadAsync(client, key, existing, create, ct);
-        var raw = await NativeHttp.PostAsync<Dictionary<string, JsonElement>, JsonElement>(client, Path(thread, "run"), run, Auth(key), headers, Json, ct);
+        var (raw, runResponse) = await NativeHttp.PostJsonAsync(client, Path(thread, "run"), run, Auth(key), headers, Json, ct);
+        JsonElement? closed = null;
+        if (close) closed = await CloseThreadAsync(client, key, thread, headers, ct);
         var safe = Safe(raw, key);
         var choices = Property(safe, "choices");
         var content = choices.ValueKind == JsonValueKind.Array && choices.GetArrayLength() > 0
@@ -47,13 +49,14 @@ internal sealed class SippulseAIProvider(IHttpClientFactory clients, IProviderCr
         var output = new AgentResponses(agent, Id, String(safe, "id"), ProviderModelJson.ReadCreated(safe));
         output.Add(Receipt(agent, thread, safe));
         output.Add(output.Message(text));
-        return output.Complete(Metadata(agent, thread, created, safe), Usage(safe));
+        return output.Complete(Metadata(agent, thread, created, safe, null, closed,
+            NativeHttp.SafeResponseMetadataHeaders(runResponse)), Usage(safe));
     }
 
     public async IAsyncEnumerable<ResponseStreamPart> StreamResponseAsync(ResponseRequest request, IReadOnlyDictionary<string, string> headers,
         [EnumeratorCancellation] CancellationToken ct)
     {
-        var (agent, existing, create, run) = Plan(request);
+        var (agent, existing, close, create, run) = Plan(request);
         var key = RequiredKey(credentials, Id);
         using var client = clients.CreateClient(Id);
         var (thread, created) = await OpenThreadAsync(client, key, existing, create, ct);
@@ -103,14 +106,16 @@ internal sealed class SippulseAIProvider(IHttpClientFactory clients, IProviderCr
                     final = raw;
                     break;
                 case "abort" or "error":
-                    yield return output.Failed(Metadata(agent, thread, created, raw, events), String(raw, "reason") ?? "SippulseAI turn failed.", usage);
+                    yield return output.Failed(Metadata(agent, thread, created, raw, events, null,
+                        NativeHttp.SafeResponseMetadataHeaders(response)), String(raw, "reason") ?? "SippulseAI turn failed.", usage);
                     yield break;
             }
         }
 
         if (!completed)
         {
-            yield return output.Failed(Metadata(agent, thread, created, final, events), "SippulseAI stream ended before message_complete.", usage);
+            yield return output.Failed(Metadata(agent, thread, created, final, events, null,
+                NativeHttp.SafeResponseMetadataHeaders(response)), "SippulseAI stream ended before message_complete.", usage);
             yield break;
         }
         if (index < 0 && completeText is { Length: > 0 })
@@ -122,11 +127,14 @@ internal sealed class SippulseAIProvider(IHttpClientFactory clients, IProviderCr
                 yield return output.TextDelta(index, completeText[emitted.Length..]);
             foreach (var part in output.EndText(index, completeText ?? emitted)) yield return part;
         }
+        JsonElement? closed = null;
+        if (close) closed = await CloseThreadAsync(client, key, thread, headers, ct);
         foreach (var part in output.Tool(Receipt(agent, thread, final!.Value))) yield return part;
-        yield return output.Finished(Metadata(agent, thread, created, final, events), usage);
+        yield return output.Finished(Metadata(agent, thread, created, final, events, closed,
+            NativeHttp.SafeResponseMetadataHeaders(response)), usage);
     }
 
-    private static (string Agent, string? Thread, Dictionary<string, JsonElement> Create, Dictionary<string, JsonElement> Run) Plan(ResponseRequest request)
+    private static (string Agent, string? Thread, bool Close, Dictionary<string, JsonElement> Create, Dictionary<string, JsonElement> Run) Plan(ResponseRequest request)
     {
         if (request.Model is not { Length: > 0 and <= 512 } agent || !agent.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_'))
             throw new ProviderRequestException("Use a SippulseAI agent ID as the model.");
@@ -153,6 +161,7 @@ internal sealed class SippulseAIProvider(IHttpClientFactory clients, IProviderCr
                 thread = replay;
             }
         }
+        var close = TakeBoolean("close_thread") ?? TakeBoolean("close") ?? false;
 
         var runOptions = Take("run");
         if (runOptions.ValueKind is not (JsonValueKind.Undefined or JsonValueKind.Object))
@@ -164,12 +173,24 @@ internal sealed class SippulseAIProvider(IHttpClientFactory clients, IProviderCr
             NativeMediaOptions.Set(create, "additional_instructions", request.Instructions);
         NativeMediaOptions.Set(run, "role", "user");
         NativeMediaOptions.Set(run, "content", text);
-        return (agent, thread, create, run);
+        return (agent, thread, close, create, run);
 
         JsonElement Take(string name)
         {
             var field = create.Keys.FirstOrDefault(key => key.Equals(name, StringComparison.OrdinalIgnoreCase));
             return field is not null && create.Remove(field, out var value) ? value : default;
+        }
+
+        bool? TakeBoolean(string name)
+        {
+            var value = Take(name);
+            return value.ValueKind switch
+            {
+                JsonValueKind.Undefined or JsonValueKind.Null => null,
+                JsonValueKind.True => true,
+                JsonValueKind.False => false,
+                _ => throw new ProviderRequestException($"SippulseAI {name} must be a boolean.")
+            };
         }
     }
 
@@ -177,9 +198,17 @@ internal sealed class SippulseAIProvider(IHttpClientFactory clients, IProviderCr
         Dictionary<string, JsonElement> create, CancellationToken ct)
     {
         if (existing is not null) return (existing, null);
-        var raw = await NativeHttp.PostAsync<Dictionary<string, JsonElement>, JsonElement>(client, "threads", create, Auth(key), new Dictionary<string, string>(), Json, ct);
+        var (raw, _) = await NativeHttp.PostJsonAsync(client, "threads", create, Auth(key), new Dictionary<string, string>(), Json, ct);
         if (String(raw, "id") is not { } id || !ValidThread(id)) throw new JsonException("SippulseAI did not return a valid thread ID.");
         return (id, Safe(raw, key));
+    }
+
+    private static async Task<JsonElement> CloseThreadAsync(HttpClient client, string key, string thread,
+        IReadOnlyDictionary<string, string> headers, CancellationToken ct)
+    {
+        var (raw, _) = await NativeHttp.PostJsonAsync(client, Path(thread, "close"), new Dictionary<string, JsonElement>(),
+            Auth(key), headers, Json, ct);
+        return Safe(raw, key);
     }
 
     private static Action<System.Net.Http.Headers.HttpRequestHeaders> Auth(string key) => headers => headers.Add("api-key", key);
@@ -188,8 +217,13 @@ internal sealed class SippulseAIProvider(IHttpClientFactory clients, IProviderCr
     private static string Path(string thread, string action) => $"threads/{Uri.EscapeDataString(thread)}/{action}";
     private static string? ReadString(JsonElement value) => value.ValueKind == JsonValueKind.String ? value.GetString() : null;
     private static JsonElement Safe(JsonElement value, string key) => NativeMediaOptions.SafeResult(AgentWireMetadata.Safe(value), key);
-    private static object Metadata(string agent, string thread, JsonElement? created, JsonElement? raw, List<JsonElement>? events = null)
-        => new { agent_id = agent, thread_id = thread, thread = created, raw, events };
+    private static object Metadata(string agent, string thread, JsonElement? created, JsonElement? raw, List<JsonElement>? events = null,
+        JsonElement? closed = null, IEnumerable<KeyValuePair<string, string?>>? headers = null)
+        => new
+        {
+            agent_id = agent, thread_id = thread, thread = created, raw, events, closed,
+            headers = headers?.Where(pair => pair.Value is not null).ToDictionary(pair => pair.Key, pair => pair.Value!)
+        };
 
     private static ResponseMcpCallItem Receipt(string agent, string thread, JsonElement raw) => AgentWireMetadata.Activity(Id,
         ReceiptPrefix + Guid.NewGuid().ToString("N"), SessionTool,
