@@ -22,13 +22,13 @@ internal sealed partial class UpstageProvider(IHttpClientFactory clients, IProvi
     : CompatibleChatProvider(clients, credentials, Id, "v1/"), IResponsesProvider, IDecisionsProvider, INativeChatOptionsProvider, IEmbeddingMetadataProvider
 {
     internal const string Id = "upstage";
-    private static readonly string[] EmbeddingModels = ["solar-embedding-2-query", "solar-embedding-2-passage"];
+    private const string ResponsesPath = "v1/responses";
 
     public override Task<ChatCompletion> CompleteChatAsync(ChatCompletionOptions request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
-        => base.CompleteChatAsync(PrepareChat(request), headers, ct);
+        => IsDocumentParseModel(request.Model) ? CompleteDocumentChatAsync(request, headers, ct) : base.CompleteChatAsync(PrepareChat(request), headers, ct);
 
     public override IAsyncEnumerable<ChatCompletionUpdate> StreamChatAsync(ChatCompletionOptions request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
-        => base.StreamChatAsync(PrepareChat(request), headers, ct);
+        => IsDocumentParseModel(request.Model) ? StreamDocumentChatAsync(request, headers, ct) : base.StreamChatAsync(PrepareChat(request), headers, ct);
 
     private static ChatCompletionOptions PrepareChat(ChatCompletionOptions request)
     {
@@ -37,23 +37,8 @@ internal sealed partial class UpstageProvider(IHttpClientFactory clients, IProvi
         return request;
     }
 
-    public override async IAsyncEnumerable<Model> ListModelsAsync([EnumeratorCancellation] CancellationToken ct)
-    {
-        var key = ConfiguredApiKey();
-        if (string.IsNullOrWhiteSpace(key)) yield break;
-        var seen = new HashSet<string>(StringComparer.Ordinal);
-        await foreach (var model in StaticModelListing.ListAsync(Id, key, ct))
-        {
-            seen.Add(model.Id);
-            if (EmbeddingModels.Contains(model.Id, StringComparer.Ordinal)) model.Type = "embedding";
-            yield return model;
-        }
-        foreach (var model in EmbeddingModels)
-        {
-            ct.ThrowIfCancellationRequested();
-            if (seen.Add(model)) yield return new() { Id = model, Name = model, Type = "embedding", OwnedBy = "Upstage" };
-        }
-    }
+    public override IAsyncEnumerable<Model> ListModelsAsync(CancellationToken ct)
+        => StaticModelListing.ListAsync(Id, ConfiguredApiKey(), ct);
 
     public async Task<OpenAIEmbeddingResponse> EmbedAsync(OpenAIEmbeddingRequest request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
         => (await EmbedWithMetadataAsync(request, headers, ct)).Result;
@@ -73,15 +58,21 @@ internal sealed partial class UpstageProvider(IHttpClientFactory clients, IProvi
 
     public async Task<ResponseResult> CreateResponseAsync(ResponseRequest request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
     {
+        if (IsDocumentParseModel(request.Model)) return await CreateDocumentResponseAsync(request, headers, ct);
         using var client = CreateClient();
-        return await NativeHttp.PostAsync<ResponseRequest, ResponseResult>(client, "v2/responses", request, Bearer(ApiKey()), headers, ResponseJson.Default, ct);
+        return await NativeHttp.PostAsync<ResponseRequest, ResponseResult>(client, ResponsesPath, request, Bearer(ApiKey()), headers, ResponseJson.Default, ct);
     }
 
     public async IAsyncEnumerable<ResponseStreamPart> StreamResponseAsync(ResponseRequest request,
         IReadOnlyDictionary<string, string> headers, [EnumeratorCancellation] CancellationToken ct)
     {
+        if (IsDocumentParseModel(request.Model))
+        {
+            foreach (var part in DocumentResponseEvents(await CreateDocumentResponseAsync(request, headers, ct))) yield return part;
+            yield break;
+        }
         using var client = CreateClient();
-        await foreach (var part in NativeHttp.StreamAsync<ResponseRequest, ResponseStreamPart>(client, "v2/responses", request, Bearer(ApiKey()), headers,
+        await foreach (var part in NativeHttp.StreamAsync<ResponseRequest, ResponseStreamPart>(client, ResponsesPath, request, Bearer(ApiKey()), headers,
             ResponseJson.Default, part => part.Type is "response.completed" or "response.failed" or "response.incomplete" or "error", ct))
             yield return part;
     }

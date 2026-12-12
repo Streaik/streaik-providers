@@ -2,7 +2,7 @@
 Reusable **.NET provider implementations** and **shared JSON metadata** for 600+ AI providers.
 Native APIs, streaming, tools, media, model catalogs and pricing. 
 
-## Provider Support Matrix
+## Providers
 
 Below is a capability matrix for all supported providers. 
 Provider descriptions and links are available [here](https://chat.streaik.com/providers).

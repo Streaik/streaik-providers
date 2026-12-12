@@ -42,12 +42,12 @@ internal sealed record EmbeddedAttachment(string Filename, string MediaType, byt
         return new(leaf, media, bytes);
     }
 
-    public MultipartFormDataContent Multipart(string? filename = null)
+    public MultipartFormDataContent Multipart(string? filename = null, string fieldName = "file")
     {
         var form = new MultipartFormDataContent();
         var file = new ByteArrayContent(Bytes);
         file.Headers.ContentType = new MediaTypeHeaderValue(MediaType);
-        form.Add(file, "file", filename ?? Filename);
+        form.Add(file, fieldName, filename ?? Filename);
         return form;
     }
 }
