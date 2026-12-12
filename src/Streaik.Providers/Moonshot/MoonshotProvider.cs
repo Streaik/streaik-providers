@@ -27,7 +27,13 @@ internal sealed class MoonshotProvider(IHttpClientFactory clients, IProviderCred
         if (string.IsNullOrWhiteSpace(ConfiguredApiKey())) yield break;
         await using (var models = base.ListModelsAsync(ct).GetAsyncEnumerator(ct))
             while (await MoveNextOptionalAsync(models, ct))
-                if (!models.Current.Id.StartsWith(AgentPrefix, StringComparison.Ordinal)) yield return models.Current;
+            {
+                var model = models.Current;
+                if (model.Id.StartsWith(AgentPrefix, StringComparison.Ordinal)) continue;
+                if (model.Id is "kimi-k2.6" or "kimi-k2.7-code" or "kimi-k2.7-code-highspeed" or "kimi-k3" or "kimi-k3.1-pro")
+                    model.Type = "language";
+                yield return model;
+            }
 
         var ids = new HashSet<string>(StringComparer.Ordinal);
         await using var agents = ListAsync("agents", optional: true, ct).GetAsyncEnumerator(ct);

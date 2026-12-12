@@ -9,7 +9,7 @@ using static Streaik.Providers.MediaHttp;
 
 namespace Streaik.Providers;
 
-internal sealed class TogetherProvider(IHttpClientFactory clients, IProviderCredentials credentials, IMemoryCache cache)
+internal sealed partial class TogetherProvider(IHttpClientFactory clients, IProviderCredentials credentials, IMemoryCache cache)
     : CompatibleTextProvider(clients, credentials, Id, "messages")
 {
     internal const string Id = "together";
@@ -49,6 +49,12 @@ internal sealed class TogetherProvider(IHttpClientFactory clients, IProviderCred
         IReadOnlyDictionary<string, ModelPricing>? rates = null;
         await foreach (var model in base.ListModelsAsync(ct))
         {
+            if (model.Id is "deepgram/flux" or "deepgram/nova-3-en" or "deepgram/nova-3-multi" or "facebook/cwm") continue;
+            if (IsServerlessTranscriptionModel(model.Id))
+            {
+                model.Type = "transcription";
+                model.Tags = [.. (model.Tags ?? []).Where(tag => !string.Equals(tag, "realtime", StringComparison.OrdinalIgnoreCase)), "realtime"];
+            }
             // Keep v1 discovery authoritative for routable IDs; v2 supplies only confirmed serverless prices.
             rates ??= await ServerlessRatesAsync(ct);
             if (rates.GetValueOrDefault(model.Id) is { } price)
