@@ -28,9 +28,22 @@ internal sealed class RecraftProvider(IHttpClientFactory clients, IProviderCrede
     private const string ImagePrefix = "v1/images/";
     private static readonly (string Id, string Name)[] Models =
     [
-        ("recraftv4_1", "Recraft V4.1"), ("recraftv4_1_pro", "Recraft V4.1 Pro"),
-        ("recraftv4", "Recraft V4"), ("recraftv4_pro", "Recraft V4 Pro"),
-        ("recraftv3", "Recraft V3"), ("recraftv2", "Recraft V2")
+        ("recraftv4_1_flash_v2", "Recraft V4.1 Flash V2"), ("recraftv4_1_flash_v2_raster", "Recraft V4.1 Flash V2 Raster"),
+        ("recraftv4_1", "Recraft V4.1"), ("recraftv4_1_raster", "Recraft V4.1 Raster"),
+        ("recraftv4_1_vector", "Recraft V4.1 Vector"), ("recraftv4_1_pro", "Recraft V4.1 Pro"),
+        ("recraftv4_1_pro_raster", "Recraft V4.1 Pro Raster"), ("recraftv4_1_pro_vector", "Recraft V4.1 Pro Vector"),
+        ("recraftv4_1_utility", "Recraft V4.1 Utility"), ("recraftv4_1_utility_raster", "Recraft V4.1 Utility Raster"),
+        ("recraftv4_1_utility_vector", "Recraft V4.1 Utility Vector"), ("recraftv4_1_utility_pro", "Recraft V4.1 Utility Pro"),
+        ("recraftv4_1_utility_pro_raster", "Recraft V4.1 Utility Pro Raster"), ("recraftv4_1_utility_pro_vector", "Recraft V4.1 Utility Pro Vector"),
+        ("recraftv4_styles", "Recraft V4 Styles"), ("recraftv4_styles_raster", "Recraft V4 Styles Raster"),
+        ("recraftv4_styles_vector", "Recraft V4 Styles Vector"), ("recraftv4_styles_pro", "Recraft V4 Styles Pro"),
+        ("recraftv4_styles_pro_raster", "Recraft V4 Styles Pro Raster"), ("recraftv4_styles_pro_vector", "Recraft V4 Styles Pro Vector"),
+        ("recraftv4", "Recraft V4"), ("recraftv4_raster", "Recraft V4 Raster"),
+        ("recraftv4_vector", "Recraft V4 Vector"), ("recraftv4_pro", "Recraft V4 Pro"),
+        ("recraftv4_pro_raster", "Recraft V4 Pro Raster"), ("recraftv4_pro_vector", "Recraft V4 Pro Vector"),
+        ("recraftv3", "Recraft V3"), ("recraftv3_raster", "Recraft V3 Raster"),
+        ("recraftv3_vector", "Recraft V3 Vector"), ("recraftv2", "Recraft V2"),
+        ("recraftv2_raster", "Recraft V2 Raster"), ("recraftv2_vector", "Recraft V2 Vector")
     ];
     private static readonly Dictionary<string, Operation> Operations = new(StringComparer.Ordinal)
     {
@@ -39,6 +52,7 @@ internal sealed class RecraftProvider(IHttpClientFactory clients, IProviderCrede
         ["removeBackground"] = new("Remove background", "file"),
         ["crispUpscale"] = new("Crisp upscale", "file"),
         ["creativeUpscale"] = new("Creative upscale", "file"),
+        ["enhance"] = new("Enhance details", "file"),
         ["eraseRegion"] = new("Erase region", "image", Mask: true),
         ["variateImage"] = new("Variate image", "image", Size: true)
     };
@@ -59,7 +73,7 @@ internal sealed class RecraftProvider(IHttpClientFactory clients, IProviderCrede
     {
         ValidateCount(request.N, request.Stream);
         if (Operations.ContainsKey(request.Model)) throw new ProviderRequestException("This Recraft operation requires an input image.");
-        var fields = Fields(request.AdditionalProperties, allowStrength: false);
+        var fields = Fields(request.AdditionalProperties, allowStrength: false, allowRefinement: false);
         fields["model"] = request.Model;
         fields["prompt"] = request.Prompt;
         if (request.Style is { } style) fields["style"] = style;
@@ -81,7 +95,7 @@ internal sealed class RecraftProvider(IHttpClientFactory clients, IProviderCrede
         var operation = Operations.GetValueOrDefault(request.Model);
         if (operation?.Mask == true && !masked) throw new ProviderRequestException($"Recraft '{request.Model}' requires a mask.");
 
-        var fields = Fields(request.AdditionalProperties, allowStrength: true);
+        var fields = Fields(request.AdditionalProperties, allowStrength: true, allowRefinement: request.Model == "enhance");
         if (operation is null && !masked && !ValidStrength(fields["strength"]))
             throw new ProviderRequestException("Unmasked Recraft edits require a numeric strength between 0 and 1.");
         if (operation is null) fields["model"] = request.Model;
@@ -103,13 +117,15 @@ internal sealed class RecraftProvider(IHttpClientFactory clients, IProviderCrede
         return await SendAsync(endpoint, form, request.Size, operation?.Format ?? "png", warnings, headers, ct, key);
     }
 
-    private static JsonObject Fields(Dictionary<string, JsonElement>? extensions, bool allowStrength)
+    private static JsonObject Fields(Dictionary<string, JsonElement>? extensions, bool allowStrength, bool allowRefinement)
     {
         var result = new JsonObject();
         foreach (var (name, value) in extensions ?? [])
         {
             var field = name.ToLowerInvariant();
-            if (field is "style" or "style_id" or "negative_prompt" or "random_seed" or "text_layout" or "controls" || field == "strength" && allowStrength)
+            if (field is "style" or "style_id" or "style_match" or "style_reference_urls" or "negative_prompt"
+                or "random_seed" or "text_layout" or "controls" or "image_format" or "zdr"
+                || field == "strength" && allowStrength || field == "refinement" && allowRefinement)
                 result[field] = Copy(value);
         }
         return result;
