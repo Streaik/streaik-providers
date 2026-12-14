@@ -3,7 +3,7 @@ name: Provider Evolution
 on:
   workflow_dispatch:
   schedule:
-    - cron: '15 */6 * * *'
+    - cron: '37 */2 * * *'
       timezone: 'Europe/Amsterdam'
 
 permissions:
