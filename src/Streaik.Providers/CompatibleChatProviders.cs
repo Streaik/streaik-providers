@@ -29,6 +29,9 @@ public static class CompatibleChatProviderRegistration
     public static IServiceCollection AddCerebras(this IServiceCollection services)
         => Add<Cerebras>(services, "cerebras", "https://api.cerebras.ai/v1/");
 
+    public static IServiceCollection AddPlamo(this IServiceCollection services)
+        => Add<Plamo>(services, "plamo", "https://api.platform.preferredai.jp/v1/");
+
     public static IServiceCollection AddLLM7(this IServiceCollection services)
         => Add<LLM7>(services, "llm7", "https://api.llm7.io/v1/");
 
@@ -153,6 +156,12 @@ public static class CompatibleChatProviderRegistration
     }
     private sealed class Cerebras(IHttpClientFactory clients, IProviderCredentials credentials)
         : CompatibleChatProvider(clients, credentials, "cerebras"), INativeChatOptionsProvider;
+
+    private sealed class Plamo(IHttpClientFactory clients, IProviderCredentials credentials)
+        : CompatibleChatProvider(clients, credentials, "plamo"), INativeChatOptionsProvider
+    {
+        protected override bool AcceptChatOptionEnvelopes => true;
+    }
 
     private sealed class LLM7(IHttpClientFactory clients, IProviderCredentials credentials)
         : CompatibleChatProvider(clients, credentials, "llm7"), INativeChatOptionsProvider
