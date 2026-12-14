@@ -21,6 +21,7 @@ internal sealed class PineconeProvider(IHttpClientFactory clients, IProviderCred
     : IModelListingProvider, IEmbeddingMetadataProvider, IRerankingProvider
 {
     internal const string Id = "pinecone";
+    private const string ApiVersion = "2025-10";
 
     public async IAsyncEnumerable<Model> ListModelsAsync([EnumeratorCancellation] CancellationToken ct)
     {
@@ -44,8 +45,9 @@ internal sealed class PineconeProvider(IHttpClientFactory clients, IProviderCred
     public async Task<(OpenAIEmbeddingResponse Result, JsonElement Body, Dictionary<string, string?> Headers)> EmbedWithMetadataAsync(
         OpenAIEmbeddingRequest request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
     {
-        if (request.Dimensions is not null || request.EncodingFormat is { } encoding && !encoding.Equals("float", StringComparison.OrdinalIgnoreCase))
-            throw new ProviderRequestException("Pinecone embeddings support only float encoding and do not accept dimensions.");
+        if (request.EncodingFormat is { } encoding && !encoding.Equals("float", StringComparison.OrdinalIgnoreCase))
+            throw new ProviderRequestException("Pinecone embeddings support only float encoding.");
+        if (request.Dimensions is <= 0) throw new ProviderRequestException("Pinecone 'dimensions' must be positive.");
         if (request.Model.Equals("pinecone-sparse-english-v0", StringComparison.OrdinalIgnoreCase))
             throw new ProviderRequestException("Sparse vectors are not supported by the embedding contract.");
         var inputs = request.Input.ValueKind switch
@@ -69,6 +71,9 @@ internal sealed class PineconeProvider(IHttpClientFactory clients, IProviderCred
         if (options.TryGetValue("inputType", out var inputType) || options.TryGetValue("input_type", out inputType))
             parameters["input_type"] = StringOption(inputType, "input_type");
         if (options.TryGetValue("truncate", out var truncate)) parameters["truncate"] = StringOption(truncate, "truncate");
+        if (options.TryGetValue("dimension", out var dimension) || options.TryGetValue("dimensions", out dimension))
+            parameters["dimension"] = IntOption(dimension, "dimension");
+        if (request.Dimensions is { } dimensions) parameters["dimension"] = JsonSerializer.SerializeToElement(dimensions, Json);
 
         var (root, responseHeaders) = await PostAsync("embed", new { model = request.Model, parameters,
             inputs = inputs.Select(item => new { text = item }).ToArray() }, headers, ct);
@@ -150,12 +155,17 @@ internal sealed class PineconeProvider(IHttpClientFactory clients, IProviderCred
     private static Action<HttpRequestHeaders> Authenticate(string key) => headers =>
     {
         headers.Add("Api-Key", key);
-        headers.Add("X-Pinecone-Api-Version", "2026-04");
+        headers.Add("X-Pinecone-Api-Version", ApiVersion);
     };
 
     private static JsonElement StringOption(JsonElement value, string name)
         => value.ValueKind == JsonValueKind.String && !string.IsNullOrWhiteSpace(value.GetString()) ? value
             : throw new ProviderRequestException($"Pinecone '{name}' must be a non-empty string.");
+
+    private static JsonElement IntOption(JsonElement value, string name)
+        => value.ValueKind == JsonValueKind.Number && value.TryGetInt32(out var number) && number > 0
+            ? JsonSerializer.SerializeToElement(number, Json)
+            : throw new ProviderRequestException($"Pinecone '{name}' must be a positive integer.");
 
     private static int? Int(JsonElement item, string name)
         => Property(item, name) is { ValueKind: JsonValueKind.Number } value && value.TryGetInt32(out var number) ? number : null;
