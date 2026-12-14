@@ -47,9 +47,17 @@ internal sealed partial class TogetherProvider(IHttpClientFactory clients, IProv
     public override async IAsyncEnumerable<Model> ListModelsAsync([EnumeratorCancellation] CancellationToken ct)
     {
         IReadOnlyDictionary<string, ModelPricing>? rates = null;
+        var videoModels = new HashSet<string>(StringComparer.Ordinal);
         await foreach (var model in base.ListModelsAsync(ct))
         {
             if (model.Id is "deepgram/flux" or "deepgram/nova-3-en" or "deepgram/nova-3-multi" or "facebook/cwm") continue;
+            if (string.Equals(model.Type, "video", StringComparison.OrdinalIgnoreCase) || DocumentedVideoModels.Contains(model.Id))
+            {
+                model.Type = "video";
+                videoModels.Add(model.Id);
+                yield return model;
+                continue;
+            }
             if (IsServerlessTranscriptionModel(model.Id))
             {
                 model.Type = "transcription";
@@ -61,7 +69,12 @@ internal sealed partial class TogetherProvider(IHttpClientFactory clients, IProv
                 model.Pricing = new() { Input = price.Input, Output = price.Output, InputCacheRead = price.InputCacheRead };
             yield return model;
         }
+        if (ConfiguredApiKey() is { Length: > 0 } key)
+            cache.Set(VideoCatalogCacheKey(key), videoModels, TimeSpan.FromMinutes(30));
     }
+
+    private static (string, string, string) VideoCatalogCacheKey(string key)
+        => (Id, "video-catalog", Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(key))));
 
     internal async ValueTask<ModelPricing?> ServerlessPricingAsync(string requestedModel, string? upstreamModel, CancellationToken ct)
     {

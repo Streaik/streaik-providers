@@ -59,7 +59,7 @@ internal sealed partial class GoogleGeminiProvider(IHttpClientFactory clients, I
     }
 }
 
-internal sealed class SpaceXSIProvider(IHttpClientFactory clients, IProviderCredentials credentials)
+internal sealed partial class SpaceXSIProvider(IHttpClientFactory clients, IProviderCredentials credentials)
     : CompatibleChatProvider(clients, credentials, SpaceXSIProvider.Id, "v1/"), IRealtimeTokenProvider
 {
     internal const string Id = "spacexsi";
@@ -69,14 +69,18 @@ internal sealed class SpaceXSIProvider(IHttpClientFactory clients, IProviderCred
     {
         if (string.IsNullOrWhiteSpace(ConfiguredApiKey())) yield break;
         var voiceListed = false;
+        var extensionListed = false;
         await foreach (var model in base.ListModelsAsync(ct))
         {
             if (model.Id == RealtimeModel) voiceListed = true;
+            if (model.Id == ExtensionModel) extensionListed = true;
+            if (IsVideoModel(model.Id)) model.Type = "video";
             yield return model;
         }
         // The Voice Agent API has a fixed alias that the language-model directory may omit.
         ct.ThrowIfCancellationRequested();
         if (!voiceListed) yield return new() { Id = RealtimeModel, Name = "Grok Voice", Type = "audio", OwnedBy = Id, Tags = ["realtime"] };
+        if (!extensionListed) yield return new() { Id = ExtensionModel, Name = "Grok Imagine Video Extension", Type = "video", OwnedBy = Id };
     }
 
     public async Task<RealtimeTokenResponse> CreateRealtimeTokenAsync(string model, RealtimeTokenRequest request,

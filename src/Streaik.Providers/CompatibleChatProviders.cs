@@ -22,6 +22,7 @@ public static class CompatibleChatProviderRegistration
     public static IServiceCollection AddTogether(this IServiceCollection services)
     {
         services.AddMemoryCache();
+        PublicMediaDelivery.AddClient(services, TogetherProvider.VideoAssets);
         return Add<TogetherProvider>(services, TogetherProvider.Id, "https://api.together.ai/v1/", "anthropic-version", "anthropic-beta");
     }
 
@@ -119,7 +120,10 @@ public static class CompatibleChatProviderRegistration
         => Add<GoogleGeminiProvider>(services, "google", "https://generativelanguage.googleapis.com/");
 
     public static IServiceCollection AddSpaceXSI(this IServiceCollection services)
-        => Add<SpaceXSIProvider>(services, SpaceXSIProvider.Id, "https://api.x.ai/");
+    {
+        PublicMediaDelivery.AddClient(services, SpaceXSIProvider.VideoAssets);
+        return Add<SpaceXSIProvider>(services, SpaceXSIProvider.Id, "https://api.x.ai/");
+    }
 
     private static IServiceCollection Add<T>(IServiceCollection services, string id, string address, params string[] headers) where T : CompatibleChatProvider
     {
