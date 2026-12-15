@@ -72,7 +72,7 @@ internal sealed class AzureTranslator(IHttpClientFactory clients, AzureTranslato
     {
         // Translator returns one completed result. Adapt that result to the protocol's streaming envelope.
         var result = await CompleteChatAsync(request, headers, ct);
-        var text = ChatMessageContentExtensions.ToText(result.Choices.Single().Message.Content) ?? string.Empty;
+        var text = result.Choices.Single().Message.Content ?? string.Empty;
         yield return Chunk(new() { Role = "assistant" });
         yield return Chunk(new() { Content = text });
         yield return Chunk(new(), "stop");

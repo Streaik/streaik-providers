@@ -27,22 +27,23 @@ internal sealed class MixedbreadProvider(IHttpClientFactory clients, IProviderCr
         { "model", "input", "dimensions", "encoding_format", "user" };
     private static readonly HashSet<string> RerankingControls = new(StringComparer.OrdinalIgnoreCase)
         { "model", "query", "input", "documents", "top_k", "top_n" };
-    private static readonly Model[] Models =
+    private static readonly (string Model, string Type)[] RetrievalModels =
     [
-        new() { Id = "toast-1", Name = "toast-1", OwnedBy = Id, Type = "language" },
-        new() { Id = "mixedbread-ai/mxbai-embed-large-v1", Name = "mixedbread-ai/mxbai-embed-large-v1", OwnedBy = Id, Type = "embedding" },
-        new() { Id = "mixedbread-ai/mxbai-rerank-v4", Name = "mixedbread-ai/mxbai-rerank-v4", OwnedBy = Id, Type = "reranking" }
+        ("mixedbread-ai/mxbai-embed-large-v1", "embedding"),
+        ("mixedbread-ai/mxbai-rerank-v4", "reranking")
     ];
 
     public override async IAsyncEnumerable<Model> ListModelsAsync([EnumeratorCancellation] CancellationToken ct)
     {
-        if (string.IsNullOrWhiteSpace(ConfiguredApiKey())) yield break;
-        foreach (var model in Models)
+        var key = ConfiguredApiKey();
+        if (string.IsNullOrWhiteSpace(key)) yield break;
+        await foreach (var model in StaticModelListing.ListAsync(Id, key, ct))
+            yield return model;
+        foreach (var (model, type) in RetrievalModels)
         {
             ct.ThrowIfCancellationRequested();
-            yield return Clone(model);
+            yield return new() { Id = model, Name = model, OwnedBy = Id, Type = type };
         }
-        await Task.CompletedTask;
     }
 
     public async Task<ResponseResult> CreateResponseAsync(ResponseRequest request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
@@ -127,9 +128,6 @@ internal sealed class MixedbreadProvider(IHttpClientFactory clients, IProviderCr
                     .ToDictionary(x => x.Key, x => x.Value!, StringComparer.OrdinalIgnoreCase) }
         };
     }
-
-    private static Model Clone(Model model)
-        => new() { Id = model.Id, Name = model.Name, OwnedBy = model.OwnedBy, Type = model.Type };
 
     private static JsonElement Inputs(JsonElement input)
     {

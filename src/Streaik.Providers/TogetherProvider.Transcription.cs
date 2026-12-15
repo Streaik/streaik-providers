@@ -50,7 +50,7 @@ internal sealed partial class TogetherProvider : ITranscriptionProvider, INative
     {
         if (!IsServerlessTranscriptionModel(model))
             throw new ProviderRequestException("This Together model does not support realtime transcription.", 422);
-        var key = RequiredKey(credentials, Id);
+        var key = ApiKey();
         using var client = CreateClient();
         using var response = await SendAsync(client, HttpMethod.Post, "realtime/client_secrets",
             JsonContent.Create(new { session = new { model } }), "Bearer", key, headers, ct);

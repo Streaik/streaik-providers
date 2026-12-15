@@ -92,8 +92,6 @@ internal sealed partial class CrazyrouterProvider(IHttpClientFactory clients, IP
     public bool IsSpeechModel(string model) => LooksLikeSpeech(model);
     public bool IsTranscriptionModel(string model) => false;
 
-    private string ApiKey() => ConfiguredApiKey() is { Length: > 0 } key && !string.IsNullOrWhiteSpace(key) ? key : throw new ProviderCredentialException(Id);
-
     protected override JsonElement EmbeddingMetadataBody(JsonElement body)
         => NativeMediaOptions.SafeResult(body, ApiKey());
 

@@ -74,8 +74,8 @@ internal sealed class AINativeProvider(IHttpClientFactory clients, IProviderCred
         NativeMediaOptions.Set(options, "model", request.Model);
         NativeMediaOptions.Set(options, "texts", texts);
 
-        var key = RequiredKey(credentials, Id);
-        using var client = clients.CreateClient(Id);
+        var key = ApiKey();
+        using var client = CreateClient();
         var (body, upstream) = await NativeHttp.PostJsonAsync(client, $"api/v1/projects/{project}/embeddings/generate",
             options, h => h.TryAddWithoutValidation("x-api-key", key), headers, Json, ct);
         var vectors = Property(body, "embeddings");

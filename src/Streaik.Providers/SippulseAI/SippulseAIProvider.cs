@@ -49,8 +49,9 @@ internal sealed class SippulseAIProvider(IHttpClientFactory clients, IProviderCr
         var output = new AgentResponses(agent, Id, String(safe, "id"), ProviderModelJson.ReadCreated(safe));
         output.Add(Receipt(agent, thread, safe));
         output.Add(output.Message(text));
-        return output.Complete(Metadata(agent, thread, created, safe, null, closed,
-            NativeHttp.SafeResponseMetadataHeaders(runResponse)), Usage(safe));
+        var responseHeaders = NativeHttp.SafeResponseMetadataHeaders(runResponse)
+            .Where(pair => pair.Value is not null).ToDictionary(pair => pair.Key, pair => pair.Value!);
+        return output.Complete(Metadata(agent, thread, created, safe, null, closed, responseHeaders), Usage(safe));
     }
 
     public async IAsyncEnumerable<ResponseStreamPart> StreamResponseAsync(ResponseRequest request, IReadOnlyDictionary<string, string> headers,
@@ -218,11 +219,11 @@ internal sealed class SippulseAIProvider(IHttpClientFactory clients, IProviderCr
     private static string? ReadString(JsonElement value) => value.ValueKind == JsonValueKind.String ? value.GetString() : null;
     private static JsonElement Safe(JsonElement value, string key) => NativeMediaOptions.SafeResult(AgentWireMetadata.Safe(value), key);
     private static object Metadata(string agent, string thread, JsonElement? created, JsonElement? raw, List<JsonElement>? events = null,
-        JsonElement? closed = null, IEnumerable<KeyValuePair<string, string?>>? headers = null)
+        JsonElement? closed = null, IReadOnlyDictionary<string, string>? headers = null)
         => new
         {
             agent_id = agent, thread_id = thread, thread = created, raw, events, closed,
-            headers = headers?.Where(pair => pair.Value is not null).ToDictionary(pair => pair.Key, pair => pair.Value!)
+            headers
         };
 
     private static ResponseMcpCallItem Receipt(string agent, string thread, JsonElement raw) => AgentWireMetadata.Activity(Id,

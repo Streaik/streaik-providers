@@ -142,7 +142,7 @@ internal sealed partial class ZaiProvider
         else if (status is "PROCESSING" or "PENDING") result = new VideoOperationPendingResult();
         else throw new JsonException("Z.AI returned an unknown video job status.");
         result.ProviderMetadata = MediaMetadata(raw, key, urls);
-        result.Response = new() { ModelId = String(raw, "model"), Timestamp = DateTime.UtcNow, Headers = NativeHttp.SafeResponseMetadataHeaders(upstream) };
+        result.Response = new() { ModelId = String(raw, "model") ?? "", Timestamp = DateTime.UtcNow, Headers = NativeHttp.SafeResponseMetadataHeaders(upstream) };
         return result;
     }
 

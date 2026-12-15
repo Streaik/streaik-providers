@@ -33,7 +33,9 @@ internal sealed partial class GetimgProvider
         if (Failed(body)) throw new IOException(Error(body));
         var operation = String(body, "id");
         if (!ValidOperation(operation)) throw new JsonException("Getimg returned no valid video operation ID.");
-        return new() { Operation = operation!, Warnings = warnings, ProviderMetadata = Metadata(body), Response = Response(request.Model, upstream) };
+        var responseHeaders = upstream.Where(header => header.Value is not null)
+            .ToDictionary(header => header.Key, header => header.Value!, StringComparer.OrdinalIgnoreCase);
+        return new() { Operation = operation!, Warnings = warnings, ProviderMetadata = Metadata(body), Response = Response(request.Model, responseHeaders) };
     }
 
     public async Task<VideoOperationStatusResult> GetVideoAsync(string operation, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
@@ -45,8 +47,7 @@ internal sealed partial class GetimgProvider
         NativeHttp.ApplyHeaders(request, headers);
         using var upstream = await NativeHttp.SendAsync(client, request, ct);
         var body = await NativeHttp.ReadAsync<JsonElement>(upstream, Json, ct);
-        var response = Response(String(body, "model") ?? Id, NativeHttp.SafeResponseMetadataHeaders(upstream)
-            .Where(header => header.Value is not null).ToDictionary(header => header.Key, header => header.Value!, StringComparer.OrdinalIgnoreCase));
+        var response = Response(String(body, "model") ?? Id, NativeHttp.SafeResponseMetadataHeaders(upstream));
         var metadata = Metadata(body);
         if (Failed(body)) return new VideoOperationErrorResult { Error = Error(body), ProviderMetadata = metadata, Response = response };
         if (Status(body) != "completed") return new VideoOperationPendingResult { ProviderMetadata = metadata, Response = response };
