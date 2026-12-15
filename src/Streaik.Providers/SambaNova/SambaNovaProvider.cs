@@ -23,7 +23,8 @@ public static class SambaNovaProviderRegistration
 
 internal sealed partial class SambaNovaProvider(IHttpClientFactory clients, IProviderCredentials credentials)
     : CompatibleChatProvider(clients, credentials, Id), IResponsesProvider, IMessagesProvider, INativeChatOptionsProvider,
-      ITranscriptionProvider, INativeAudioTranscriptionProvider, IStreamingTranscriptionProvider, IChatAudioRoutingProvider
+      ITranscriptionProvider, INativeAudioTranscriptionProvider, IStreamingTranscriptionProvider, IChatAudioRoutingProvider,
+      IEmbeddingMetadataProvider
 {
     internal const string Id = "sambanova";
     internal const string AgentsClient = Id + "-agents";
@@ -56,9 +57,11 @@ internal sealed partial class SambaNovaProvider(IHttpClientFactory clients, IPro
         {
             if (String(item, "id") is not { Length: > 0 } id || IsAgentModel(id) || !seen.Add(id)) continue;
             var transcription = IsTranscriptionModel(id);
+            var embedding = IsEmbeddingModel(id, String(item, "type"));
+            var type = transcription ? "transcription" : embedding ? "embedding" : String(item, "type") ?? "language";
             var model = new Model { Id = id, Name = String(item, "display_name") ?? String(item, "name") ?? id,
                 OwnedBy = String(item, "owned_by") ?? Id, Description = String(item, "description"),
-                Type = transcription ? "transcription" : String(item, "type") ?? "language",
+                Type = type,
                 Created = ProviderModelJson.ReadCreated(item), ContextWindow = Number(item, "context_length"),
                 MaxTokens = Number(item, "max_completion_tokens"), Pricing = ProviderPrices.ReadPair(Property(item, "pricing"), "prompt", "completion") };
             yield return model;
@@ -75,6 +78,29 @@ internal sealed partial class SambaNovaProvider(IHttpClientFactory clients, IPro
 
     public bool IsTranscriptionModel(string model) => model.Contains("whisper", StringComparison.OrdinalIgnoreCase);
 
+    public async Task<OpenAIEmbeddingResponse> EmbedAsync(OpenAIEmbeddingRequest request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
+        => (await EmbedWithMetadataAsync(request, headers, ct)).Result;
+
+    public async Task<(OpenAIEmbeddingResponse Result, JsonElement Body, Dictionary<string, string?> Headers)> EmbedWithMetadataAsync(
+        OpenAIEmbeddingRequest request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
+    {
+        if (request.Dimensions is not null) throw new ProviderRequestException("SambaNova embeddings do not support 'dimensions'.");
+        var encoding = request.EncodingFormat?.Trim().ToLowerInvariant();
+        if (encoding is not (null or "" or "float" or "base64"))
+            throw new ProviderRequestException("SambaNova embeddings require 'encoding_format' to be 'float' or 'base64'.");
+
+        var payload = new Dictionary<string, object?> { ["model"] = request.Model, ["input"] = request.Input };
+        if (!string.IsNullOrEmpty(encoding)) payload["encoding_format"] = encoding;
+
+        using var client = CreateClient();
+        var (body, upstream) = await NativeHttp.PostJsonAsync(client, "embeddings", payload, Bearer(ApiKey()), headers, Json, ct);
+        if (Property(body, "data") is not { ValueKind: JsonValueKind.Array } data || data.GetArrayLength() == 0)
+            throw new JsonException("SambaNova did not return embeddings.");
+        var result = body.Deserialize<OpenAIEmbeddingResponse>(Json) ?? throw new JsonException("Missing SambaNova embedding response.");
+        result.Model = String(body, "model") ?? request.Model;
+        return (result, body, NativeHttp.SafeResponseMetadataHeaders(upstream));
+    }
+
     public Task<TranscriptionResponse> TranscribeAsync(string model, Stream audio, string mediaType, string fileName, string? language,
         IReadOnlyDictionary<string, JsonElement>? options, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
         => _transcription.TranscribeAsync(model, audio, mediaType, fileName, language, options, headers, ct);
@@ -85,4 +111,9 @@ internal sealed partial class SambaNovaProvider(IHttpClientFactory clients, IPro
     public IAsyncEnumerable<StreamingTranscriptionPart> StreamTranscriptionAsync(StreamingTranscriptionRequest request,
         IReadOnlyDictionary<string, string> headers, CancellationToken ct)
         => _transcription.StreamAsync(request, headers, ct);
+
+    private static bool IsEmbeddingModel(string model, string? declaredType)
+        => declaredType?.Contains("embed", StringComparison.OrdinalIgnoreCase) == true
+            || model.Contains("embedding", StringComparison.OrdinalIgnoreCase)
+            || model.StartsWith("e5-", StringComparison.OrdinalIgnoreCase);
 }
