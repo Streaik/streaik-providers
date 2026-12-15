@@ -24,6 +24,8 @@ public sealed class DeepgramProvider(IHttpClientFactory clients, IProviderCreden
     : ISpeechProvider, ITranscriptionProvider, IStreamingTranscriptionProvider, IRealtimeTokenProvider, IModelListingProvider
 {
     public const string Id = "deepgram";
+    private const string FluxSttEnModel = "flux-general-en";
+    private const string FluxSttMultiModel = "flux-general-multi";
     private const string RealtimeSpeechModel = "aura-2-asteria-en";
     private static readonly HashSet<string> TranscriptionReserved = new(StringComparer.OrdinalIgnoreCase)
         { "model", "file", "response_format", "stream" };
@@ -32,7 +34,8 @@ public sealed class DeepgramProvider(IHttpClientFactory clients, IProviderCreden
     {
         await Task.CompletedTask;
         if (string.IsNullOrWhiteSpace(credentials.GetApiKey(Id))) yield break;
-        foreach (var (id, type) in new[] { (RealtimeSpeechModel, "speech"), ("aura-2-thalia-en", "speech"), ("flux-alexis-en", "speech"), ("nova-3", "transcription"), ("nova-2", "transcription") })
+        foreach (var (id, type) in new[] { (RealtimeSpeechModel, "speech"), ("aura-2-thalia-en", "speech"), ("flux-alexis-en", "speech"),
+            (FluxSttEnModel, "transcription"), (FluxSttMultiModel, "transcription"), ("nova-3", "transcription"), ("nova-2", "transcription") })
         {
             ct.ThrowIfCancellationRequested();
             yield return new Model { Id = id, Name = id, Type = type, Tags = id == RealtimeSpeechModel ? ["realtime", "realtime-token"]
@@ -92,7 +95,7 @@ public sealed class DeepgramProvider(IHttpClientFactory clients, IProviderCreden
         using var client = clients.CreateClient(Id);
         using var body = new StreamContent(audio);
         body.Headers.ContentType = MediaTypeHeaderValue.TryParse(mediaType, out var type) ? type : new("application/octet-stream");
-        var root = await JsonAsync<JsonElement>(client, HttpMethod.Post, "v1/listen?" + TranscriptionQuery(query, nativeOptions), body, "Token", key, headers, ct);
+        var root = await JsonAsync<JsonElement>(client, HttpMethod.Post, ListenPath(model) + "?" + TranscriptionQuery(query, nativeOptions), body, "Token", key, headers, ct);
         var channels = Array(Property(Property(root, "results"), "channels")).ToArray();
         if (channels.Length == 0) throw new JsonException("Deepgram returned no transcript channel.");
         var alternatives = channels.Select(c => Array(Property(c, "alternatives")).FirstOrDefault()).ToArray();
@@ -127,7 +130,7 @@ public sealed class DeepgramProvider(IHttpClientFactory clients, IProviderCreden
         using var client = clients.CreateClient(Id);
         using var socket = new ClientWebSocket();
         socket.Options.SetRequestHeader("Authorization", "Token " + key);
-        var url = new UriBuilder(client.BaseAddress!) { Scheme = "wss", Path = "/v1/listen", Query = TranscriptionQuery(query, options) };
+        var url = new UriBuilder(client.BaseAddress!) { Scheme = "wss", Path = "/" + ListenPath(request.Model), Query = TranscriptionQuery(query, options) };
         await socket.ConnectAsync(url.Uri, client, socketCt);
         var send = SendAudioAsync(socket, audio, timeout);
         try
@@ -185,7 +188,7 @@ public sealed class DeepgramProvider(IHttpClientFactory clients, IProviderCreden
         var key = RequiredKey(credentials, Id);
         using var client = clients.CreateClient(Id);
         var response = await JsonAsync<JsonElement>(client, HttpMethod.Post, "v1/auth/grant", JsonContent.Create(new { ttl_seconds = ttl }), "Token", key, headers, ct);
-        var path = model == RealtimeSpeechModel ? "/v1/speak" : "/v1/listen";
+        var path = model == RealtimeSpeechModel ? "/v1/speak" : "/" + ListenPath(model);
         var url = new UriBuilder(client.BaseAddress!) { Scheme = "wss", Path = path, Query = "model=" + Uri.EscapeDataString(model) };
         return new() { Token = RealtimeOptions.Required(response, "access_token", key), Url = url.Uri.AbsoluteUri,
             ExpiresAt = DateTimeOffset.UtcNow.AddSeconds(Number(response, "expires_in") ?? ttl).ToUnixTimeSeconds() };
@@ -227,6 +230,8 @@ public sealed class DeepgramProvider(IHttpClientFactory clients, IProviderCreden
             .ToDictionary(x => x.Key, x => x.Value.ValueKind == JsonValueKind.String ? x.Value.GetString()! : x.Value.GetRawText()) ?? new();
 
     private static string Query(Dictionary<string, string> values) => string.Join('&', values.Select(x => $"{Uri.EscapeDataString(x.Key)}={Uri.EscapeDataString(x.Value)}"));
+    private static string ListenPath(string model)
+        => model.StartsWith("flux-general-", StringComparison.OrdinalIgnoreCase) ? "v2/listen" : "v1/listen";
 
     private static Dictionary<string, string> TranscriptionOptions(IReadOnlyDictionary<string, JsonElement> options)
     {
