@@ -14,7 +14,7 @@ public static class SpeechifyProviderRegistration
 {
     public static IServiceCollection AddSpeechify(this IServiceCollection services)
     {
-        ProviderServiceCollectionExtensions.AddClient(services, SpeechifyProvider.Id, "https://api.sws.speechify.com/");
+        ProviderServiceCollectionExtensions.AddClient(services, SpeechifyProvider.Id, "https://api.speechify.ai/");
         ProviderServiceCollectionExtensions.AddClient(services, SpeechifyProvider.SdkStreamClient, "https://api.speechify.ai/");
         return services.AddProvider<SpeechifyProvider>(SpeechifyProvider.Id);
     }
@@ -44,8 +44,17 @@ internal sealed partial class SpeechifyProvider(IHttpClientFactory clients, IPro
     public async IAsyncEnumerable<StreamingSpeechPart> StreamSpeechAsync(AudioSpeechRequest request,
         IReadOnlyDictionary<string, string> headers, [EnumeratorCancellation] CancellationToken ct)
     {
-        using var response = await SpeakStreamingAsync(request, headers, ct);
-        await foreach (var part in ReadAudioAsync(response, request.Model, request.Instructions, request.Speed is not null, raw: false, rate: null, ct))
+        var plan = Plan(request, stream: true);
+        if (plan.Format == "wav")
+        {
+            using var response = await SpeakBufferedAsync(Plan(request, stream: false), headers, ct);
+            await foreach (var part in ReadAudioAsync(response, request.Model, request.Instructions, request.Speed is not null, raw: false, rate: null, ct))
+                yield return part;
+            yield break;
+        }
+        using var response = await SendStreamEventsAsync(plan, SdkStreamClient, headers, ct);
+        await foreach (var part in ReadSseAudioAsync(response, request.Model, request.Instructions, includeRaw: false,
+            request.Speed is not null, SampleRate(plan.Format), Mime(plan.Format), ct))
             yield return part;
     }
 
@@ -70,9 +79,9 @@ internal sealed partial class SpeechifyProvider(IHttpClientFactory clients, IPro
         if (request.OutputFormat?.Rate is { } rate && rate != SampleRate(plan.Format))
             throw new ProviderRequestException("Speechify outputFormat.rate must match the selected native output format.");
         plan.Body["input"] = string.Concat(request.Text.Select(part => part.Text));
-        using var response = await SendStreamAsync(plan, SdkStreamClient, headers, ct);
-        await foreach (var part in ReadAudioAsync(response, request.Model, request.Instructions, request.Speed is not null,
-            request.IncludeRawChunks == true, SampleRate(plan.Format), ct)) yield return part;
+        using var response = await SendStreamEventsAsync(plan, SdkStreamClient, headers, ct);
+        await foreach (var part in ReadSseAudioAsync(response, request.Model, request.Instructions, request.IncludeRawChunks == true,
+            request.Speed is not null, SampleRate(plan.Format), Mime(plan.Format), ct)) yield return part;
     }
 
     private async Task<HttpResponseMessage> SpeakBufferedAsync(SpeechPlan plan, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
@@ -115,6 +124,24 @@ internal sealed partial class SpeechifyProvider(IHttpClientFactory clients, IPro
         return response;
     }
 
+    private async Task<HttpResponseMessage> SendStreamEventsAsync(SpeechPlan plan, string clientName, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
+    {
+        NeedText(plan);
+        using var client = clients.CreateClient(clientName);
+        using var request = new HttpRequestMessage(HttpMethod.Post, "v1/audio/stream/with-timestamps")
+            { Content = JsonContent.Create(plan.Body, options: Json) };
+        Bearer()(request.Headers);
+        NativeHttp.ApplyHeaders(request, headers);
+        request.Headers.Accept.ParseAdd(Mime(plan.Format));
+        var response = await NativeHttp.SendAsync(client, request, ct);
+        if (!string.Equals(response.Content.Headers.ContentType?.MediaType, "text/event-stream", StringComparison.OrdinalIgnoreCase))
+        {
+            response.Dispose();
+            throw new JsonException("Speechify did not return a speech event stream.");
+        }
+        return response;
+    }
+
     private static async IAsyncEnumerable<StreamingSpeechPart> ReadAudioAsync(HttpResponseMessage response, string model,
         string? instructions, bool speed, bool raw, int? rate, [EnumeratorCancellation] CancellationToken ct)
     {
@@ -140,6 +167,51 @@ internal sealed partial class SpeechifyProvider(IHttpClientFactory clients, IPro
             yield return new SpeechAudioPart { Audio = encoded, AudioFormat = new() { Type = contentType?.MediaType ?? "application/octet-stream", Rate = rate } };
         } while ((count = await audio.ReadAsync(buffer, ct)) > 0);
         yield return new SpeechFinishPart();
+    }
+
+    private static async IAsyncEnumerable<StreamingSpeechPart> ReadSseAudioAsync(HttpResponseMessage response, string model,
+        string? instructions, bool includeRaw, bool speed, int? rate, string fallbackMime, [EnumeratorCancellation] CancellationToken ct)
+    {
+        var headers = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (name, values) in response.Headers.Concat(response.Content.Headers)) headers[name] = string.Join(", ", values);
+        var warnings = new List<object>();
+        if (!string.IsNullOrWhiteSpace(instructions)) warnings.Add(new { type = "unsupported", feature = "instructions" });
+        if (speed) warnings.Add(new { type = "unsupported", feature = "speed" });
+        var audioType = response.Headers.TryGetValues("Speechify-Audio-Content-Type", out var media)
+            ? media.FirstOrDefault() : null;
+        if (string.IsNullOrWhiteSpace(audioType)) audioType = fallbackMime;
+        var marks = new List<JsonNode?>();
+        JsonElement? terminal = null;
+        yield return new SpeechStreamStartPart { Warnings = warnings };
+        yield return new SpeechResponseMetadataPart { ModelId = model, Timestamp = DateTime.UtcNow,
+            Headers = NativeHttp.SafeResponseMetadataHeaders(headers).ToDictionary(pair => pair.Key, pair => pair.Value!) };
+
+        await foreach (var item in NativeHttp.ReadSseAsync<JsonElement>(response, Json, _ => false, ct))
+        {
+            if (item.ValueKind != JsonValueKind.Object)
+                throw new JsonException("Speechify returned an invalid speech event payload.");
+            if (includeRaw) yield return new SpeechRawPart { RawValue = item };
+            if (String(item, "type")?.ToLowerInvariant() == "speech.error")
+            {
+                var message = String(Property(item, "error"), "message") ?? "Speechify stream failed.";
+                throw new IOException(message);
+            }
+            if (Property(item, "speech_marks") is { ValueKind: JsonValueKind.Array } chunkMarks)
+                marks.AddRange(chunkMarks.EnumerateArray().Select(Copy));
+            if (String(item, "audio") is { Length: > 0 } chunk)
+            {
+                var speechMarks = Property(item, "speech_marks");
+                yield return new SpeechAudioPart { Audio = chunk, AudioFormat = new() { Type = audioType, Rate = rate },
+                    ProviderMetadata = speechMarks.ValueKind == JsonValueKind.Array
+                        ? Metadata(new JsonObject { ["speech_marks"] = Copy(speechMarks) }) : null };
+            }
+            if (String(item, "type")?.ToLowerInvariant() == "speech.done") terminal = item;
+        }
+
+        var metadata = new JsonObject();
+        if (terminal is { } done) metadata["done"] = Copy(done);
+        metadata["speech_marks"] = JsonSerializer.SerializeToNode(marks, Json);
+        yield return new SpeechFinishPart { ProviderMetadata = Metadata(metadata) };
     }
 
     private static SpeechPlan Plan(AudioSpeechRequest request, bool stream)
