@@ -5,12 +5,14 @@ using System.Text.Json;
 using Microsoft.Extensions.Caching.Memory;
 using Streaik.ChatCompletions.Models;
 using Streaik.OpenAI.Models;
+using Streaik.Responses;
+using Streaik.Responses.Streaming;
 using static Streaik.Providers.MediaHttp;
 
 namespace Streaik.Providers;
 
 internal sealed partial class TogetherProvider(IHttpClientFactory clients, IProviderCredentials credentials, IMemoryCache cache)
-    : CompatibleTextProvider(clients, credentials, Id, "messages"), IEmbeddingMetadataProvider
+    : CompatibleTextProvider(clients, credentials, Id, "messages"), IEmbeddingMetadataProvider, IResponsesProvider
 {
     internal const string Id = "together";
     private const decimal PerMillion = 1_000_000m;
@@ -122,6 +124,13 @@ internal sealed partial class TogetherProvider(IHttpClientFactory clients, IProv
     }
 
     private static readonly IReadOnlyDictionary<string, ModelPricing> EmptyRates = new Dictionary<string, ModelPricing>();
+
+    public Task<ResponseResult> CreateResponseAsync(ResponseRequest request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
+        => responses.CreateResponseAsync(request, headers, ct);
+
+    public IAsyncEnumerable<ResponseStreamPart> StreamResponseAsync(ResponseRequest request,
+        IReadOnlyDictionary<string, string> headers, CancellationToken ct)
+        => responses.StreamResponseAsync(request, headers, ct);
 
     private async Task<IReadOnlyDictionary<string, ModelPricing>> FetchServerlessRatesAsync(string key, CancellationToken ct)
     {
