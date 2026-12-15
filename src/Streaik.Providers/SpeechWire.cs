@@ -16,10 +16,10 @@ internal static class SpeechWire
     };
 
     internal static async Task<HttpResponseMessage> SendAsync(HttpClient client, string provider, Dictionary<string, JsonElement> payload,
-        Action<HttpRequestHeaders> auth, IReadOnlyDictionary<string, string> headers, string format, bool sse, CancellationToken ct)
+        Action<HttpRequestHeaders> auth, IReadOnlyDictionary<string, string> headers, string format, bool sse, CancellationToken ct, string path = "audio/speech")
     {
         using (client)
-        using (var outbound = new HttpRequestMessage(HttpMethod.Post, "audio/speech") { Content = JsonContent.Create(payload, options: Json) })
+        using (var outbound = new HttpRequestMessage(HttpMethod.Post, path) { Content = JsonContent.Create(payload, options: Json) })
         {
             auth(outbound.Headers);
             NativeHttp.ApplyHeaders(outbound, headers);
