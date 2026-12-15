@@ -265,9 +265,22 @@ public static class CompatibleChatProviderRegistration
             {
                 var model = String(item, "id")!;
                 yield return new Model { Id = model, Name = String(item, "display_name") ?? String(item, "name") ?? model,
-                    Type = "language", OwnedBy = String(item, "owned_by") ?? "NVIDIA", Created = ProviderModelJson.ReadCreated(item),
+                    Type = ModelType(item), OwnedBy = String(item, "owned_by") ?? "NVIDIA", Created = ProviderModelJson.ReadCreated(item),
                     Description = String(item, "description") };
             }
+        }
+
+        private static string ModelType(JsonElement item)
+        {
+            var id = String(item, "id") ?? "";
+            var description = String(item, "description") ?? "";
+            if (id.Contains("rerank", StringComparison.OrdinalIgnoreCase)
+                || description.Contains("rank passages", StringComparison.OrdinalIgnoreCase)
+                || description.Contains("rerank", StringComparison.OrdinalIgnoreCase)) return "reranking";
+            if (id.Contains("embed", StringComparison.OrdinalIgnoreCase)
+                || description.Contains("embedding vector", StringComparison.OrdinalIgnoreCase)
+                || description.Contains("embedd", StringComparison.OrdinalIgnoreCase)) return "embedding";
+            return "language";
         }
     }
     private sealed class ArkRoute(IHttpClientFactory clients, IProviderCredentials credentials)
