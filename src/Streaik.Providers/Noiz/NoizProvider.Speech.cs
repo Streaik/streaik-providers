@@ -8,7 +8,11 @@ namespace Streaik.Providers.Noiz;
 internal sealed partial class NoizProvider
 {
     private static readonly HashSet<string> SpeechControls = new(StringComparer.OrdinalIgnoreCase)
-    { "model", "input", "text", "prompt", "voice", "instructions", "response_format", "stream_format", "stream", "file" };
+    {
+        "model", "input", "text", "prompt", "voice", "instructions", "response_format", "stream_format", "stream", "file",
+        "voice_id", "output_format", "target_lang", "language", "speed", "filter_type", "quality_preset", "duration",
+        "similarity_enh", "emo", "trim_silence", "save_voice"
+    };
     private static readonly Dictionary<string, string[]> GuestVoices = new(StringComparer.Ordinal)
     {
         ["en"] = ["95814add", "5a68d66b", "a845c7de", "883b6b7c", "0e4ab6ec"],
@@ -48,6 +52,8 @@ internal sealed partial class NoizProvider
         }
         if (sound && (request.Input.Length > 500 || Number(fields, "duration") is < 1 or > 30))
             throw new ProviderRequestException("Noiz sound accepts up to 500 characters and a duration of 1–30 seconds.");
+        if (!guest && !sound && request.Input.Length > 5000)
+            throw new ProviderRequestException("Noiz text-to-speech accepts up to 5000 characters.");
         if (speed is { } rate && !double.IsFinite(rate)) throw new ProviderRequestException("Invalid Noiz speed.");
 
         Set(fields, sound ? "prompt" : "text", request.Input);
