@@ -23,12 +23,14 @@ internal sealed partial class BlackForestLabsProvider(IHttpClientFactory clients
 {
     internal const string Id = "blackforestlabs";
     internal const string AssetClient = "blackforestlabs-assets";
+    internal const string Flux31Image = "flux-3.1-image";
+    internal const string Flux31Video = "flux-3.1-video";
     private const int ImageLimit = 32 * 1024 * 1024;
     private const int VideoLimit = 64 * 1024 * 1024;
-    private static readonly string[] ImageModels = ["flux-3-image", "flux-3-image-klein", "flux-2-max", "flux-2-pro",
+    private static readonly string[] ImageModels = [Flux31Image, "flux-3-image", "flux-3-image-klein", "flux-2-max", "flux-2-pro",
         "flux-2-pro-preview", "flux-2-flex", "flux-2-klein-9b", "flux-2-klein-9b-preview", "flux-2-klein-4b",
         "flux-tools/outpainting-v1", "flux-tools/erase-v1", "flux-tools/deblur-v1"];
-    private static readonly string[] VideoModels = ["flux-3-video", "flux-3-video-draft-enhance", "flux-tools/video-edit-v1", "flux-tools/video-upscale-v1"];
+    private static readonly string[] VideoModels = [Flux31Video, "flux-3-video", "flux-3-video-draft-enhance", "flux-tools/video-edit-v1", "flux-tools/video-upscale-v1"];
     private static readonly string[] ImageMediaFields = ["sample", "samples", "images", "image", "url", "b64_json", "base64"];
 
     public async IAsyncEnumerable<Model> ListModelsAsync([EnumeratorCancellation] CancellationToken ct)
@@ -47,11 +49,13 @@ internal sealed partial class BlackForestLabsProvider(IHttpClientFactory clients
         return headers => headers.Add("x-key", key);
     }
 
-    private static (string Id, Uri Url) PollTarget(JsonElement body)
+    private static (string Id, Uri Url) PollTarget(JsonElement body, bool requirePollingUrl = false)
     {
         var taskId = String(body, "id");
         if (string.IsNullOrWhiteSpace(taskId)) throw new IOException("Black Forest Labs did not return a task ID.");
-        var url = String(body, "polling_url") ?? $"https://api.bfl.ai/v1/get_result?id={Uri.EscapeDataString(taskId)}";
+        var url = String(body, "polling_url");
+        if (url is null && requirePollingUrl) throw new IOException("Black Forest Labs did not return a polling URL.");
+        url ??= $"https://api.bfl.ai/v1/get_result?id={Uri.EscapeDataString(taskId)}";
         return (taskId, PollUri(url));
     }
 

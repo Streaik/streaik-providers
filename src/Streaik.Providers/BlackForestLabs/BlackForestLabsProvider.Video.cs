@@ -6,20 +6,21 @@ namespace Streaik.Providers.BlackForestLabs;
 
 internal sealed partial class BlackForestLabsProvider
 {
-    private sealed record VideoOperation(string Model, string PollingUrl);
+    private sealed record VideoOperation(string Model, string PollingUrl, decimal? SubmitCost = null);
 
     public async Task<VideoOperationStartResult> StartVideoAsync(VideoRequest request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
     {
         var model = request.Model.Trim().ToLowerInvariant();
         if (!VideoModels.Contains(model)) throw new ProviderRequestException("Unsupported Black Forest Labs video model.");
-        var (endpoint, payload, warnings) = VideoPayload(request, model);
+        var flux31 = model == Flux31Video;
+        var (endpoint, payload, warnings) = flux31 ? Flux31VideoPayload(request) : VideoPayload(request, model);
         using var client = clients.CreateClient(Id);
         var (body, responseHeaders) = await NativeHttp.PostJsonAsync(client, endpoint, payload, Auth(), headers, Json, ct);
-        var (_, target) = PollTarget(body);
+        var (_, target) = PollTarget(body, requirePollingUrl: flux31);
         return new()
         {
             // The gateway wraps this value in a protected, model-scoped reference.
-            Operation = JsonSerializer.Serialize(new VideoOperation(model, target.AbsoluteUri), Json),
+            Operation = JsonSerializer.Serialize(new VideoOperation(model, target.AbsoluteUri, flux31 ? Cost(body) : null), Json),
             Warnings = warnings,
             ProviderMetadata = Metadata(body),
             Response = new() { ModelId = model, Timestamp = DateTime.UtcNow,
@@ -38,7 +39,8 @@ internal sealed partial class BlackForestLabsProvider
         var (status, body) = await PollAsync(client, PollUri(reference.PollingUrl), Auth(), ct);
         var response = new HeaderResponseData { ModelId = reference.Model, Timestamp = DateTime.UtcNow };
         var terminal = Ready(status) || Failed(status);
-        var metadata = Metadata(WithoutMedia(body, ["sample"]), terminal ? Cost(body) : null);
+        var cost = terminal ? Cost(body) ?? (Ready(status) ? reference.SubmitCost : null) : null;
+        var metadata = Metadata(WithoutMedia(body, ["sample"]), cost);
         if (Failed(status)) return new VideoOperationErrorResult { Error = $"Black Forest Labs video task failed: {status}.", Response = response, ProviderMetadata = metadata };
         if (!terminal) return new VideoOperationPendingResult { Response = response, ProviderMetadata = metadata };
 
@@ -50,6 +52,96 @@ internal sealed partial class BlackForestLabsProvider
                 { ".webm" => "video/webm", ".mov" => "video/quicktime", _ => "video/mp4" }, VideoLimit, ct)
             : Inline(sample, "video/mp4", VideoLimit);
         return new VideoOperationCompletedResult { Videos = [new() { Type = "base64", MediaType = mime, Data = data }], Response = response, ProviderMetadata = metadata };
+    }
+
+    private static (string Endpoint, Dictionary<string, object?> Payload, List<object> Warnings) Flux31VideoPayload(VideoRequest request)
+    {
+        if (string.IsNullOrWhiteSpace(request.Prompt)) throw new ProviderRequestException("'prompt' is required.");
+        var payload = new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase) { ["prompt"] = request.Prompt };
+        var warnings = new List<object>();
+        if (request.Fps is not null) warnings.Add(Warning("fps"));
+        if (request.N is > 1) warnings.Add(Warning("n"));
+        if (request.Seed is not null) warnings.Add(Warning("seed"));
+        if (request.GenerateAudio is not null) warnings.Add(Warning("generate_audio"));
+
+        if (request.ProviderOptions?.TryGetValue(Id, out var options) == true && options.ValueKind != JsonValueKind.Null)
+        {
+            if (options.ValueKind != JsonValueKind.Object) throw new ProviderRequestException("Black Forest Labs provider options must be an object.");
+            foreach (var property in options.EnumerateObject())
+                if (property.Name.ToLowerInvariant() is not ("model" or "prompt" or "stream" or "n" or "image" or "inputreferences" or "frameimages"))
+                    payload[property.Name] = property.Value;
+        }
+        if (HasNativeValue(payload, "webhook_url"))
+            throw new ProviderRequestException("This FLUX 3.1 route polls for results and does not support webhook delivery.");
+
+        // Native settings take precedence over compatibility defaults (including an explicit 'auto').
+        if (!string.IsNullOrWhiteSpace(request.AspectRatio)) payload.TryAdd("aspect_ratio", request.AspectRatio);
+        if (!payload.ContainsKey("duration") && request.Duration is { } duration)
+        {
+            if (duration is < 5 or > 20 || duration != Math.Truncate(duration))
+                throw new ProviderRequestException("FLUX 3.1 Video duration must be a whole number from 5 to 20 seconds.");
+            payload["duration"] = (int)duration;
+        }
+        if (!payload.ContainsKey("resolution") && !string.IsNullOrWhiteSpace(request.Resolution))
+            payload["resolution"] = request.Resolution.Trim().ToLowerInvariant() switch
+            {
+                "hd" or "1280x720" or "720p" => "hd",
+                "fhd" or "1920x1080" or "1080p" => "fhd",
+                "qhd" or "2560x1440" or "1440p" => "qhd",
+                "uhd" or "3840x2160" or "2160p" or "4k" => "uhd",
+                _ => throw new ProviderRequestException("FLUX 3.1 Video resolution must be hd, fhd, qhd, or uhd.")
+            };
+
+        var startFrame = request.Image;
+        if (request.FrameImages?.ToArray() is { Length: > 0 } frames)
+        {
+            if (startFrame is not null || frames is not [{ Image: { } image, FrameType: { } frameType }]
+                || frameType.ToLowerInvariant() is not ("first" or "first_frame" or "firstframe"))
+                throw new ProviderRequestException("FLUX 3.1 Video supports only one first frame and no other keyframes.");
+            startFrame = image;
+        }
+
+        var references = request.InputReferences?.ToArray() ?? [];
+        var nativeFrame = HasNativeValue(payload, "start_frame");
+        var nativeReferences = HasNativeValue(payload, "references");
+        if ((nativeFrame || startFrame is not null) && (nativeReferences || references.Length > 0))
+            throw new ProviderRequestException("FLUX 3.1 Video cannot combine a start frame with references.");
+        if (nativeFrame && startFrame is not null || nativeReferences && references.Length > 0)
+            throw new ProviderRequestException("Supply FLUX 3.1 Video media either in provider options or in the standard fields, not both.");
+        if (references.Length > 8 || nativeReferences && payload["references"] is JsonElement raw
+            && (raw.ValueKind != JsonValueKind.Array || raw.GetArrayLength() is < 1 or > 8))
+            throw new ProviderRequestException("FLUX 3.1 Video requires 1 to 8 references in reference mode.");
+        if (startFrame is not null) payload["start_frame"] = VideoInput(Flux31MediaFile(startFrame));
+        if (references.Length > 0) payload["references"] = references.Select(Flux31Reference).ToArray();
+        return ($"v1/{Flux31Video}", payload, warnings);
+    }
+
+    private static VideoFile Flux31MediaFile(VideoFile? file) => file is null || file.Type is "file_id" or "fileId"
+        ? throw new ProviderRequestException("FLUX 3.1 Video needs an inline media file or HTTP(S) URL, not a file ID.") : file;
+
+    private static Dictionary<string, string> Flux31Reference(VideoFile file)
+    {
+        file = Flux31MediaFile(file);
+        var value = (file is VideoFileUrl url ? url.Url : file.Data)?.Trim() ?? "";
+        var data = Reference(value);
+        var isDataUri = value.StartsWith("data:", StringComparison.OrdinalIgnoreCase);
+        var sourceUrl = !isDataUri && Uri.TryCreate(data, UriKind.Absolute, out var uri) && uri.Scheme is "http" or "https" ? uri : null;
+        var mime = isDataUri ? value[5..value.IndexOf(';')] : file.MediaType;
+        var type = mime?.Split('/')[0].ToLowerInvariant();
+        if (type is null && sourceUrl is not null)
+            type = Path.GetExtension(sourceUrl.AbsolutePath).ToLowerInvariant() switch
+            {
+                ".png" or ".jpg" or ".jpeg" or ".webp" or ".gif" or ".bmp" or ".avif" => "image",
+                ".mp4" or ".mov" or ".webm" or ".m4v" => "video",
+                ".mp3" or ".wav" or ".m4a" or ".aac" or ".flac" or ".ogg" => "audio",
+                _ => null
+            };
+        if (type is not ("image" or "video" or "audio") || file is VideoFileUrl && sourceUrl is null && !isDataUri)
+            throw new ProviderRequestException("FLUX 3.1 Video references must be images, videos, or audio. For URLs without a recognized extension, use native 'references' to specify the type.");
+        var input = new Dictionary<string, string> { ["type"] = type };
+        if (sourceUrl is not null) input["url"] = data;
+        else input["base64"] = isDataUri ? value : type == "audio" ? $"data:{mime};base64,{data}" : data;
+        return input;
     }
 
     private static (string Endpoint, Dictionary<string, object?> Payload, List<object> Warnings) VideoPayload(VideoRequest request, string model)

@@ -56,7 +56,8 @@ internal sealed partial class BlackForestLabsProvider
         if (count is < 1 or > 10) throw new ProviderRequestException("'n' must be between 1 and 10.");
         var (payload, standard) = options;
         var warnings = new List<object>();
-        var flux3 = model is "flux-3-image" or "flux-3-image-klein";
+        var flux31 = model == Flux31Image;
+        var flux3 = flux31 || model is "flux-3-image" or "flux-3-image-klein";
         var tool = model.StartsWith("flux-tools/", StringComparison.Ordinal);
         var erase = model == "flux-tools/erase-v1";
         var outpaint = model == "flux-tools/outpainting-v1";
@@ -67,15 +68,20 @@ internal sealed partial class BlackForestLabsProvider
             if (key == "output_format" && model != "flux-3-image" || key == "user" && flux3) payload[key] = value.DeepClone();
             else warnings.Add(Warning(key));
         }
-        if (mask is not null && !erase) warnings.Add(Warning("mask"));
+        if (flux31)
+        {
+            if (payload["webhook_url"] is not null) throw new ProviderRequestException("This FLUX 3.1 route polls for results and does not support webhook delivery.");
+            if (payload.Remove("seed")) warnings.Add(Warning("seed"));
+        }
+        if (mask is not null && !erase && !flux31) warnings.Add(Warning("mask"));
 
         if (!tool || outpaint)
         {
             if (!tool && string.IsNullOrWhiteSpace(prompt)) throw new ProviderRequestException("'prompt' is required.");
             if (!string.IsNullOrWhiteSpace(prompt)) payload["prompt"] = prompt;
-            var aspect = ReadString(payload["aspect_ratio"]);
-            var dimensions = Dimensions(size, aspect, flux3, outpaint);
-            if (dimensions is { } d) { payload["width"] = d.Width; payload["height"] = d.Height; }
+            if ((!flux31 || payload["width"] is null && payload["height"] is null)
+                && Dimensions(size, ReadString(payload["aspect_ratio"]), flux3, outpaint) is { } d)
+            { payload["width"] = d.Width; payload["height"] = d.Height; }
             if (!flux3) payload.Remove("aspect_ratio");
         }
         if (tool)
@@ -87,7 +93,14 @@ internal sealed partial class BlackForestLabsProvider
         }
         else if (flux3)
         {
-            if (images.Count > 10) throw new ProviderRequestException("FLUX 3 Image supports at most 10 reference images.");
+            if (flux31 && mask is not null)
+            {
+                if (images.Count == 0) throw new ProviderRequestException("A FLUX 3.1 mask requires an input image.");
+                if (images.Count > 9) throw new ProviderRequestException("FLUX 3.1 Image supports at most 9 reference images when using a mask.");
+                payload["mask"] = mask;
+            }
+            if (images.Count > 10) throw new ProviderRequestException(flux31
+                ? "FLUX 3.1 Image supports at most 10 reference images." : "FLUX 3 Image supports at most 10 reference images.");
             if (images.Count > 0) payload["images"] = JsonSerializer.SerializeToNode(images, Json);
         }
         else
@@ -110,7 +123,7 @@ internal sealed partial class BlackForestLabsProvider
         for (var i = 0; i < count; i++)
         {
             var (submit, _) = await NativeHttp.PostJsonAsync(client, $"v1/{model}", payload, auth, headers, Json, ct);
-            var (_, target) = PollTarget(submit);
+            var (_, target) = PollTarget(submit, requirePollingUrl: flux31);
             using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
             deadline.CancelAfter(TimeSpan.FromMinutes(10));
             JsonElement final;
