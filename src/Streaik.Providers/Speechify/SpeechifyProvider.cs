@@ -186,7 +186,7 @@ internal sealed partial class SpeechifyProvider(IHttpClientFactory clients, IPro
         yield return new SpeechResponseMetadataPart { ModelId = model, Timestamp = DateTime.UtcNow,
             Headers = NativeHttp.SafeResponseMetadataHeaders(headers).ToDictionary(pair => pair.Key, pair => pair.Value!) };
 
-        await foreach (var item in NativeHttp.ReadSseAsync<JsonElement>(response, Json, _ => false, ct))
+        await foreach (var item in NativeHttp.ReadSseAsync<JsonElement>(response, Json, IsDone, ct))
         {
             if (item.ValueKind != JsonValueKind.Object)
                 throw new JsonException("Speechify returned an invalid speech event payload.");
@@ -205,13 +205,15 @@ internal sealed partial class SpeechifyProvider(IHttpClientFactory clients, IPro
                     ProviderMetadata = speechMarks.ValueKind == JsonValueKind.Array
                         ? Metadata(new JsonObject { ["speech_marks"] = Copy(speechMarks) }) : null };
             }
-            if (String(item, "type")?.ToLowerInvariant() == "speech.done") terminal = item;
+            if (IsDone(item)) terminal = item;
         }
 
         var metadata = new JsonObject();
         if (terminal is { } done) metadata["done"] = Copy(done);
         metadata["speech_marks"] = JsonSerializer.SerializeToNode(marks, Json);
         yield return new SpeechFinishPart { ProviderMetadata = Metadata(metadata) };
+
+        static bool IsDone(JsonElement item) => string.Equals(String(item, "type"), "speech.done", StringComparison.OrdinalIgnoreCase);
     }
 
     private static SpeechPlan Plan(AudioSpeechRequest request, bool stream)
