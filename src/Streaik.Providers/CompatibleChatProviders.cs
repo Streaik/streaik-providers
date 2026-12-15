@@ -107,6 +107,12 @@ public static class CompatibleChatProviderRegistration
     public static IServiceCollection AddAvian(this IServiceCollection services)
         => Add<Avian>(services, "avian", "https://api.avian.io/v1/");
 
+    public static IServiceCollection AddFoureverland(this IServiceCollection services)
+        => Add<Foureverland>(services, "foureverland", "https://ai.api.4everland.org/api/v1/");
+
+    public static IServiceCollection AddGetGoAPI(this IServiceCollection services)
+        => Add<GetGoAPI>(services, "getgoapi", "https://api.getgoapi.com/v1/");
+
     public static IServiceCollection AddArkRoute(this IServiceCollection services)
         => Add<ArkRoute>(services, "arkroute", "https://api.ark-route.com/v1/");
 
@@ -270,6 +276,22 @@ public static class CompatibleChatProviderRegistration
             }
         }
     }
+    private sealed class Foureverland(IHttpClientFactory clients, IProviderCredentials credentials)
+        : CompatibleChatProvider(clients, credentials, "foureverland"), INativeChatOptionsProvider
+    {
+        protected override bool AcceptChatOptionEnvelopes => true;
+
+        // 4EVERLAND's prompt and completion prices are already per token.
+        protected override ModelPricing? Pricing(JsonElement model)
+            => ProviderPrices.ReadPair(Property(model, "pricing"), "prompt", "completion");
+    }
+
+    private sealed class GetGoAPI(IHttpClientFactory clients, IProviderCredentials credentials)
+        : CompatibleChatProvider(clients, credentials, "getgoapi"), INativeChatOptionsProvider
+    {
+        protected override bool AcceptChatOptionEnvelopes => true;
+    }
+
     private sealed class ArkRoute(IHttpClientFactory clients, IProviderCredentials credentials)
         : CompatibleChatProvider(clients, credentials, "arkroute"), INativeChatOptionsProvider;
     private sealed class CloudRift(IHttpClientFactory clients, IProviderCredentials credentials)
