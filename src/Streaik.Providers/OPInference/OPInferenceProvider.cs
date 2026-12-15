@@ -2,6 +2,7 @@ using System.Runtime.CompilerServices;
 using System.Text.Json;
 using Microsoft.Extensions.DependencyInjection;
 using Streaik.ChatCompletions.Models;
+using Streaik.OpenAI.Models;
 using static Streaik.Providers.MediaHttp;
 
 namespace Streaik.Providers;
@@ -16,7 +17,7 @@ public static class OPInferenceRegistration
 }
 
 internal sealed class OPInferenceProvider(IHttpClientFactory clients, IProviderCredentials credentials)
-    : CompatibleChatProvider(clients, credentials, Id), INativeChatOptionsProvider
+    : CompatibleChatEmbeddingProvider(clients, credentials, Id, "")
 {
     internal const string Id = "opinference";
     // These affect inference, not routing, credentials, or the gateway's tool catalog.
@@ -57,5 +58,68 @@ internal sealed class OPInferenceProvider(IHttpClientFactory clients, IProviderC
         var body = NativeOptionsPayload.Build(request, Id, Json, stream, mediaOptions: true, legacyMetadata: true, scopedOverrides: NativeGenerationOptions);
         if (stream) body.TryAdd("stream_options", JsonSerializer.SerializeToElement(new { include_usage = true }));
         return body;
+    }
+
+    protected override Dictionary<string, JsonElement> EmbeddingPayload(OpenAIEmbeddingRequest request)
+        => NativeOptionsPayload.Build(request, Id, Json, mediaOptions: true, legacyMetadata: true);
+
+    public override async IAsyncEnumerable<Model> ListModelsAsync([EnumeratorCancellation] CancellationToken ct)
+    {
+        if (ConfiguredApiKey() is not { Length: > 0 } key) yield break;
+        var catalog = await FetchModelsAsync(key, ct);
+        foreach (var item in Array(Property(catalog, "data")))
+        {
+            if (String(item, "id") is not { Length: > 0 } id || Property(item, "active").ValueKind == JsonValueKind.False) continue;
+            var type = String(item, "modality")?.ToLowerInvariant() switch
+            {
+                "text" => "language",
+                "embeddings" => "embedding",
+                _ => null
+            };
+            if (type is null) continue;
+            yield return new()
+            {
+                Id = id,
+                Name = String(item, "name") ?? id,
+                Type = type,
+                OwnedBy = String(item, "owned_by") ?? Id,
+                Description = String(item, "description"),
+                Created = ProviderModelJson.ReadCreated(item),
+                ContextWindow = ReadInt(item, "context_length"),
+                MaxTokens = ReadInt(item, "max_output_tokens"),
+                Pricing = Pricing(Property(item, "pricing"))
+            };
+        }
+    }
+
+    private static int? ReadInt(JsonElement item, string field)
+        => Property(item, field) is { ValueKind: JsonValueKind.Number } number && number.TryGetInt32(out var value) ? value : null;
+
+    private static ModelPricing? Pricing(JsonElement pricing)
+    {
+        var rates = ReadRulePrices(pricing);
+        return rates.TryGetValue("input_tokens", out var input) || rates.TryGetValue("prompt_tokens", out input)
+            ? new()
+            {
+                Input = input,
+                Output = rates.GetValueOrDefault("output_tokens", rates.GetValueOrDefault("completion_tokens", 0m)),
+                InputCacheRead = rates.GetValueOrDefault("cached_input_tokens", rates.GetValueOrDefault("input_cache_read_tokens"))
+            }
+            : null;
+    }
+
+    private static Dictionary<string, decimal> ReadRulePrices(JsonElement pricing)
+    {
+        var values = new Dictionary<string, decimal>(StringComparer.OrdinalIgnoreCase);
+        foreach (var rule in Array(Property(pricing, "rules")))
+        {
+            if (Property(rule, "match").ValueKind == JsonValueKind.Object) continue;
+            if (String(rule, "unit") is not { Length: > 0 } unit) continue;
+            if (ProviderPrices.TokenPrice(Property(rule, "usd")) is not { } usd || usd < 0) continue;
+            var per = ProviderPrices.TokenPrice(Property(rule, "per")) ?? 1m;
+            if (per <= 0) continue;
+            values.TryAdd(unit, usd / per);
+        }
+        return values;
     }
 }

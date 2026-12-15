@@ -26,7 +26,7 @@ public static class FireworksRegistration
 
 public sealed class FireworksProvider(IHttpClientFactory clients, IProviderCredentials credentials)
     : IDecisionsProvider, IModelListingProvider, IChatCompletionsProvider, IResponsesProvider, IMessagesProvider,
-      IEmbeddingsProvider, IRerankingProvider
+      IEmbeddingMetadataProvider, IRerankingProvider
 {
     public const string Id = "fireworks";
     private const string DecisionsPath = "v1/decisions";
@@ -52,8 +52,19 @@ public sealed class FireworksProvider(IHttpClientFactory clients, IProviderCrede
         => StreamAsync<MessagesRequest, MessageStreamPart>("v1/messages", request, headers, MessagesJson.Default,
             part => part.Type is "message_stop" or "error", ct);
 
-    public Task<OpenAIEmbeddingResponse> EmbedAsync(OpenAIEmbeddingRequest request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
-        => PostAsync<OpenAIEmbeddingRequest, OpenAIEmbeddingResponse>("v1/embeddings", request, headers, Json, ct);
+    public async Task<OpenAIEmbeddingResponse> EmbedAsync(OpenAIEmbeddingRequest request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
+        => (await EmbedWithMetadataAsync(request, headers, ct)).Result;
+
+    public async Task<(OpenAIEmbeddingResponse Result, JsonElement Body, Dictionary<string, string?> Headers)> EmbedWithMetadataAsync(
+        OpenAIEmbeddingRequest request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
+    {
+        using var client = clients.CreateClient(Id);
+        var (body, upstream) = await NativeHttp.PostJsonAsync(client, "v1/embeddings", request, Auth(), headers, Json, ct);
+        if (Property(body, "data").ValueKind != JsonValueKind.Array) throw new JsonException("Missing Fireworks embeddings.");
+        var result = body.Deserialize<OpenAIEmbeddingResponse>(Json) ?? throw new JsonException("Missing Fireworks embedding response.");
+        result.Model = String(body, "model") ?? request.Model;
+        return (result, body, NativeHttp.SafeResponseMetadataHeaders(upstream));
+    }
 
     public async Task<RerankingResponse> RerankAsync(RerankingRequest request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
     {
@@ -69,7 +80,8 @@ public sealed class FireworksProvider(IHttpClientFactory clients, IProviderCrede
         payload["documents"] = Copy(documents);
         payload.Remove("top_n");
         if (request.TopN is { } top) payload["top_n"] = top;
-        var result = await PostAsync<JsonObject, JsonElement>("v1/rerank", payload, headers, Json, ct);
+        using var client = clients.CreateClient(Id);
+        var (result, upstream) = await NativeHttp.PostJsonAsync(client, "v1/rerank", payload, Auth(), headers, Json, ct);
         var data = Property(result, "data");
         if (data.ValueKind != JsonValueKind.Array) throw new JsonException("Missing Fireworks reranking data.");
         var ranking = Array(data).Select(item =>
@@ -80,7 +92,19 @@ public sealed class FireworksProvider(IHttpClientFactory clients, IProviderCrede
                 throw new JsonException("Invalid Fireworks reranking result.");
             return new RerankingRanking { Index = i, RelevanceScore = value };
         }).OrderByDescending(x => x.RelevanceScore).Take(request.TopN ?? int.MaxValue).ToList();
-        return new() { Ranking = ranking, Response = new() { Id = String(result, "id"), Timestamp = DateTime.UtcNow } };
+        return new()
+        {
+            Ranking = ranking,
+            ProviderMetadata = new() { [Id] = result },
+            Response = new()
+            {
+                Id = String(result, "id"),
+                ModelId = String(result, "model") ?? request.Model,
+                Timestamp = DateTime.UtcNow,
+                Body = result,
+                Headers = NativeHttp.SafeResponseMetadataHeaders(upstream).Where(x => x.Value is not null).ToDictionary(x => x.Key, x => x.Value!)
+            }
+        };
     }
 
     private static ChatCompletionOptions PrepareChat(ChatCompletionOptions request)
