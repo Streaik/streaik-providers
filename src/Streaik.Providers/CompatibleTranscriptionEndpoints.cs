@@ -13,13 +13,13 @@ namespace Streaik.Providers;
 internal sealed class CompatibleTranscriptionEndpoints(IHttpClientFactory clients, IProviderCredentials credentials, string id,
     string path = "v1/audio/transcriptions", string? batchOnlyModel = null, bool includeResponseMetadata = false,
     string? batchResponseFormat = "verbose_json", string? translationPath = null, bool parseSubRip = false, bool sanitizeResponseMetadata = false,
-    bool encodeNestedMultipart = false, bool translationSupportsStreaming = false)
+    bool encodeNestedMultipart = false, bool translationSupportsStreaming = false, string? booleanQueryField = null)
 {
     private const int MaxAudioBytes = 25 * 1024 * 1024;
     private static readonly HashSet<string> Controls = new(StringComparer.OrdinalIgnoreCase) { "model", "file", "stream" };
 
     public async Task<HttpResponseMessage> NativeAsync(string model, IFormCollection request, IReadOnlyDictionary<string, string> headers, CancellationToken ct,
-        bool emulateStreaming = false, bool bracketArrays = false)
+        bool emulateStreaming = false, bool bracketArrays = false, string? queryValue = null)
     {
         var options = new Dictionary<string, JsonElement>(StringComparer.OrdinalIgnoreCase);
         foreach (var (name, values) in request)
@@ -38,7 +38,9 @@ internal sealed class CompatibleTranscriptionEndpoints(IHttpClientFactory client
         var stream = request["stream"] == "true";
         var emulate = stream && (emulateStreaming || IsBatchOnly(model));
         var (endpoint, upstreamModel) = Route(model);
-        using var form = Form(upstreamModel, NativeMediaOptions.Read(id, options, Controls), stream: stream && !emulate, bracketArrays: bracketArrays);
+        var fields = NativeMediaOptions.Read(id, options, Controls);
+        endpoint = ApplyQuery(endpoint, fields, queryValue);
+        using var form = Form(upstreamModel, fields, stream: stream && !emulate, bracketArrays: bracketArrays);
         AddFile(form, "file", file);
         var upstream = await SendAsync(endpoint, form, headers, ct);
         if (!emulate) return upstream;
@@ -63,6 +65,7 @@ internal sealed class CompatibleTranscriptionEndpoints(IHttpClientFactory client
         var fields = NativeMediaOptions.Read(id, options, Controls);
         if (!string.IsNullOrWhiteSpace(language)) NativeMediaOptions.Set(fields, "language", language);
         var (endpoint, upstreamModel) = Route(model);
+        endpoint = ApplyQuery(endpoint, fields);
         using var form = Form(upstreamModel, fields, stream: false, defaultFormat: batchResponseFormat, bracketArrays: includeResponseMetadata);
         AddFile(form, "file", audio, mediaType, fileName);
         using var response = await SendAsync(endpoint, form, headers, ct);
@@ -142,6 +145,15 @@ internal sealed class CompatibleTranscriptionEndpoints(IHttpClientFactory client
     {
         using var client = clients.CreateClient(id);
         return await MediaHttp.SendAsync(client, HttpMethod.Post, endpoint, form, "Bearer", RequiredKey(credentials, id), headers, ct);
+    }
+
+    private string ApplyQuery(string endpoint, Dictionary<string, JsonElement> fields, string? queryValue = null)
+    {
+        if (booleanQueryField is null) return endpoint;
+        if (fields.Remove(booleanQueryField, out var value)) queryValue ??= value.ToString();
+        if (queryValue is null) return endpoint;
+        if (!bool.TryParse(queryValue, out var flag)) throw new ProviderRequestException($"'{booleanQueryField}' must be a boolean.");
+        return endpoint + $"?{booleanQueryField}={(flag ? "true" : "false")}";
     }
 
     private MultipartFormDataContent Form(string model, Dictionary<string, JsonElement> fields, bool stream,
