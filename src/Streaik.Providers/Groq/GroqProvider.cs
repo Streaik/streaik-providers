@@ -1,4 +1,5 @@
 using System.Runtime.CompilerServices;
+using System.Net.Http.Json;
 using System.Text.Json;
 using Streaik.ChatCompletions.Models;
 using Microsoft.AspNetCore.Http;
@@ -12,7 +13,7 @@ namespace Streaik.Providers;
 
 internal sealed partial class GroqProvider(IHttpClientFactory clients, IProviderCredentials credentials)
     : CompatibleChatEmbeddingProvider(clients, credentials, Id, ""), IResponsesProvider,
-      ITranscriptionProvider, IStreamingTranscriptionProvider, INativeAudioTranscriptionProvider, IChatAudioRoutingProvider
+      ISpeechProvider, ITranscriptionProvider, IStreamingTranscriptionProvider, INativeAudioTranscriptionProvider, IChatAudioRoutingProvider
 {
     internal const string Id = "groq";
     private readonly CompatibleTranscriptionEndpoints transcription = new(clients, credentials, Id, "audio/transcriptions",
@@ -46,7 +47,19 @@ internal sealed partial class GroqProvider(IHttpClientFactory clients, IProvider
             yield return part;
     }
 
-    public bool IsSpeechModel(string model) => false;
+    public async Task<HttpResponseMessage> SpeakAsync(AudioSpeechRequest request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
+    {
+        using var client = CreateClient();
+        using var upstream = await SendAsync(client, HttpMethod.Post, "audio/speech", JsonContent.Create(request, options: Json), "Bearer", ApiKey(), headers, ct);
+        var metadata = NativeMediaOptions.Metadata(Id, new { headers = NativeHttp.SafeResponseMetadataHeaders(upstream) });
+        var content = upstream.Content;
+        upstream.Content = null;
+        return new SpeechProviderResponse(content, metadata);
+    }
+
+    public bool IsSpeechModel(string model)
+        => model.Contains("tts", StringComparison.OrdinalIgnoreCase) || model.Contains("playai", StringComparison.OrdinalIgnoreCase);
+
     public bool IsTranscriptionModel(string model) => model.Contains("whisper", StringComparison.OrdinalIgnoreCase);
 
     public override async IAsyncEnumerable<Model> ListModelsAsync([EnumeratorCancellation] CancellationToken ct)
@@ -56,8 +69,10 @@ internal sealed partial class GroqProvider(IHttpClientFactory clients, IProvider
         {
             if (!seen.Add(model.Id)) continue;
             var transcriptionModel = IsTranscriptionModel(model.Id);
+            var speechModel = IsSpeechModel(model.Id);
             if (model.Type is null or "model")
                 model.Type = transcriptionModel ? "transcription"
+                    : speechModel ? "speech"
                     : model.Id.Contains("embed", StringComparison.OrdinalIgnoreCase) ? "embedding" : "language";
             yield return model;
             if (!transcriptionModel || !model.Id.Equals("whisper-large-v3", StringComparison.OrdinalIgnoreCase) || !seen.Add(model.Id + "/translate")) continue;
