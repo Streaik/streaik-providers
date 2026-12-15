@@ -21,9 +21,9 @@ internal sealed class VoyageAIProvider(IHttpClientFactory clients, IProviderCred
     : IModelListingProvider, IEmbeddingMetadataProvider, IRerankingProvider
 {
     internal const string Id = "voyageai";
-    private static readonly HashSet<string> EmbeddingControls = new(StringComparer.OrdinalIgnoreCase)
-        { "model", "input", "inputs", "dimensions", "output_dimension", "encoding_format",
-            "input_type", "truncation", "output_dtype", "enable_auto_chunking", "chunk_size", "chunk_overlap" };
+    // Reserve the normalized request fields, not Voyage's native options.
+    private static readonly HashSet<string> ReservedEmbeddingFields = new(StringComparer.OrdinalIgnoreCase)
+        { "model", "input", "dimensions", "encoding_format" };
 
     // Voyage has no model-list endpoint; keep the same catalog as the legacy provider.
     private static readonly string[] Models = ["rerank-3", "rerank-3-lite", "rerank-2.5", "rerank-2.5-lite", "voyage-multimodal-3.5",
@@ -45,7 +45,7 @@ internal sealed class VoyageAIProvider(IHttpClientFactory clients, IProviderCred
         var contextual = request.Model.StartsWith("voyage-context-", StringComparison.OrdinalIgnoreCase);
         var multimodal = request.Model.StartsWith("voyage-multimodal-", StringComparison.OrdinalIgnoreCase);
         var fields = new JsonObject(new JsonNodeOptions { PropertyNameCaseInsensitive = true });
-        foreach (var (name, value) in NativeMediaOptions.Read(Id, request.AdditionalProperties, EmbeddingControls))
+        foreach (var (name, value) in NativeMediaOptions.Read(Id, request.AdditionalProperties, ReservedEmbeddingFields))
             fields[name] = Copy(value);
         fields["model"] = request.Model;
         if (request.Dimensions is { } dimensions && !fields.ContainsKey("output_dimension")) fields["output_dimension"] = dimensions;
