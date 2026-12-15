@@ -39,8 +39,7 @@ internal sealed partial class NoizProvider(IHttpClientFactory clients, IProvider
         {
             for (var page = 0; page < maxPages; page++)
             {
-                var skip = page * pageSize;
-                var raw = await NativeHttp.GetAsync<JsonElement>(client, $"voices?voice_type={voiceType}&skip={skip}&limit={pageSize}",
+                var raw = await NativeHttp.GetAsync<JsonElement>(client, $"voices?voice_type={voiceType}&skip={page}&limit={pageSize}",
                     headers => Authorize(headers, key), ct);
                 var data = Data(raw);
                 var voices = Property(data, "voices");
@@ -58,7 +57,7 @@ internal sealed partial class NoizProvider(IHttpClientFactory clients, IProvider
                     yield return model;
                 }
                 if (voices.GetArrayLength() == 0 || Property(data, "total_count") is not { ValueKind: JsonValueKind.Number } total
-                    || !total.TryGetInt32(out var count) || skip + pageSize >= count) break;
+                    || !total.TryGetInt32(out var count) || (page + 1) * pageSize >= count) break;
             }
         }
     }
