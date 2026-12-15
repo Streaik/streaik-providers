@@ -30,7 +30,7 @@ internal sealed class CloudflareProvider(IHttpClientFactory clients, IProviderCr
     { "@cf/openai/gpt-oss-120b", "@cf/openai/gpt-oss-20b" };
     private readonly BearerTextEndpoints text = new(clients, credentials, Id);
 
-    internal static bool SupportsResponses(string model) => GptOssResponseModels.Contains(model);
+    internal static bool SupportsResponses(string? model) => model is not null && GptOssResponseModels.Contains(model);
 
     public override async IAsyncEnumerable<Model> ListModelsAsync([EnumeratorCancellation] CancellationToken ct)
     {
@@ -56,7 +56,7 @@ internal sealed class CloudflareProvider(IHttpClientFactory clients, IProviderCr
         throw new ProviderRequestException("Cloudflare Workers AI supports only non-streaming Responses API calls for GPT-OSS models.");
     }
 
-    private static void ValidateResponseModel(string model)
+    private static void ValidateResponseModel(string? model)
     {
         if (!SupportsResponses(model))
             throw new ProviderRequestException("Cloudflare Workers AI Responses API supports only '@cf/openai/gpt-oss-120b' and '@cf/openai/gpt-oss-20b'.");
