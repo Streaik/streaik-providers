@@ -18,7 +18,7 @@ public static class NebiusProviderRegistration
 }
 
 internal sealed class NebiusProvider(IHttpClientFactory clients, IProviderCredentials credentials)
-    : CompatibleChatProvider(clients, credentials, Id), IResponsesProvider, INativeChatOptionsProvider, IEmbeddingMetadataProvider
+    : CompatibleChatProvider(clients, credentials, Id), IResponsesProvider, INativeChatOptionsProvider, IEmbeddingMetadataProvider, IImageProvider
 {
     internal const string Id = "nebius";
 
@@ -51,4 +51,16 @@ internal sealed class NebiusProvider(IHttpClientFactory clients, IProviderCreden
         result.Model = String(body, "model") ?? request.Model;
         return (result, body, NativeHttp.SafeResponseMetadataHeaders(upstream));
     }
+
+    public async Task<OpenAIImagesResponse> GenerateImageAsync(OpenAIImageGenerationRequest request,
+        IReadOnlyDictionary<string, string> headers, CancellationToken ct)
+    {
+        if (request.Stream == true) throw new ProviderRequestException("Nebius does not support streaming image generation.");
+        using var client = CreateClient();
+        return await CompatibleImageGeneration.GenerateAsync(client, Id, ApiKey(), request, headers, ct, "images/generations");
+    }
+
+    public Task<OpenAIImagesResponse> EditImageAsync(OpenAIImageEditRequest request,
+        IReadOnlyDictionary<string, string> headers, CancellationToken ct)
+        => throw new ProviderRequestException("Nebius does not support image edits.");
 }

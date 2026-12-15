@@ -20,7 +20,7 @@ public static class NEARAIRegistration
 }
 
 internal sealed partial class NEARAIProvider(IHttpClientFactory clients, IProviderCredentials credentials)
-    : CompatibleChatProvider(clients, credentials, Id), INativeChatOptionsProvider, IRerankingProvider,
+    : CompatibleChatEmbeddingProvider(clients, credentials, Id, ""), INativeChatOptionsProvider, IRerankingProvider,
       ITranscriptionProvider, INativeAudioTranscriptionProvider, IChatAudioRoutingProvider,
       IImageModelRoutingProvider, IStreamingImagesProvider
 {
@@ -35,9 +35,8 @@ internal sealed partial class NEARAIProvider(IHttpClientFactory clients, IProvid
     {
         await foreach (var model in base.ListModelsAsync(ct))
         {
-            if (Has(model.Id, "embed") || model.Type == "embedding") continue;
             if (model.Type is null or "model" or "other") model.Type = IsTranscriptionModel(model.Id) ? "transcription"
-                : Has(model.Id, "rerank") ? "reranking" : IsImageModel(model.Id) ? "image" : "language";
+                : Has(model.Id, "rerank") ? "reranking" : Has(model.Id, "embed") ? "embedding" : IsImageModel(model.Id) ? "image" : "language";
             yield return model;
         }
     }
