@@ -62,6 +62,13 @@ internal sealed partial class SonioxProvider(IHttpClientFactory clients, IProvid
             }
         }
 
+        foreach (var item in Array(Property(await InteractionModelsAsync(client, key, ct), "models")))
+        {
+            if (String(item, "id") is not { } id || !IsInteractionModel(id) || !seen.Add(id)) continue;
+            yield return Model(id, String(item, "name") ?? id, "audio", "Soniox Omnio realtime voice model.",
+                LanguageTags(item).Concat(["realtime", "realtime-token"]));
+        }
+
         var cursors = new HashSet<string>(StringComparer.Ordinal);
         var path = "v1/voices?limit=100";
         for (int pageNumber = 0; pageNumber < 100; pageNumber++)
@@ -83,8 +90,9 @@ internal sealed partial class SonioxProvider(IHttpClientFactory clients, IProvid
     public async Task<RealtimeTokenResponse> CreateRealtimeTokenAsync(string model, RealtimeTokenRequest request,
         IReadOnlyDictionary<string, string> headers, CancellationToken ct)
     {
+        if (IsInteractionModel(model)) return await CreateInteractionTokenAsync(model, request, headers, ct);
         if (!model.StartsWith("stt-rt-", StringComparison.Ordinal))
-            throw new ProviderRequestException("Select a Soniox realtime transcription model.");
+            throw new ProviderRequestException("Select a Soniox Omnio or realtime transcription model.");
         RealtimeOptions.ValidateNativeConfig(request.SessionConfig);
         var options = NativeMediaOptions.Read(Id, ScopedOptions(request.SessionConfig?.ProviderOptions), NoReservedOptions);
         var expirySeconds = OptionInt(options, "expires_in_seconds", 3600) ?? 1800;
