@@ -10,7 +10,7 @@ using static Streaik.Providers.MediaHttp;
 namespace Streaik.Providers;
 
 internal sealed partial class TogetherProvider(IHttpClientFactory clients, IProviderCredentials credentials, IMemoryCache cache)
-    : CompatibleTextProvider(clients, credentials, Id, "messages")
+    : CompatibleTextProvider(clients, credentials, Id, "messages"), IEmbeddingMetadataProvider
 {
     internal const string Id = "together";
     private const decimal PerMillion = 1_000_000m;
@@ -42,6 +42,20 @@ internal sealed partial class TogetherProvider(IHttpClientFactory clients, IProv
             && usage.AdditionalProperties?.GetValueOrDefault("cached_tokens") is { ValueKind: JsonValueKind.Number } cached
             && cached.TryGetInt32(out var count) && count >= 0)
             (usage.PromptTokensDetails ??= new()).CachedTokens = count;
+    }
+
+    public async Task<OpenAIEmbeddingResponse> EmbedAsync(OpenAIEmbeddingRequest request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
+        => (await EmbedWithMetadataAsync(request, headers, ct)).Result;
+
+    public async Task<(OpenAIEmbeddingResponse Result, JsonElement Body, Dictionary<string, string?> Headers)> EmbedWithMetadataAsync(
+        OpenAIEmbeddingRequest request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
+    {
+        using var client = CreateClient();
+        var (body, upstream) = await NativeHttp.PostJsonAsync(client, "embeddings", NativeOptionsPayload.Build(request, Id, Json), Bearer(ApiKey()), headers, Json, ct);
+        if (Property(body, "data").ValueKind != JsonValueKind.Array) throw new JsonException("Missing Together embeddings.");
+        var result = body.Deserialize<OpenAIEmbeddingResponse>(Json) ?? throw new JsonException("Missing Together embedding response.");
+        result.Model = String(body, "model") ?? request.Model;
+        return (result, body, NativeHttp.SafeResponseMetadataHeaders(upstream));
     }
 
     public override async IAsyncEnumerable<Model> ListModelsAsync([EnumeratorCancellation] CancellationToken ct)
