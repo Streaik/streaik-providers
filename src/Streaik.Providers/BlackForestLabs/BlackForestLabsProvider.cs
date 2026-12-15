@@ -29,6 +29,7 @@ internal sealed partial class BlackForestLabsProvider(IHttpClientFactory clients
     private const int VideoLimit = 64 * 1024 * 1024;
     private static readonly string[] ImageModels = [Flux31Image, "flux-3-image", "flux-3-image-klein", "flux-2-max", "flux-2-pro",
         "flux-2-pro-preview", "flux-2-flex", "flux-2-klein-9b", "flux-2-klein-9b-preview", "flux-2-klein-4b",
+        "flux-kontext-pro", "flux-kontext-max",
         "flux-tools/outpainting-v1", "flux-tools/erase-v1", "flux-tools/deblur-v1"];
     private static readonly string[] VideoModels = [Flux31Video, "flux-3-video", "flux-3-video-draft-enhance", "flux-tools/video-edit-v1", "flux-tools/video-upscale-v1"];
     private static readonly string[] ImageMediaFields = ["sample", "samples", "images", "image", "url", "b64_json", "base64"];

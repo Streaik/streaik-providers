@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Numerics;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Streaik.OpenAI.Models;
@@ -58,6 +59,7 @@ internal sealed partial class BlackForestLabsProvider
         var warnings = new List<object>();
         var flux31 = model == Flux31Image;
         var flux3 = flux31 || model is "flux-3-image" or "flux-3-image-klein";
+        var kontext = model is "flux-kontext-pro" or "flux-kontext-max";
         var tool = model.StartsWith("flux-tools/", StringComparison.Ordinal);
         var erase = model == "flux-tools/erase-v1";
         var outpaint = model == "flux-tools/outpainting-v1";
@@ -65,7 +67,7 @@ internal sealed partial class BlackForestLabsProvider
         foreach (var (key, value) in standard)
         {
             if (value is null || key is "model" or "prompt" or "n" or "size" or "images" or "mask" or "stream" or "partial_images" or "response_format") continue;
-            if (key == "output_format" && model != "flux-3-image" || key == "user" && flux3) payload[key] = value.DeepClone();
+            if (key == "output_format" && (model == "flux-3-image" || kontext) || key == "user" && (flux3 || kontext)) payload[key] = value.DeepClone();
             else warnings.Add(Warning(key));
         }
         if (flux31)
@@ -79,10 +81,20 @@ internal sealed partial class BlackForestLabsProvider
         {
             if (!tool && string.IsNullOrWhiteSpace(prompt)) throw new ProviderRequestException("'prompt' is required.");
             if (!string.IsNullOrWhiteSpace(prompt)) payload["prompt"] = prompt;
-            if ((!flux31 || payload["width"] is null && payload["height"] is null)
-                && Dimensions(size, ReadString(payload["aspect_ratio"]), flux3, outpaint) is { } d)
-            { payload["width"] = d.Width; payload["height"] = d.Height; }
-            if (!flux3) payload.Remove("aspect_ratio");
+            if (kontext)
+            {
+                if (!string.IsNullOrWhiteSpace(size) && !size.Equals("auto", StringComparison.OrdinalIgnoreCase) && payload["aspect_ratio"] is null)
+                    payload["aspect_ratio"] = AspectRatio(size);
+                payload.Remove("width");
+                payload.Remove("height");
+            }
+            else
+            {
+                if ((!flux31 || payload["width"] is null && payload["height"] is null)
+                    && Dimensions(size, ReadString(payload["aspect_ratio"]), flux3, outpaint) is { } d)
+                { payload["width"] = d.Width; payload["height"] = d.Height; }
+                if (!flux3) payload.Remove("aspect_ratio");
+            }
         }
         if (tool)
         {
@@ -105,14 +117,14 @@ internal sealed partial class BlackForestLabsProvider
         }
         else
         {
-            var max = model.StartsWith("flux-2-klein-", StringComparison.Ordinal) ? 4 : 8;
+            var max = model.StartsWith("flux-2-klein-", StringComparison.Ordinal) || kontext ? 4 : 8;
             if (images.Count > max) warnings.Add(Warning("files", $"Only the first {max} images are used."));
             for (var i = 0; i < Math.Min(images.Count, max); i++) payload[i == 0 ? "input_image" : $"input_image_{i + 1}"] = images[i];
         }
         var fallback = ReadString(payload["output_format"])?.ToLowerInvariant() switch
         {
             "png" => "image/png", "webp" => "image/webp", "jpeg" or "jpg" => "image/jpeg",
-            _ => model == "flux-3-image" ? "image/png" : "image/jpeg"
+            _ => model is "flux-3-image" or "flux-kontext-pro" or "flux-kontext-max" ? "image/png" : "image/jpeg"
         };
 
         using var client = clients.CreateClient(Id);
@@ -177,6 +189,13 @@ internal sealed partial class BlackForestLabsProvider
         => text?.ToLowerInvariant().Split(first, second) is [var w, var h]
             && int.TryParse(w, NumberStyles.None, CultureInfo.InvariantCulture, out var width) && width > 0
             && int.TryParse(h, NumberStyles.None, CultureInfo.InvariantCulture, out var height) && height > 0 ? (width, height) : null;
+
+    private static string AspectRatio(string size)
+    {
+        var ratio = ParsePair(size, 'x', ':') ?? throw new ProviderRequestException("'size' must contain a width and height, or be auto.");
+        var divisor = (int)BigInteger.GreatestCommonDivisor(ratio.Width, ratio.Height);
+        return $"{ratio.Width / divisor}:{ratio.Height / divisor}";
+    }
 
     private static string? ReadString(JsonNode? node) => node is JsonValue value && value.TryGetValue<string>(out var text) ? text : null;
 
