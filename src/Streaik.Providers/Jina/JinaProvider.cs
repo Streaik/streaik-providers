@@ -58,7 +58,8 @@ internal sealed class JinaProvider(IHttpClientFactory clients, IProviderCredenti
             throw new ProviderRequestException("Nonempty 'input' is required.");
         if (request.Dimensions is <= 0) throw new ProviderRequestException("'dimensions' must be positive.");
         var encoding = request.EncodingFormat?.ToLowerInvariant();
-        if (encoding is not (null or "float" or "base64")) throw new ProviderRequestException("'encoding_format' must be float or base64.");
+        if (encoding is not (null or "float" or "base64" or "binary" or "ubinary"))
+            throw new ProviderRequestException("'encoding_format' must be float, base64, binary, or ubinary.");
 
         var payload = new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase);
         foreach (var (key, value) in request.AdditionalProperties ?? [])
