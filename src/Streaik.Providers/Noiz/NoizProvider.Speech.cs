@@ -7,11 +7,10 @@ namespace Streaik.Providers.Noiz;
 
 internal sealed partial class NoizProvider
 {
+    // Reserve gateway-owned fields, not native options used for validation and multipart serialization.
     private static readonly HashSet<string> SpeechControls = new(StringComparer.OrdinalIgnoreCase)
     {
-        "model", "input", "text", "prompt", "voice", "instructions", "response_format", "stream_format", "stream", "file",
-        "voice_id", "output_format", "target_lang", "language", "speed", "filter_type", "quality_preset", "duration",
-        "similarity_enh", "emo", "trim_silence", "save_voice"
+        "model", "input", "text", "prompt", "voice", "instructions", "response_format", "stream_format", "stream", "file"
     };
     private static readonly Dictionary<string, string[]> GuestVoices = new(StringComparer.Ordinal)
     {
