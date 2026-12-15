@@ -418,7 +418,7 @@ internal abstract class CompatibleChatProvider(IHttpClientFactory clients, IProv
         var auth = ChatAuth();
         using var client = CreateClient();
         PrepareCompatibleRequest(request);
-        return await NativeHttp.PostAsync<object, ChatCompletion>(client, ChatEndpointFor(request.Model), ChatBody(request, false), auth, headers, Json, ct);
+        return await NativeHttp.PostAsync<object, ChatCompletion>(client, ChatEndpointFor(request.Model), BuildCompatiblePayload(request, false), auth, headers, Json, ct);
     }
 
     public virtual async IAsyncEnumerable<ChatCompletionUpdate> StreamChatAsync(ChatCompletionOptions request, IReadOnlyDictionary<string, string> headers,
@@ -427,13 +427,13 @@ internal abstract class CompatibleChatProvider(IHttpClientFactory clients, IProv
         var auth = ChatAuth();
         using var client = CreateClient();
         PrepareCompatibleRequest(request);
-        await foreach (var part in NativeHttp.StreamAsync<object, ChatCompletionUpdate>(client, ChatEndpointFor(request.Model), ChatBody(request, true), auth, headers, Json, _ => false, ct))
+        await foreach (var part in NativeHttp.StreamAsync<object, ChatCompletionUpdate>(client, ChatEndpointFor(request.Model), BuildCompatiblePayload(request, true), auth, headers, Json, _ => false, ct))
             yield return part;
     }
 
     protected virtual bool AcceptChatOptionEnvelopes => false;
 
-    private object ChatBody(ChatCompletionOptions request, bool stream)
+    protected virtual object BuildCompatiblePayload(ChatCompletionOptions request, bool stream)
         => AcceptChatOptionEnvelopes ? NativeOptionsPayload.Build(request, id, Json, stream, mediaOptions: true, legacyMetadata: true)
             : this is INativeChatOptionsProvider && request.AdditionalProperties?.ContainsKey(id) == true
             ? NativeOptionsPayload.Build(request, id, Json, stream) : request;
