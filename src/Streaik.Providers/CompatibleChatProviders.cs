@@ -256,7 +256,7 @@ public static class CompatibleChatProviderRegistration
             => ProviderPrices.ReadPair(Property(model, "pricing"), "prompt", "completion");
     }
     private sealed class Nvidia(IHttpClientFactory clients, IProviderCredentials credentials)
-        : CompatibleChatProvider(clients, credentials, "nvidia"), INativeChatOptionsProvider
+        : CompatibleChatEmbeddingProvider(clients, credentials, "nvidia", ""), INativeChatOptionsProvider
     {
         public override async IAsyncEnumerable<Model> ListModelsAsync([EnumeratorCancellation] CancellationToken ct)
         {
