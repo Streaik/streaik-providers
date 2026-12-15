@@ -11,7 +11,7 @@ internal static class NativeOptionsPayload
     };
 
     public static Dictionary<string, JsonElement> Build<T>(T request, string provider, JsonSerializerOptions json, bool? stream = null,
-        bool mediaOptions = false, bool legacyMetadata = false)
+        bool mediaOptions = false, bool legacyMetadata = false, IReadOnlySet<string>? scopedOverrides = null)
     {
         var source = JsonSerializer.SerializeToElement(request, json);
         var typed = json.GetTypeInfo(typeof(T)).Properties.Where(property => !property.IsExtensionData)
@@ -20,6 +20,7 @@ internal static class NativeOptionsPayload
         reserved.UnionWith(Controls);
         reserved.Add(provider);
         var body = new Dictionary<string, JsonElement>(StringComparer.Ordinal);
+        Dictionary<string, JsonElement>? overrides = scopedOverrides is null ? null : new(StringComparer.Ordinal);
         if (mediaOptions || legacyMetadata)
         {
             reserved.Add("providerOptions");
@@ -37,6 +38,8 @@ internal static class NativeOptionsPayload
         if (source.TryGetProperty(provider, out var options)) Merge(options);
         foreach (var property in source.EnumerateObject())
             if (typed.Contains(property.Name) || !reserved.Contains(property.Name)) body[property.Name] = property.Value;
+        if (overrides is not null)
+            foreach (var (name, value) in overrides) body[name] = value;
         if (stream is { } enabled) body["stream"] = JsonSerializer.SerializeToElement(enabled);
         return body;
 
@@ -44,7 +47,9 @@ internal static class NativeOptionsPayload
         {
             if (options.ValueKind != JsonValueKind.Object) throw new ProviderRequestException($"{provider} options must be an object.");
             foreach (var property in options.EnumerateObject())
-                if (!reserved.Contains(property.Name)) body[property.Name] = property.Value;
+                if (scopedOverrides?.Contains(property.Name) == true && !Controls.Contains(property.Name))
+                    overrides![property.Name] = property.Value;
+                else if (!reserved.Contains(property.Name)) body[property.Name] = property.Value;
         }
     }
 }
