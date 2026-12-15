@@ -428,13 +428,7 @@ internal abstract class CompatibleChatProvider(IHttpClientFactory clients, IProv
         using var client = CreateClient();
         PrepareCompatibleRequest(request);
         await foreach (var part in NativeHttp.StreamAsync<object, ChatCompletionUpdate>(client, ChatEndpointFor(request.Model), ChatBody(request, true), auth, headers, Json, _ => false, ct))
-        {
-            // Groq supplies streaming usage in an extension instead of the standard field.
-            if (id == "groq" && part.Usage is null && part.AdditionalProperties?.TryGetValue("x_groq", out var groq) == true
-                && Property(groq, "usage") is { ValueKind: JsonValueKind.Object } usage)
-                part.Usage = usage.Deserialize<ChatCompletionUsage>(Json);
             yield return part;
-        }
     }
 
     protected virtual bool AcceptChatOptionEnvelopes => false;

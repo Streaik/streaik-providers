@@ -87,7 +87,7 @@ internal sealed class OPInferenceProvider(IHttpClientFactory clients, IProviderC
                 Created = ProviderModelJson.ReadCreated(item),
                 ContextWindow = ReadInt(item, "context_length"),
                 MaxTokens = ReadInt(item, "max_output_tokens"),
-                Pricing = Pricing(Property(item, "pricing"))
+                Pricing = ReadRulePricing(Property(item, "pricing"))
             };
         }
     }
@@ -95,7 +95,7 @@ internal sealed class OPInferenceProvider(IHttpClientFactory clients, IProviderC
     private static int? ReadInt(JsonElement item, string field)
         => Property(item, field) is { ValueKind: JsonValueKind.Number } number && number.TryGetInt32(out var value) ? value : null;
 
-    private static ModelPricing? Pricing(JsonElement pricing)
+    private static ModelPricing? ReadRulePricing(JsonElement pricing)
     {
         var rates = ReadRulePrices(pricing);
         return rates.TryGetValue("input_tokens", out var input) || rates.TryGetValue("prompt_tokens", out input)
