@@ -47,8 +47,8 @@ internal sealed partial class SpeechifyProvider(IHttpClientFactory clients, IPro
         var plan = Plan(request, stream: true);
         if (plan.Format == "wav")
         {
-            using var response = await SpeakBufferedAsync(Plan(request, stream: false), headers, ct);
-            await foreach (var part in ReadAudioAsync(response, request.Model, request.Instructions, request.Speed is not null, raw: false, rate: null, ct))
+            using var responseItem = await SpeakBufferedAsync(Plan(request, stream: false), headers, ct);
+            await foreach (var part in ReadAudioAsync(responseItem, request.Model, request.Instructions, request.Speed is not null, raw: false, rate: null, ct))
                 yield return part;
             yield break;
         }
