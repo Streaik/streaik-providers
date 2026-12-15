@@ -9,7 +9,7 @@ public static class HyperbolicProviderRegistration
 {
     public static IServiceCollection AddHyperbolic(this IServiceCollection services)
     {
-        ProviderServiceCollectionExtensions.AddClient(services, HyperbolicProvider.Id, "https://api.hyperbolic.xyz/v1/");
+        ProviderServiceCollectionExtensions.AddClient(services, HyperbolicProvider.Id, "https://api.hyperbolic.ai/inference/v1/");
         return services.AddProvider<HyperbolicProvider>(HyperbolicProvider.Id);
     }
 }
