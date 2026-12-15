@@ -6,8 +6,10 @@ using static Streaik.Providers.MediaHttp;
 namespace Streaik.Providers;
 
 internal sealed class GroqProvider(IHttpClientFactory clients, IProviderCredentials credentials)
-    : CompatibleChatProvider(clients, credentials, "groq"), IResponsesProvider
+    : CompatibleChatEmbeddingProvider(clients, credentials, Id, ""), IResponsesProvider
 {
+    internal const string Id = "groq";
+
     public async Task<ResponseResult> CreateResponseAsync(ResponseRequest request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
     {
         using var client = CreateClient();
