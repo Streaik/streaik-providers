@@ -9,7 +9,9 @@ namespace Streaik.Providers;
 
 internal class BearerTextEndpoints(IHttpClientFactory clients, IProviderCredentials credentials, string id, bool allowAnonymous = false,
     string prefix = "", string? defaultAnthropicVersion = null, string messagesPath = "messages", string responsesPath = "responses",
-    bool messagesApiKeyHeader = false, bool providerOptionsEnvelope = false, bool legacyMetadata = false)
+    bool messagesApiKeyHeader = false, bool providerOptionsEnvelope = false, bool legacyMetadata = false,
+    string? messagesClient = null, bool messagesApiKeyOnly = false, bool fixedAnthropicVersion = false,
+    Action<string, Dictionary<string, JsonElement>>? prepare = null)
     : IResponsesProvider, IMessagesProvider, INativeChatOptionsProvider
 {
     public Task<ResponseResult> CreateResponseAsync(ResponseRequest request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
@@ -29,20 +31,29 @@ internal class BearerTextEndpoints(IHttpClientFactory clients, IProviderCredenti
     private async Task<TResult> PostAsync<TRequest, TResult>(string path, TRequest request,
         IReadOnlyDictionary<string, string> headers, JsonSerializerOptions json, CancellationToken ct)
     {
-        using var client = CreateClient();
+        using var client = CreateClient(path == messagesPath ? messagesClient : null);
         return await NativeHttp.PostAsync<Dictionary<string, JsonElement>, TResult>(client, prefix + path,
-            NativeOptionsPayload.Build(request, id, json, false, mediaOptions: providerOptionsEnvelope, legacyMetadata: legacyMetadata),
-            Auth(path, headers), headers, json, ct);
+            Payload(path, request, json, false), Auth(path, headers), RequestHeaders(path, headers), json, ct);
     }
 
     private async IAsyncEnumerable<TEvent> StreamAsync<TRequest, TEvent>(string path, TRequest request,
         IReadOnlyDictionary<string, string> headers, JsonSerializerOptions json, Func<TEvent, bool> terminal, [EnumeratorCancellation] CancellationToken ct)
     {
-        using var client = CreateClient();
+        using var client = CreateClient(path == messagesPath ? messagesClient : null);
         await foreach (var part in NativeHttp.StreamAsync<Dictionary<string, JsonElement>, TEvent>(client, prefix + path,
-            NativeOptionsPayload.Build(request, id, json, true, mediaOptions: providerOptionsEnvelope, legacyMetadata: legacyMetadata),
-            Auth(path, headers), headers, json, terminal, ct)) yield return part;
+            Payload(path, request, json, true), Auth(path, headers), RequestHeaders(path, headers), json, terminal, ct)) yield return part;
     }
+
+    private Dictionary<string, JsonElement> Payload<T>(string path, T request, JsonSerializerOptions json, bool stream)
+    {
+        var payload = NativeOptionsPayload.Build(request, id, json, stream, mediaOptions: providerOptionsEnvelope, legacyMetadata: legacyMetadata);
+        prepare?.Invoke(path, payload);
+        return payload;
+    }
+
+    private IReadOnlyDictionary<string, string> RequestHeaders(string path, IReadOnlyDictionary<string, string> headers)
+        => path == messagesPath && fixedAnthropicVersion ? headers.Where(entry =>
+            !entry.Key.Equals("anthropic-version", StringComparison.OrdinalIgnoreCase)).ToDictionary() : headers;
 
     private Action<HttpRequestHeaders> Auth(string path, IReadOnlyDictionary<string, string> headers)
     {
@@ -51,10 +62,11 @@ internal class BearerTextEndpoints(IHttpClientFactory clients, IProviderCredenti
         return outbound =>
         {
             authenticate(outbound);
-            if (messagesApiKeyHeader && outbound.Authorization?.Parameter is { } key)
+            if ((messagesApiKeyHeader || messagesApiKeyOnly) && outbound.Authorization?.Parameter is { } key)
                 outbound.Add("x-api-key", key);
+            if (messagesApiKeyOnly) outbound.Authorization = null;
             if (defaultAnthropicVersion is not null
-                && !headers.Keys.Any(name => name.Equals("anthropic-version", StringComparison.OrdinalIgnoreCase)))
+                && (fixedAnthropicVersion || !headers.Keys.Any(name => name.Equals("anthropic-version", StringComparison.OrdinalIgnoreCase))))
                 outbound.Add("anthropic-version", defaultAnthropicVersion);
         };
     }

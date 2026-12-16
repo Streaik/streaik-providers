@@ -14,13 +14,14 @@ public static class OpenAICompatibleDecisions
 
     internal static async Task<DecisionResponse> DecideAsync(HttpClient client, string path, string key, string provider,
         DecisionRequest request, IReadOnlyDictionary<string, string> headers, CancellationToken ct,
-        Action<OpenAIDecisionRequest, JsonElement?>? validate = null, Func<JsonElement, JsonElement>? normalize = null)
+        Action<OpenAIDecisionRequest, JsonElement?>? validate = null, Func<JsonElement, JsonElement>? normalize = null, bool sanitizeMetadata = false)
     {
         var native = DecisionRequests.ToOpenAI(request, provider, out var rawInput);
         var (result, body, upstreamHeaders) = await SendAsync(client, path, key, native, rawInput, headers, ct, validate, normalize);
         var answers = request.Questions.Zip(result.Answers).ToDictionary(x => x.First.Key,
             x => MapAnswer(x.First.Value, x.Second), StringComparer.Ordinal);
-        return DecisionResults.Sdk(provider, result.Model, body, upstreamHeaders, answers, result.Usage.InputTokens, result.Usage.OutputTokens);
+        return DecisionResults.Sdk(provider, result.Model, sanitizeMetadata ? NativeMediaOptions.SafeResult(body, key) : body,
+            sanitizeMetadata ? NativeHttp.SafeResponseMetadataHeaders(upstreamHeaders) : upstreamHeaders, answers, result.Usage.InputTokens, result.Usage.OutputTokens);
     }
 
     private static async Task<(OpenAIDecisionResponse Result, JsonElement Body, Dictionary<string, string?> Headers)> SendAsync(
