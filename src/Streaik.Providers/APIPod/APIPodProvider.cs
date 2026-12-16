@@ -6,10 +6,15 @@ public static class APIPodRegistration
 {
     public static IServiceCollection AddAPIPod(this IServiceCollection services)
     {
-        ProviderServiceCollectionExtensions.AddClient(services, "apipod", "https://api.apipod.ai/v1/");
-        return services.AddProvider<APIPodProvider>("apipod");
+        ProviderServiceCollectionExtensions.AddClient(services, APIPodProvider.Id, "https://api.apipod.ai/v1/");
+        PublicMediaDelivery.AddClient(services, APIPodProvider.Assets);
+        return services.AddProvider<APIPodProvider>(APIPodProvider.Id);
     }
 }
 
 internal sealed class APIPodProvider(IHttpClientFactory clients, IProviderCredentials credentials)
-    : CompatibleChatProvider(clients, credentials, "apipod"), INativeChatOptionsProvider;
+    : CompatibleChatProvider(clients, credentials, Id), INativeChatOptionsProvider
+{
+    internal const string Id = "apipod";
+    internal const string Assets = "apipod-assets";
+}
