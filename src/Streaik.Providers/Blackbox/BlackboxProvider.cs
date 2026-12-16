@@ -184,7 +184,10 @@ internal sealed class BlackboxProvider(IHttpClientFactory clients, IProviderCred
         {
             if (part.Start is { } start) textId = $"msg_{start.Id}";
             if (part.Type is "log" or "status" or "error")
-                yield return new DataUIPart { Type = $"data-blackbox-{part.Type}", Data = part.Raw, Transient = true };
+                yield return new MessageMetadataUIPart { MessageMetadata = new()
+                {
+                    ["providerMetadata"] = new Dictionary<string, object> { [Id] = new { type = part.Type, data = part.Raw } }
+                } };
             var text = part.End is { } final && !opened ? final.Text : part.Text;
             if (!string.IsNullOrWhiteSpace(text))
             {
@@ -194,7 +197,6 @@ internal sealed class BlackboxProvider(IHttpClientFactory clients, IProviderCred
             if (part.End is { } end)
             {
                 if (opened) yield return new TextEndUIMessageStreamPart { Id = textId! };
-                yield return new DataUIPart { Type = "data-blackbox-status", Data = end.Metadata, Transient = true };
                 if (!end.Succeeded) yield return new ErrorUIPart { ErrorText = end.Error! };
                 yield return new FinishUIPart { FinishReason = end.Succeeded ? "stop" : "error", MessageMetadata = new()
                     { Model = request.Model, Timestamp = DateTimeOffset.UtcNow, Usage = new(), ProviderMetadata = NativeMediaOptions.Metadata(Id, end.Metadata) } };
