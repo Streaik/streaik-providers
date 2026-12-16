@@ -165,20 +165,23 @@ internal sealed partial class GoogleGeminiProvider : IEmbeddingsProvider, IImage
     private async Task<HttpResponseMessage> GenerateLyriaAsync(string model, AudioSpeechRequest request, JsonElement? nativeFormat, CancellationToken ct)
     {
         var format = request.ResponseFormat?.ToLowerInvariant();
-        if (format is not (null or "mp3") && !(format == "wav" && model == GoogleModelIds.Lyria35))
-            throw new ProviderRequestException(model == GoogleModelIds.Lyria35 ? "Lyria 3.5 supports mp3 or wav." : "Lyria 3 Clip supports mp3.", 422);
-        if (nativeFormat is not null && model != GoogleModelIds.Lyria35)
+        var supportsWav = model is GoogleModelIds.Lyria35 or GoogleModelIds.Lyria4;
+        if (format is not (null or "mp3") && !(format == "wav" && supportsWav))
+            throw new ProviderRequestException(supportsWav ? "This Lyria model supports mp3 or wav." : "Lyria 3 Clip supports mp3.", 422);
+        if (nativeFormat is not null && !supportsWav)
             throw new ProviderRequestException("Lyria 3 Clip uses the default MP3 output format.", 422);
         var body = new JsonObject { ["model"] = model, ["input"] = string.IsNullOrWhiteSpace(request.Instructions)
             ? request.Input : request.Instructions + "\n\n" + request.Input, ["store"] = false };
         if (nativeFormat is { } native) body["response_format"] = Copy(native);
         else if (format == "wav") body["response_format"] = new JsonObject { ["type"] = "audio", ["mime_type"] = "audio/wav" };
-        var result = await RunInteractionAsync(body, ct);
+        var result = model == GoogleModelIds.Lyria4 ? await PostLyria4JsonAsync(InteractionsPath, body, ct, revision: true)
+            : await RunInteractionAsync(body, ct);
         var audio = OutputParts(result).LastOrDefault(part => String(part, "type") == "audio" && String(part, "data") is { Length: > 0 });
         var data = String(audio, "data") ?? throw new JsonException("Google did not return Lyria audio.");
-        if (data.Length > (InlineLimit + 2) / 3 * 4) throw new JsonException("Lyria audio exceeds the inline audio limit.");
+        var limit = model == GoogleModelIds.Lyria4 ? LyriaAudioLimit : InlineLimit;
+        if (data.Length > (limit + 2) / 3 * 4) throw new JsonException("Lyria audio exceeds the inline audio limit.");
         var bytes = Convert.FromBase64String(data);
-        if (bytes.Length is 0 or > InlineLimit) throw new JsonException("Invalid Lyria audio output length.");
+        if (bytes.Length == 0 || bytes.Length > limit) throw new JsonException("Invalid Lyria audio output length.");
         var mime = String(audio, "mime_type") switch
         {
             "audio/mp3" or "audio/mpeg" => "audio/mpeg",

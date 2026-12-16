@@ -97,9 +97,14 @@ internal sealed partial class GoogleGeminiProvider
             var image = imageChat && seenModels.Add((model.Id, "image"))
                 ? new Model { Id = model.Id, Name = model.Name, Description = model.Description, OwnedBy = model.OwnedBy, Type = "image" }
                 : null;
+            var musicChat = model.Id == GoogleModelIds.Lyria4 && seenModels.Add((model.Id, "language"))
+                ? new Model { Id = model.Id, Name = model.Name, Description = model.Description, OwnedBy = model.OwnedBy,
+                    Type = "language", ContextWindow = model.ContextWindow, MaxTokens = model.MaxTokens }
+                : null;
             if (listModel) yield return model;
             if (video is not null) yield return video;
             if (image is not null) yield return image;
+            if (musicChat is not null) yield return musicChat;
         }
 
         var seen = new HashSet<string>(StringComparer.Ordinal);
@@ -192,8 +197,9 @@ internal static class GoogleModelIds
 {
     internal const string RoboticsStreaming = "gemini-robotics-er-2-streaming-preview";
     internal const string Lyria35 = "lyria-3.5";
+    internal const string Lyria4 = "lyria-4";
     internal static bool IsGemma4(string model) => model is "gemma-4-26b-a4b-it" or "gemma-4-31b-it";
-    internal static bool IsLyria(string model) => model is "lyria-3-clip-preview" or Lyria35;
+    internal static bool IsLyria(string model) => model is "lyria-3-clip-preview" or Lyria35 or Lyria4;
 
     internal static bool IsBatchTranscription(string model) => model is "gemini-transcribe-1" or "gemini-3.5-transcribe";
 
