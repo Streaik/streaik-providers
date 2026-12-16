@@ -13,7 +13,7 @@ namespace Streaik.Providers;
 internal sealed class CompatibleTranscriptionEndpoints(IHttpClientFactory clients, IProviderCredentials credentials, string id,
     string path = "v1/audio/transcriptions", string? batchOnlyModel = null, bool includeResponseMetadata = false,
     string? batchResponseFormat = "verbose_json", string? translationPath = null, bool parseSubRip = false, bool sanitizeResponseMetadata = false,
-    bool encodeNestedMultipart = false, bool translationSupportsStreaming = false, string? booleanQueryField = null)
+    bool encodeNestedMultipart = false, bool translationSupportsStreaming = false, string? booleanQueryField = null, bool acceptPlainText = false)
 {
     private const int MaxAudioBytes = 25 * 1024 * 1024;
     private static readonly HashSet<string> Controls = new(StringComparer.OrdinalIgnoreCase) { "model", "file", "stream" };
@@ -76,12 +76,15 @@ internal sealed class CompatibleTranscriptionEndpoints(IHttpClientFactory client
             transcript.ProviderMetadata = NativeMediaOptions.Metadata(id, new { subtitles });
             return transcript;
         }
-        var body = await NativeHttp.ReadAsync<JsonElement>(response, Json, ct);
+        var body = acceptPlainText && response.Content.Headers.ContentType?.MediaType == "text/plain"
+            ? JsonSerializer.SerializeToElement(await response.Content.ReadAsStringAsync(ct))
+            : await NativeHttp.ReadAsync<JsonElement>(response, Json, ct);
         var metadata = sanitizeResponseMetadata ? NativeMediaOptions.SafeResult(body, RequiredKey(credentials, id)) : body;
-        var result = new TranscriptionResponse { Text = TranscriptText(body),
+        var result = new TranscriptionResponse { Text = acceptPlainText && body.ValueKind == JsonValueKind.String ? body.GetString()! : TranscriptText(body),
             Language = String(body, "language"), DurationInSeconds = Number(body, "duration"),
             Segments = Array(Property(body, "segments")).Select(part => new TranscriptionSegment { Text = String(part, "text") ?? "",
-                StartSecond = Number(part, "start") ?? 0, EndSecond = Number(part, "end") ?? 0 }).ToArray(),
+                StartSecond = Number(part, "start") ?? (acceptPlainText ? Number(part, "start_second") ?? Number(part, "startSecond") : null) ?? 0,
+                EndSecond = Number(part, "end") ?? (acceptPlainText ? Number(part, "end_second") ?? Number(part, "endSecond") : null) ?? 0 }).ToArray(),
             ProviderMetadata = NativeMediaOptions.Metadata(id, metadata) };
         if (includeResponseMetadata)
             result.Response = new() { ModelId = model, Body = metadata, Timestamp = DateTime.UtcNow, Headers = NativeHttp.SafeResponseMetadataHeaders(response) };
