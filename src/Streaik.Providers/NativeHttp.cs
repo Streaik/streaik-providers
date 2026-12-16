@@ -133,22 +133,23 @@ internal static class NativeHttp
             if (!request.Headers.Contains(name)) request.Headers.TryAddWithoutValidation(name, value);
     }
 
-    internal static async Task<HttpResponseMessage> SendAsync(HttpClient client, HttpRequestMessage request, CancellationToken ct)
+    internal static async Task<HttpResponseMessage> SendAsync(HttpClient client, HttpRequestMessage request, CancellationToken ct,
+        Func<JsonElement, string?>? errorText = null)
     {
         var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct);
         if (response.IsSuccessStatusCode) return response;
         using (response)
         {
-            await EnsureSuccessAsync(response, request, client.DefaultRequestHeaders, ct);
+            await EnsureSuccessAsync(response, request, client.DefaultRequestHeaders, ct, errorText);
             throw new HttpRequestException("Unexpected upstream response.");
         }
     }
 
     internal static async Task EnsureSuccessAsync(HttpResponseMessage response, HttpRequestMessage request,
-        HttpRequestHeaders defaultHeaders, CancellationToken ct)
+        HttpRequestHeaders defaultHeaders, CancellationToken ct, Func<JsonElement, string?>? errorText = null)
     {
         if (response.IsSuccessStatusCode) return;
-        if ((int)response.StatusCode >= 400 && await ProviderErrorText.ReadAsync(response, ct) is { } message)
+        if ((int)response.StatusCode >= 400 && await ProviderErrorText.ReadAsync(response, ct, errorText) is { } message)
         {
             var credentials = request.Headers.Concat(defaultHeaders).Where(header => ProviderErrorText.IsCredentialHeader(header.Key))
                 .SelectMany(header => header.Value).SelectMany(ProviderErrorText.CredentialValues);

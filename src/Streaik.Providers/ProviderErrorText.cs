@@ -54,7 +54,7 @@ internal static partial class ProviderErrorText
     private static JsonElement Property(JsonElement value, string name) =>
         value.ValueKind == JsonValueKind.Object && value.TryGetProperty(name, out var property) ? property : default;
 
-    private static string? ReadString(JsonElement value)
+    internal static string? ReadString(JsonElement value)
     {
         if (value.ValueKind != JsonValueKind.String) return null;
         try { return value.GetString() is { } text && !string.IsNullOrWhiteSpace(text) ? text : null; }
