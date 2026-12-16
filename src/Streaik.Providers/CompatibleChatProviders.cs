@@ -383,10 +383,12 @@ public static class CompatibleChatProviderRegistration
 
 }
 
-internal abstract class CompatibleTextProvider(IHttpClientFactory clients, IProviderCredentials credentials, string id, string messagesPath, string prefix = "")
+internal abstract class CompatibleTextProvider(IHttpClientFactory clients, IProviderCredentials credentials, string id, string messagesPath, string prefix = "",
+    bool nativeOptionEnvelopes = false)
     : CompatibleChatProvider(clients, credentials, id, prefix), IResponsesProvider, IMessagesProvider, INativeChatOptionsProvider
 {
-    private readonly BearerTextEndpoints _text = new(clients, credentials, id, prefix: prefix, defaultAnthropicVersion: "2023-06-01", messagesPath: messagesPath);
+    private readonly BearerTextEndpoints _text = new(clients, credentials, id, prefix: prefix, defaultAnthropicVersion: "2023-06-01", messagesPath: messagesPath,
+        providerOptionsEnvelope: nativeOptionEnvelopes, legacyMetadata: nativeOptionEnvelopes);
 
     public Task<ResponseResult> CreateResponseAsync(ResponseRequest request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
         => _text.CreateResponseAsync(request, headers, ct);
