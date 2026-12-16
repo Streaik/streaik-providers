@@ -12,7 +12,7 @@ public static class APIPodRegistration
     }
 }
 
-internal sealed class APIPodProvider(IHttpClientFactory clients, IProviderCredentials credentials)
+internal sealed partial class APIPodProvider(IHttpClientFactory clients, IProviderCredentials credentials)
     : CompatibleChatProvider(clients, credentials, Id), INativeChatOptionsProvider
 {
     internal const string Id = "apipod";
