@@ -99,6 +99,8 @@ internal sealed partial class GoogleGeminiProvider : IChatBridgeProvider
                         if (includeUsage)
                             usageFromStream = ParseInteractionUsage(Property(Property(item, "metadata"), "total_usage")) ?? usageFromStream;
                         streamSteps.Observe(item, type);
+                        if (replayMedia && type is ("step.start" or "step.delta" or "step.stop") && streamSteps.HostedStep(item) is { } activity)
+                            yield return Activity(activity, type == "step.stop");
                         var delta = Property(item, "delta");
                         if (type == "step.delta" && String(delta, "type") == "text" && String(delta, "text") is { Length: > 0 } text)
                         {
@@ -111,6 +113,9 @@ internal sealed partial class GoogleGeminiProvider : IChatBridgeProvider
             }
             result = await WaitForChatAsync(result, id, body.Store == true, ct);
             var steps = streamSteps.Complete(result);
+            if (replayMedia)
+                foreach (var step in steps.Where(step => IsInternalToolStep(String(step, "type"))))
+                    yield return Activity(step, final: true);
             if ((ChatText(steps) ?? ChatText(result)) is { } full && full.StartsWith(accumulated.ToString(), StringComparison.Ordinal) && full.Length > accumulated.Length)
                 yield return Chunk(full[accumulated.Length..]);
             var images = ChatImages(steps, result);
@@ -144,6 +149,10 @@ internal sealed partial class GoogleGeminiProvider : IChatBridgeProvider
 
         ChatCompletionUpdate Chunk(string text) => new() { Id = completionId, Created = created, Model = request.Model,
             Choices = [new() { Index = 0, Delta = new() { Role = "assistant", Content = text } }] };
+
+        ChatCompletionUpdate Activity(JsonElement step, bool final) => new() { Id = completionId, Created = created, Model = request.Model,
+            Choices = [new() { Index = 0, Delta = new() { AdditionalProperties = new()
+                { [InteractionHostedActivityKey] = JsonSerializer.SerializeToElement(new { step, final }, Json) } } }] };
     }
 
     private static readonly HashSet<string> OwnedInteractionFields = new(StringComparer.OrdinalIgnoreCase)

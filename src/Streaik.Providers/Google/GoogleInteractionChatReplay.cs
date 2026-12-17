@@ -10,6 +10,7 @@ internal sealed partial class GoogleGeminiProvider
 {
     internal const string InteractionReplayKey = "googleInteractionsReplay";
     internal const string InteractionReplayMediaKey = "googleInteractionsReplayMedia";
+    internal const string InteractionHostedActivityKey = "googleInteractionsHostedActivity";
     private const string MediaSlot = "streaik_replay_media";
 
     private sealed class InteractionChatSteps
@@ -20,6 +21,11 @@ internal sealed partial class GoogleGeminiProvider
         private long mediaChars;
 
         private sealed record OutputContent(JsonObject Part, StringBuilder? Text = null, List<JsonElement>? Fragments = null);
+
+        public JsonElement? HostedStep(JsonElement item)
+            => Property(item, "index") is { ValueKind: JsonValueKind.Number } slot && slot.TryGetInt32(out var index)
+                && steps.TryGetValue(index, out var step) && IsInternalToolStep((string?)step["type"])
+                    ? JsonSerializer.SerializeToElement(step, Json) : null;
 
         public void Observe(JsonElement item, string? type)
         {
@@ -285,7 +291,7 @@ internal sealed partial class GoogleGeminiProvider
 
     private static string MediaDigest(string data) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(data)));
 
-    private static bool IsInternalToolStep(string? type) => type is
+    internal static bool IsInternalToolStep(string? type) => type is
         "tool_search_call" or "tool_search_result" or "mcp_server_tool_call" or "mcp_server_tool_result"
         or "google_search_call" or "google_search_result" or "google_maps_call" or "google_maps_result"
         or "file_search_call" or "file_search_result" or "url_context_call" or "url_context_result"
