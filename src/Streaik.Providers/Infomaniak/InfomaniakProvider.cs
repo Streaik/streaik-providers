@@ -20,7 +20,7 @@ public static class InfomaniakProviderRegistration
 }
 
 internal sealed partial class InfomaniakProvider(IHttpClientFactory clients, IProviderCredentials credentials)
-    : CompatibleChatProvider(clients, credentials, Id), INativeChatOptionsProvider, IRerankingProvider,
+    : CompatibleChatProvider(clients, credentials, Id), INativeChatOptionsProvider, IEmbeddingMetadataProvider, IRerankingProvider,
       IImageModelRoutingProvider, IStreamingImagesProvider, ITranscriptionProvider
 {
     internal const string Id = "infomaniak";
@@ -70,6 +70,7 @@ internal sealed partial class InfomaniakProvider(IHttpClientFactory clients, IPr
             || model.Contains("flux", StringComparison.OrdinalIgnoreCase) || model.Contains("diffusion", StringComparison.OrdinalIgnoreCase)
             || model.StartsWith("sdxl", StringComparison.OrdinalIgnoreCase)) return "image";
         if (kind is "transcription" or "speech-to-text" || model.Contains("whisper", StringComparison.OrdinalIgnoreCase)) return "transcription";
+        if (kind is "embedding" or "embeddings" or "text-embedding") return "embedding";
         if (kind is "rerank" or "reranking" || model.Contains("rerank", StringComparison.OrdinalIgnoreCase)) return "reranking";
         return "language";
     }
@@ -101,6 +102,23 @@ internal sealed partial class InfomaniakProvider(IHttpClientFactory clients, IPr
         if (fields.TryGetValue("tools", out var tools) && tools.ValueKind == JsonValueKind.Array && tools.GetArrayLength() == 0)
             fields.Remove("tools");
         return fields;
+    }
+
+    public async Task<OpenAIEmbeddingResponse> EmbedAsync(OpenAIEmbeddingRequest request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
+        => (await EmbedWithMetadataAsync(request, headers, ct)).Result;
+
+    public async Task<(OpenAIEmbeddingResponse Result, JsonElement Body, Dictionary<string, string?> Headers)> EmbedWithMetadataAsync(
+        OpenAIEmbeddingRequest request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
+    {
+        var key = ApiKey();
+        using var client = CreateClient();
+        var product = await ProductAsync(client, key, ct);
+        var (body, upstream) = await NativeHttp.PostJsonAsync(client, $"2/ai/{product}/openai/v1/embeddings",
+            NativeOptionsPayload.Build(request, Id, Json), Bearer(key), headers, Json, ct);
+        if (Property(body, "data").ValueKind != JsonValueKind.Array) throw new JsonException("Infomaniak did not return embeddings.");
+        var result = body.Deserialize<OpenAIEmbeddingResponse>(Json) ?? throw new JsonException("Missing Infomaniak embedding response.");
+        result.Model = String(body, "model") ?? request.Model;
+        return (result, body, NativeHttp.SafeResponseMetadataHeaders(upstream));
     }
 
     public async Task<RerankingResponse> RerankAsync(RerankingRequest request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
