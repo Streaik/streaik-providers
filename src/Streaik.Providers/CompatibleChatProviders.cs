@@ -98,6 +98,12 @@ public static class CompatibleChatProviderRegistration
     public static IServiceCollection AddEdgee(this IServiceCollection services)
         => Add<Edgee>(services, "edgee", "https://api.edgee.ai/v1/", "anthropic-version", "anthropic-beta");
 
+    public static IServiceCollection AddParticle(this IServiceCollection services)
+        => Add<Particle>(services, "particle", "https://api.particle.ai/v1/");
+
+    public static IServiceCollection AddLutheos(this IServiceCollection services)
+        => Add<Lutheos>(services, "lutheos", "https://lutheos.com/v1/", "anthropic-version", "anthropic-beta");
+
     public static IServiceCollection AddEAGM(this IServiceCollection services)
         => Add<EAGM>(services, "eagm", "https://api.eagmgroup.com/v1/");
 
@@ -142,6 +148,28 @@ public static class CompatibleChatProviderRegistration
 
     private sealed class DeepSeek(IHttpClientFactory clients, IProviderCredentials credentials)
         : CompatibleTextProvider(clients, credentials, "deepseek", "anthropic/v1/messages");
+
+    private sealed class Particle(IHttpClientFactory clients, IProviderCredentials credentials)
+        : CompatibleChatProvider(clients, credentials, "particle"), INativeChatOptionsProvider
+    {
+        protected override bool AcceptChatOptionEnvelopes => true;
+    }
+
+    private sealed class Lutheos(IHttpClientFactory clients, IProviderCredentials credentials)
+        : CompatibleChatProvider(clients, credentials, "lutheos"), IMessagesProvider, INativeChatOptionsProvider
+    {
+        private readonly BearerTextEndpoints _messages = new(clients, credentials, "lutheos", defaultAnthropicVersion: "2023-06-01",
+            providerOptionsEnvelope: true, legacyMetadata: true);
+
+        protected override bool AcceptChatOptionEnvelopes => true;
+
+        public Task<MessagesResponse> CreateMessageAsync(MessagesRequest request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
+            => _messages.CreateMessageAsync(request, headers, ct);
+
+        public IAsyncEnumerable<MessageStreamPart> StreamMessageAsync(MessagesRequest request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
+            => _messages.StreamMessageAsync(request, headers, ct);
+    }
+
     private sealed class Edgee(IHttpClientFactory clients, IProviderCredentials credentials)
         : CompatibleTextProvider(clients, credentials, "edgee", "messages")
     {
