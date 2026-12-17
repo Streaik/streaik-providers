@@ -20,10 +20,10 @@ public static class QuiverAIProviderRegistration
     }
 }
 
-internal sealed class QuiverAIProvider(IHttpClientFactory clients, IProviderCredentials credentials)
+internal sealed partial class QuiverAIProvider(IHttpClientFactory clients, IProviderCredentials credentials)
     : IModelListingProvider, IImageProvider, IStreamingImagesProvider
 {
-    private const string Id = "quiverai";
+    internal const string Id = "quiverai";
     private const int ImageLimit = 20 * 1024 * 1024;
     private const string Generation = "svgs/generations";
     private const string Vectorization = "svgs/vectorizations";
@@ -33,38 +33,35 @@ internal sealed class QuiverAIProvider(IHttpClientFactory clients, IProviderCred
         "response_format", "output_format", "partial_images"
     };
 
-    public async IAsyncEnumerable<Model> ListModelsAsync([EnumeratorCancellation] CancellationToken ct)
-    {
-        if (credentials.GetApiKey(Id) is not { Length: > 0 } key || string.IsNullOrWhiteSpace(key)) yield break;
-        using var client = clients.CreateClient(Id);
-        var root = await NativeHttp.GetAsync<JsonElement>(client, "models", NativeHttp.Bearer(key), ct);
-        foreach (var item in Array(Property(root, "data")))
-        {
-            if (String(item, "id") is not { Length: > 0 } id) continue;
-            yield return new Model { Id = id, Name = String(item, "name") ?? id, OwnedBy = String(item, "owned_by") ?? Id,
-                Description = String(item, "description"), Created = ProviderModelJson.ReadCreated(item), Type = "image" };
-        }
-    }
-
-    public Task<OpenAIImagesResponse> GenerateImageAsync(OpenAIImageGenerationRequest request,
+    public async Task<OpenAIImagesResponse> GenerateImageAsync(OpenAIImageGenerationRequest request,
         IReadOnlyDictionary<string, string> headers, CancellationToken ct)
-        => RunAsync(Generation, GenerationPayload(request, false), request.Size, headers, ct);
+    {
+        var (path, body) = GenerationPayload(request, false);
+        await ApplySamplingAsync(path, body, ct);
+        return await RunAsync(path, body, request.Size, headers, ct);
+    }
 
     public async Task<OpenAIImagesResponse> EditImageAsync(OpenAIImageEditRequest request,
         IReadOnlyDictionary<string, string> headers, CancellationToken ct)
     {
         var (path, body) = await EditPayload(request, false, ct);
+        await ApplySamplingAsync(path, body, ct);
         return await RunAsync(path, body, request.Size, headers, ct);
     }
 
-    public IAsyncEnumerable<JsonElement> StreamImagesAsync(OpenAIImageGenerationRequest request,
-        IReadOnlyDictionary<string, string> headers, CancellationToken ct)
-        => StreamAsync(Generation, GenerationPayload(request, true), request.Size, false, headers, ct);
+    public async IAsyncEnumerable<JsonElement> StreamImagesAsync(OpenAIImageGenerationRequest request,
+        IReadOnlyDictionary<string, string> headers, [EnumeratorCancellation] CancellationToken ct)
+    {
+        var (path, body) = GenerationPayload(request, true);
+        await ApplySamplingAsync(path, body, ct);
+        await foreach (var frame in StreamAsync(path, body, request.Size, false, headers, ct)) yield return frame;
+    }
 
     public async IAsyncEnumerable<JsonElement> StreamImagesAsync(OpenAIImageEditRequest request,
         IReadOnlyDictionary<string, string> headers, [EnumeratorCancellation] CancellationToken ct)
     {
         var (path, body) = await EditPayload(request, true, ct);
+        await ApplySamplingAsync(path, body, ct);
         await foreach (var frame in StreamAsync(path, body, request.Size, true, headers, ct))
             yield return frame;
     }
@@ -73,15 +70,18 @@ internal sealed class QuiverAIProvider(IHttpClientFactory clients, IProviderCred
         IReadOnlyDictionary<string, string> headers, CancellationToken ct)
     {
         using var client = clients.CreateClient(Id);
+        var key = RequiredKey(credentials, Id);
         var root = await NativeHttp.PostAsync<Dictionary<string, JsonElement>, JsonElement>(client, path, body,
-            NativeHttp.Bearer(RequiredKey(credentials, Id)), headers, Json, ct);
+            NativeHttp.Bearer(key), headers, Json, ct);
         CheckError(root);
         using var delivery = clients.CreateClient("quiverai-assets");
         var outputs = new List<OpenAIImageData>();
+        var assets = new List<string>();
         var data = Property(root, "data");
         var remaining = ImageLimit;
         foreach (var item in data.ValueKind == JsonValueKind.Array ? Array(data) : [root])
         {
+            if (SvgValue(item) is { } asset) assets.Add(asset);
             if (await SvgBase64Async(item, delivery, remaining, ct) is not { } image) continue;
             remaining -= Base64Size(image);
             outputs.Add(new() { B64Json = image });
@@ -90,7 +90,8 @@ internal sealed class QuiverAIProvider(IHttpClientFactory clients, IProviderCred
         return new OpenAIImagesResponse
         {
             Created = Created(root), Data = outputs, OutputFormat = "svg", Size = size, Usage = Usage(root),
-            AdditionalProperties = new() { ["providerMetadata"] = JsonSerializer.SerializeToElement(NativeMediaOptions.Metadata(Id, root), Json) }
+            AdditionalProperties = new() { ["providerMetadata"] = JsonSerializer.SerializeToElement(
+                NativeMediaOptions.Metadata(Id, NativeMediaOptions.SafeMediaResult(root, key, assets)), Json) }
         };
     }
 
@@ -116,35 +117,47 @@ internal sealed class QuiverAIProvider(IHttpClientFactory clients, IProviderCred
             var root = JsonSerializer.Deserialize<JsonElement>(frame.Data, Json);
             CheckError(root);
             if (frame.EventType == "message" || await SvgBase64Async(root, delivery, ImageLimit, ct) is not { } image) continue;
+            var nested = Property(root, "data");
             var index = Property(root, "index");
+            if (index.ValueKind == JsonValueKind.Undefined) index = Property(nested, "index");
             var partialIndex = index.ValueKind == JsonValueKind.Number && index.TryGetInt32(out var parsed) ? parsed : 0;
             OpenAIImageStreamEventBase part = (frame.EventType, edit) switch
             {
                 ("draft", true) => new OpenAIImageEditPartialImage { B64Json = image, PartialImageIndex = partialIndex },
                 ("draft", false) => new OpenAIImageGenerationPartialImage { B64Json = image, PartialImageIndex = partialIndex },
-                (_, true) => new OpenAIImageEditCompleted { B64Json = image, Usage = Usage(root) },
-                _ => new OpenAIImageGenerationCompleted { B64Json = image, Usage = Usage(root) }
+                (_, true) => new OpenAIImageEditCompleted { B64Json = image, Usage = Usage(root) ?? Usage(nested) },
+                _ => new OpenAIImageGenerationCompleted { B64Json = image, Usage = Usage(root) ?? Usage(nested) }
             };
             part.CreatedAt = Created(root);
             part.Size = size;
             part.OutputFormat = "svg";
             var wire = (JsonObject)JsonSerializer.SerializeToNode(part, part.GetType(), Json)!;
-            var nested = Property(root, "data");
-            var asset = root.ValueKind == JsonValueKind.String ? root.GetString()
-                : String(root, "svg") ?? String(root, "url") ?? String(nested, "svg") ?? String(nested, "url");
+            var asset = SvgValue(root);
             var safe = NativeMediaOptions.SafeMediaResult(root, key, asset is null ? [] : [asset]);
             wire["providerMetadata"] = JsonSerializer.SerializeToNode(NativeMediaOptions.Metadata(Id, safe), Json);
             yield return JsonSerializer.SerializeToElement(wire, Json);
         }
+        throw new IOException("QuiverAI did not finish its image stream.");
     }
 
-    private static Dictionary<string, JsonElement> GenerationPayload(OpenAIImageGenerationRequest request, bool stream)
+    private static (string Path, Dictionary<string, JsonElement> Body) GenerationPayload(OpenAIImageGenerationRequest request, bool stream)
     {
+        var (operation, _) = SplitModel(request.Model);
         var body = CommonPayload(request.Model, request.Size, request.AdditionalProperties, stream);
+        if (operation == IconGenerate)
+        {
+            KeepFields(body, "attributes", "auto_crop", "reasoning_effort", "settings", "style", "subjects");
+            if (!string.IsNullOrWhiteSpace(request.Prompt)) NativeMediaOptions.Set(body, "prompt", request.Prompt);
+            if (body.GetValueOrDefault("subjects") is not { ValueKind: JsonValueKind.Array } subjects || subjects.GetArrayLength() is < 1 or > 9)
+                throw new ProviderRequestException("QuiverAI icon generation requires one to nine subjects.");
+            return (IconGeneration, body);
+        }
+        if (operation is not (null or SvgGenerate)) throw new ProviderRequestException("Use the image edit endpoint for this QuiverAI operation.", 422);
+        if (operation == SvgGenerate) KeepFields(body, "attributes", "max_output_tokens", "presence_penalty", "temperature", "top_p", "instructions", "reasoning_effort", "references");
         if (string.IsNullOrWhiteSpace(request.Prompt)) throw new ProviderRequestException("QuiverAI generation requires a prompt.");
         body["prompt"] = JsonSerializer.SerializeToElement(request.Prompt);
         body["n"] = JsonSerializer.SerializeToElement(request.N ?? 1);
-        return body;
+        return (Generation, body);
     }
 
     private static async Task<Dictionary<string, JsonElement>> VectorizationPayload(OpenAIImageEditRequest request, bool stream, CancellationToken ct)
@@ -166,6 +179,9 @@ internal sealed class QuiverAIProvider(IHttpClientFactory clients, IProviderCred
     {
         if (request.Mask is not null || request.MaskFile is not null)
             throw new ProviderRequestException("QuiverAI does not support image masks.");
+        var (operation, _) = SplitModel(request.Model);
+        if (operation is SvgEdit or SvgAnimate or IconEdit) return await NativeEditPayload(request, operation, stream, ct);
+        if (operation == IconGenerate) throw new ProviderRequestException("Use the image generation endpoint for QuiverAI icon generation.", 422);
         var count = (request.Images?.Length ?? 0) + (request.ImageFiles?.Length ?? 0);
         var body = CommonPayload(request.Model, request.Size, request.AdditionalProperties, stream);
         var nativeReferences = body.FirstOrDefault(pair => pair.Key.Equals("references", StringComparison.OrdinalIgnoreCase)).Value;
@@ -188,11 +204,13 @@ internal sealed class QuiverAIProvider(IHttpClientFactory clients, IProviderCred
         }
         if (count == 0 && references.Count == 0) throw new ProviderRequestException("QuiverAI image editing requires an image.");
         var routing = NativeMediaOptions.Read(Id, request.AdditionalProperties, new HashSet<string>(StringComparer.OrdinalIgnoreCase));
-        if (UseVectorization(routing, true, request.Prompt))
+        if (operation == SvgVectorize || operation is null && UseVectorization(routing, true, request.Prompt))
         {
             if (count != 1 || references.Count != 0)
                 throw new ProviderRequestException("QuiverAI vectorization requires exactly one image and does not support references.");
-            return (Vectorization, await VectorizationPayload(request, stream, ct));
+            var vector = await VectorizationPayload(request, stream, ct);
+            if (operation is not null) KeepFields(vector, "image", "attributes", "max_output_tokens", "presence_penalty", "temperature", "top_p", "auto_crop", "reasoning_effort", "target_size");
+            return (Vectorization, vector);
         }
 
         if (string.IsNullOrWhiteSpace(request.Prompt))
@@ -219,6 +237,7 @@ internal sealed class QuiverAIProvider(IHttpClientFactory clients, IProviderCred
         NativeMediaOptions.Set(body, "references", references);
         NativeMediaOptions.Set(body, "prompt", request.Prompt);
         NativeMediaOptions.Set(body, "n", request.N ?? 1);
+        if (operation == SvgGenerate) KeepFields(body, "prompt", "n", "attributes", "max_output_tokens", "presence_penalty", "temperature", "top_p", "instructions", "reasoning_effort", "references");
         return (Generation, body);
     }
 
@@ -248,8 +267,17 @@ internal sealed class QuiverAIProvider(IHttpClientFactory clients, IProviderCred
         Dictionary<string, JsonElement>? options, bool stream)
     {
         var body = NativeMediaOptions.Read(Id, options, Reserved);
-        var prefix = Id + "/";
-        body["model"] = JsonSerializer.SerializeToElement(model.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) ? model[prefix.Length..] : model);
+        foreach (var field in body.Keys.Where(key => key.Equals("allow_styles", StringComparison.OrdinalIgnoreCase)
+            || key.Equals("sRef", StringComparison.OrdinalIgnoreCase)).ToArray())
+        {
+            if (body[field].ValueKind != JsonValueKind.Null && !(field.Equals("allow_styles", StringComparison.OrdinalIgnoreCase)
+                && body[field].ValueKind == JsonValueKind.False))
+                throw new ProviderRequestException("Streaik supports inline QuiverAI styles, not saving or referencing stored styles.");
+            body.Remove(field);
+        }
+        var (_, nativeModel) = SplitModel(model);
+        if (string.IsNullOrWhiteSpace(nativeModel)) throw new ProviderRequestException("QuiverAI requires a model ID.");
+        body["model"] = JsonSerializer.SerializeToElement(nativeModel);
         body["stream"] = JsonSerializer.SerializeToElement(stream);
         if (size?.Split('x', StringSplitOptions.TrimEntries) is [var w, var h]
             && int.TryParse(w, out var width) && int.TryParse(h, out var height) && width > 0 && height > 0)
@@ -259,9 +287,7 @@ internal sealed class QuiverAIProvider(IHttpClientFactory clients, IProviderCred
 
     private static async Task<string?> SvgBase64Async(JsonElement item, HttpClient delivery, int limit, CancellationToken ct)
     {
-        var svg = item.ValueKind == JsonValueKind.String ? item.GetString() : String(item, "svg") ?? String(item, "url");
-        if (svg is null && Property(item, "data") is { ValueKind: JsonValueKind.Object } nested)
-            svg = String(nested, "svg") ?? String(nested, "url");
+        var svg = SvgValue(item);
         if (string.IsNullOrWhiteSpace(svg)) return null;
         if (svg.StartsWith("data:", StringComparison.OrdinalIgnoreCase)) return StripDataUrl(svg, limit);
         if (Uri.TryCreate(svg, UriKind.Absolute, out _))
@@ -274,6 +300,9 @@ internal sealed class QuiverAIProvider(IHttpClientFactory clients, IProviderCred
         if (Encoding.UTF8.GetByteCount(svg) > limit) throw new ProviderRequestException("SVG exceeds the inline size limit.", 413);
         return Convert.ToBase64String(Encoding.UTF8.GetBytes(svg));
     }
+
+    private static string? SvgValue(JsonElement item) => item.ValueKind == JsonValueKind.String ? item.GetString()
+        : String(item, "svg") ?? String(item, "url") ?? String(Property(item, "data"), "svg") ?? String(Property(item, "data"), "url");
 
     private static string StripDataUrl(string value, int limit)
     {
