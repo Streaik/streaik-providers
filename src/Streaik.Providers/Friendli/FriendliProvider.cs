@@ -2,6 +2,8 @@ using System.Text.Json;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.DependencyInjection;
 using Streaik.OpenAI.Models;
+using Streaik.Responses;
+using Streaik.Responses.Streaming;
 using Streaik.Vercel.Models;
 using static Streaik.Providers.MediaHttp;
 
@@ -18,13 +20,20 @@ public static class FriendliRegistration
 
 internal sealed class FriendliProvider(IHttpClientFactory clients, IProviderCredentials credentials)
     : CompatibleTextProvider(clients, credentials, Id, "messages"), ITranscriptionProvider,
-        IStreamingTranscriptionProvider, INativeAudioTranscriptionProvider, IChatAudioRoutingProvider
+        IStreamingTranscriptionProvider, INativeAudioTranscriptionProvider, IChatAudioRoutingProvider, IResponsesProvider
 {
     internal const string Id = "friendli";
     private static readonly HashSet<string> NoReservedOptions = [];
 
+    private readonly BearerTextEndpoints _text = new(clients, credentials, Id);
     private readonly CompatibleTranscriptionEndpoints _audio = new(clients, credentials, Id, "audio/transcriptions",
         includeResponseMetadata: true, batchResponseFormat: null, encodeNestedMultipart: true);
+
+    public Task<ResponseResult> CreateResponseAsync(ResponseRequest request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
+        => _text.CreateResponseAsync(request, headers, ct);
+
+    public IAsyncEnumerable<ResponseStreamPart> StreamResponseAsync(ResponseRequest request, IReadOnlyDictionary<string, string> headers,
+        CancellationToken ct) => _text.StreamResponseAsync(request, headers, ct);
 
     public override IAsyncEnumerable<Model> ListModelsAsync(CancellationToken ct)
         => StaticModelListing.ListAsync(Id, ConfiguredApiKey(), ct);
