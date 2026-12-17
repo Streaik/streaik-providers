@@ -52,7 +52,7 @@ public sealed partial class OpenAIProvider
             InputImagePart { FileId: null } image => image.ImageUrl,
             _ => null
         };
-        return value?.StartsWith("data:", StringComparison.OrdinalIgnoreCase) == true ? value : null;
+        return value?.StartsWith("data:", StringComparison.OrdinalIgnoreCase) == true && !IsInlineVideo(value) ? value : null;
     }
 
     private static async Task PrepareInterpreterAttachmentsAsync(ResponseRequest request, HttpClient client,
