@@ -36,10 +36,10 @@ internal sealed partial class GoogleGeminiProvider
             (string.IsNullOrEmpty(pageToken) ? "" : "&page_token=" + Uri.EscapeDataString(pageToken)), ct);
 
     private async Task<HttpResponseMessage> SendGoogleAsync(HttpMethod method, string path, CancellationToken ct,
-        HttpContent? content = null, bool stream = false)
+        HttpContent? content = null, bool stream = false, bool revision = true)
     {
         using var request = new HttpRequestMessage(method, path) { Content = content };
-        GoogleAuth(ApiKey(), revision: true)(request.Headers);
+        GoogleAuth(ApiKey(), revision)(request.Headers);
         request.Headers.Accept.ParseAdd(stream ? "text/event-stream" : "application/json");
         using var client = CreateClient();
         return await NativeHttp.SendAsync(client, request, ct);
@@ -76,6 +76,11 @@ internal sealed partial class GoogleGeminiProvider
             }
             else if (GoogleModelIds.IsGemma4(model.Id)) model.Type = "language";
             else if (GoogleModelIds.IsLyria(model.Id)) model.Type = "speech";
+            else if (GoogleModelIds.IsLiveInteraction(model.Id))
+            {
+                model.Type = "audio";
+                model.Tags = [.. (model.Tags ?? []).Where(t => !t.Equals("realtime", StringComparison.OrdinalIgnoreCase)), "realtime"];
+            }
             else if (IsLiveModel(model.Id) && model.Type != "transcription") model.Type = "audio";
             if (model.Id == GoogleModelIds.RoboticsStreaming || IsLiveModel(model.Id) && model.Type == "audio"
                 && !model.Id.Contains("-translate", StringComparison.Ordinal))
@@ -195,6 +200,7 @@ internal sealed partial class GoogleGeminiProvider
 
 internal static class GoogleModelIds
 {
+    internal static bool IsLiveInteraction(string id) => id is "gemini-live-1" or "gemini-live-duplex-1";
     internal const string RoboticsStreaming = "gemini-robotics-er-2-streaming-preview";
     internal const string Lyria35 = "lyria-3.5";
     internal const string Lyria4 = "lyria-4";

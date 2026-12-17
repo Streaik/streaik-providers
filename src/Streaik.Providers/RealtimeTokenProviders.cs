@@ -26,6 +26,7 @@ internal sealed partial class GoogleGeminiProvider(IHttpClientFactory clients, I
         RealtimeOptions.ValidateNativeConfig(request.SessionConfig);
         var native = model.StartsWith("models/", StringComparison.Ordinal) ? model : "models/" + model;
         if (native[7..] == GenieModel) return await CreateWorldTokenAsync(request, ct);
+        if (GoogleModelIds.IsLiveInteraction(native[7..])) return await CreateLiveInteractionTokenAsync(native[7..], request, ct);
         var robotics = native[7..] == GoogleModelIds.RoboticsStreaming;
         if (!robotics && !IsLiveModel(native[7..]))
             throw new ProviderRequestException("Use a Gemini Live model.", 400);
