@@ -23,6 +23,10 @@ internal sealed partial class FishAudioProvider(IHttpClientFactory clients, IPro
       IChatAudioRoutingProvider, IRealtimeTokenProvider, IOpenAIRealtimeProvider, IOpenAILiveSessionProvider
 {
     private const string Id = "fishaudio";
+    private static readonly HashSet<string> SpeechModels = new(StringComparer.Ordinal)
+        { "s3-pro", "s3-pro-free", "s2.1-pro", "s2.1-pro-free", "s2-pro", "drama-3", "s1" };
+    private static readonly HashSet<string> TranscriptionModels = new(StringComparer.Ordinal)
+        { "asr", "transcribe-2-pro", "transcribe-1-pro", "transcribe-1" };
     private static readonly HashSet<string> SpeechOptions = new(StringComparer.Ordinal)
     {
         "reference_id", "references", "prosody", "language", "format", "sample_rate", "mp3_bitrate", "opus_bitrate",
@@ -30,8 +34,8 @@ internal sealed partial class FishAudioProvider(IHttpClientFactory clients, IPro
         "min_chunk_length", "condition_on_previous_chunks", "early_stop_threshold", "features", "pronunciation_dictionary"
     };
 
-    public bool IsSpeechModel(string model) => model is "s1" or "s2-pro" or "s2.1-pro" or "s2.1-pro-free" or "drama-3";
-    public bool IsTranscriptionModel(string model) => model is "asr" or "transcribe-1-pro";
+    public bool IsSpeechModel(string model) => SpeechModels.Contains(model);
+    public bool IsTranscriptionModel(string model) => TranscriptionModels.Contains(model);
 
     private HttpRequestMessage Request(HttpMethod method, string path, IReadOnlyDictionary<string, string> headers,
         string? model = null, string accept = "application/json")
@@ -199,7 +203,8 @@ internal sealed partial class FishAudioProvider(IHttpClientFactory clients, IPro
         if (!IsTranscriptionModel(model)) throw new ProviderRequestException("A Fish Audio transcription model is required.", 422);
         var fields = Options(options, flat: true);
         using var client = clients.CreateClient(Id);
-        using var message = Request(HttpMethod.Post, "v1/asr", headers, "transcribe-1-pro");
+        using var message = Request(HttpMethod.Post, "v1/asr", headers,
+            model == "asr" ? null : model);
         using var form = new MultipartFormDataContent();
         AddFile(form, "audio", audio, mediaType, fileName);
         var nativeLanguage = fields.GetValueOrDefault("language");
