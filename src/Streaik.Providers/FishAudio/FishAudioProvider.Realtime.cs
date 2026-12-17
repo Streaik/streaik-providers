@@ -65,6 +65,8 @@ internal sealed partial class FishAudioProvider
     public async Task<RealtimeTokenResponse> CreateRealtimeTokenAsync(string model, RealtimeTokenRequest request,
         IReadOnlyDictionary<string, string> headers, CancellationToken ct)
     {
+        if (NativeSocket(model) is { } socket)
+            return await MintAsync(model, socket, Options(request.SessionConfig?.ProviderOptions), headers, ct);
         var config = request.SessionConfig;
         if (config is { Tools.Count: > 0 } || config?.HasTurnDetection == true || config?.InputAudioFormat is not null
             || config?.OutputAudioFormat is not null || config?.InputAudioTranscription is not null || config?.OutputAudioTranscription is not null
@@ -83,6 +85,11 @@ internal sealed partial class FishAudioProvider
         var model = session["model"] is JsonValue id && id.TryGetValue<string>(out var selected) && !string.IsNullOrWhiteSpace(selected)
             ? selected : throw new ProviderRequestException("A Fish Audio agent is required.");
         var providerOptions = (request["providerOptions"] ?? session["providerOptions"])?.Deserialize<Dictionary<string, JsonElement>>(Json);
+        if (NativeSocket(model) is { } socket)
+        {
+            var ticket = await MintAsync(model, socket, Options(providerOptions), headers, ct);
+            return JsonSerializer.SerializeToElement(new { value = ticket.Token, expires_at = ticket.ExpiresAt, url = ticket.Url }, Json);
+        }
         var result = await CreateSessionAsync(model, Options(providerOptions), headers, ct);
         return JsonSerializer.SerializeToElement(new
         {
@@ -123,9 +130,9 @@ internal sealed partial class FishAudioProvider
     private async Task<JsonElement> CreateSessionAsync(string model, Dictionary<string, JsonElement> options,
         IReadOnlyDictionary<string, string> headers, CancellationToken ct)
     {
-        var id = model.StartsWith("agents/", StringComparison.Ordinal) ? model[7..] : model;
-        if (!ValidAgentId(id) || IsSpeechModel(id) || IsTranscriptionModel(id))
-            throw new ProviderRequestException("A Fish Audio agent ID is required, not a speech or transcription model.");
+        if (!model.StartsWith("agents/", StringComparison.Ordinal) || !ValidAgentId(model[7..]))
+            throw new ProviderRequestException("A published Fish Audio agents/{id} model is required.");
+        var id = model[7..];
         if (options.Keys.Any(key => !SessionFields.Contains(key))) throw new ProviderRequestException("Unsupported Fish Audio session option.");
         if (options.TryGetValue("agent_id", out var selected) && (selected.ValueKind != JsonValueKind.String || selected.GetString() != id))
             throw new ProviderRequestException("Fish Audio agent_id must match the selected model.");
@@ -154,4 +161,45 @@ internal sealed partial class FishAudioProvider
         : throw new JsonException("Fish Audio returned an invalid join deadline.");
     private static string Required(JsonElement root, string field) => String(root, field) is { } value && !string.IsNullOrWhiteSpace(value)
         ? value : throw new JsonException($"Fish Audio session is missing {field}.");
+
+    private static (string Path, string Scope)? NativeSocket(string model) => model switch
+    {
+        "s3-pro" or "s3-pro-free" or "s2-pro" or "s2.1-pro" or "drama-3" => ("v1/tts/live", "tts:write"),
+        "transcribe-stream-1" or "transcribe-stream-2" => ("v1/asr/realtime", "stt:write"),
+        "realtime-1-mini" => ("v1/realtime", "realtime:write"),
+        _ => null
+    };
+
+    private async Task<RealtimeTokenResponse> MintAsync(string model, (string Path, string Scope) socket,
+        Dictionary<string, JsonElement> options, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
+    {
+        var body = new Dictionary<string, object?> { ["scopes"] = new[] { socket.Scope }, ["single_use"] = true, ["ttl_seconds"] = 60 };
+        foreach (var (key, value) in options)
+        {
+            if (key is not ("ttl_seconds" or "max_session_duration_seconds" or "end_user_id" or "allowed_origins"))
+                throw new ProviderRequestException("Unsupported Fish Audio token option.");
+            body[key] = value;
+        }
+        // The requesting browser's actual origin takes precedence over user-supplied token options.
+        if (headers.TryGetValue("Origin", out var origin))
+        {
+            if (!Uri.TryCreate(origin, UriKind.Absolute, out var uri) || uri.Scheme is not ("http" or "https") ||
+                uri.HostNameType == UriHostNameType.Unknown || origin.Length > 256 || origin != uri.GetLeftPart(UriPartial.Authority))
+                throw new ProviderRequestException("Invalid Fish Audio token origin.");
+            body["allowed_origins"] = new[] { origin };
+        }
+        using var client = clients.CreateClient(Id);
+        using var message = Request(HttpMethod.Post, "v1/auth/tokens", headers);
+        message.Content = JsonContent.Create(body, options: Json);
+        using var response = await NativeHttp.SendAsync(client, message, ct);
+        var token = await NativeHttp.ReadAsync<JsonElement>(response, Json, ct);
+        var secret = Required(token, "token");
+        var expiry = Expiry(token);
+        if (!secret.StartsWith("ek-fish-", StringComparison.Ordinal) || secret.Length is <= 8 or > 8192 ||
+            !secret.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_' or '.') || expiry <= DateTimeOffset.UtcNow)
+            throw new JsonException("Fish Audio returned an invalid ephemeral token.");
+        RealtimeProvisioning.CheckCredentials(Copy(token), RequiredKey(credentials, Id));
+        // Fish binds the credential to a scope; the fixed client URL selects the exact model.
+        return new() { Token = secret, ExpiresAt = expiry.ToUnixTimeSeconds(), Url = $"wss://api.fish.audio/{socket.Path}?model={model}" };
+    }
 }

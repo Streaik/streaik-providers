@@ -14,7 +14,7 @@ public static class FishAudioRegistration
     public static IServiceCollection AddFishAudio(this IServiceCollection services)
     {
         ProviderServiceCollectionExtensions.AddClient(services, "fishaudio", "https://api.fish.audio/");
-        return services.AddProvider<FishAudioProvider>("fishaudio");
+        return services.AddProvider<FishAudioProvider>("fishaudio", "Origin", "traceparent");
     }
 }
 
@@ -24,9 +24,9 @@ internal sealed partial class FishAudioProvider(IHttpClientFactory clients, IPro
 {
     private const string Id = "fishaudio";
     private static readonly HashSet<string> SpeechModels = new(StringComparer.Ordinal)
-        { "s3-pro", "s3-pro-free", "s2.1-pro", "s2.1-pro-free", "s2-pro", "drama-3", "s1" };
+        { "s3-pro", "s3-pro-free", "s2.1-pro", "s2.1-pro-free", "s2-pro", "drama-3" };
     private static readonly HashSet<string> TranscriptionModels = new(StringComparer.Ordinal)
-        { "asr", "transcribe-2-pro", "transcribe-1-pro", "transcribe-1" };
+        { "transcribe-2-pro", "transcribe-1-pro" };
     private static readonly HashSet<string> SpeechOptions = new(StringComparer.Ordinal)
     {
         "reference_id", "references", "prosody", "language", "format", "sample_rate", "mp3_bitrate", "opus_bitrate",
@@ -78,7 +78,7 @@ internal sealed partial class FishAudioProvider(IHttpClientFactory clients, IPro
             Options(request.AdditionalProperties, flat: true), false);
         using var client = clients.CreateClient(Id);
         using var message = Request(HttpMethod.Post, "v1/tts", headers, request.Model, plan.Mime);
-        message.Content = JsonContent.Create(plan.Body, options: Json);
+        message.Content = SpeechContent(plan.Body);
         using var response = await NativeHttp.SendAsync(client, message, ct);
         if (response.Content.Headers.ContentType?.MediaType is null or "application/octet-stream" || plan.Mime == "audio/pcm")
             response.Content.Headers.ContentType = MediaTypeHeaderValue.Parse(plan.Mime);
@@ -95,8 +95,6 @@ internal sealed partial class FishAudioProvider(IHttpClientFactory clients, IPro
     {
         if (!IsSpeechModel(model)) throw new ProviderRequestException("A Fish Audio speech model is required.", 422);
         if (string.IsNullOrWhiteSpace(text)) throw new ProviderRequestException("Speech text is required.");
-        if (options.TryGetValue("references", out var references) && references.ValueKind != JsonValueKind.Null)
-            throw new ProviderRequestException("Use a Fish Audio reference_id or voice; inline references require MessagePack.", 422);
         var body = options.Where(p => SpeechOptions.Contains(p.Key)).ToDictionary(p => p.Key, p => (object?)p.Value);
         body["text"] = text;
         if (voice is not null) body["reference_id"] = voice;
@@ -171,7 +169,7 @@ internal sealed partial class FishAudioProvider(IHttpClientFactory clients, IPro
     {
         using var client = clients.CreateClient(Id);
         using var message = Request(HttpMethod.Post, "v1/tts/stream/with-timestamp", headers, model, "text/event-stream");
-        message.Content = JsonContent.Create(plan.Body, options: Json);
+        message.Content = SpeechContent(plan.Body);
         using var response = await NativeHttp.SendAsync(client, message, ct);
         if (response.Content.Headers.ContentType?.MediaType != "text/event-stream") throw new IOException("Fish Audio did not return an event stream.");
         yield return new SpeechStreamStartPart { Warnings = string.IsNullOrWhiteSpace(instructions) ? [] : [new { type = "unsupported", feature = "instructions" }] };
@@ -190,7 +188,7 @@ internal sealed partial class FishAudioProvider(IHttpClientFactory clients, IPro
             var alignment = Property(item, "alignment");
             var seq = Property(item, "chunk_seq");
             if (alignment.ValueKind == JsonValueKind.Object && seq.ValueKind == JsonValueKind.Number && seq.TryGetInt32(out var index))
-                alignments[index] = JsonSerializer.SerializeToElement(new { chunk_seq = index, alignment }, Json);
+                alignments[index] = JsonSerializer.SerializeToElement(fields, Json);
             yield return new SpeechAudioPart { Audio = Convert.ToBase64String(audio), AudioFormat = new() { Type = plan.Mime, Rate = plan.Rate },
                 ProviderMetadata = Metadata(JsonSerializer.SerializeToElement(fields, Json)) };
         }
@@ -203,24 +201,43 @@ internal sealed partial class FishAudioProvider(IHttpClientFactory clients, IPro
         if (!IsTranscriptionModel(model)) throw new ProviderRequestException("A Fish Audio transcription model is required.", 422);
         var fields = Options(options, flat: true);
         using var client = clients.CreateClient(Id);
-        using var message = Request(HttpMethod.Post, "v1/asr", headers,
-            model == "asr" ? null : model);
+        client.Timeout = TimeSpan.FromMinutes(15);
+        using var message = Request(HttpMethod.Post, "v1/asr", headers, model);
         using var form = new MultipartFormDataContent();
         AddFile(form, "audio", audio, mediaType, fileName);
         var nativeLanguage = fields.GetValueOrDefault("language");
         language ??= nativeLanguage.ValueKind == JsonValueKind.String ? nativeLanguage.GetString() : null;
         if (!string.IsNullOrWhiteSpace(language)) form.Add(new StringContent(language), "language");
-        if (fields.TryGetValue("ignore_timestamps", out var timestamps))
+        foreach (var name in new[] { "ignore_timestamps", "tag_audio_events", "diarize", "num_speakers", "min_speakers", "max_speakers", "text_format", "verbatim" })
         {
-            var value = timestamps.ValueKind == JsonValueKind.String ? timestamps.GetString() : timestamps.GetRawText();
-            if (!bool.TryParse(value, out var ignore)) throw new ProviderRequestException("Fish Audio ignore_timestamps must be a boolean.");
-            form.Add(new StringContent(ignore ? "true" : "false"), "ignore_timestamps");
+            if (!fields.TryGetValue(name, out var value) || value.ValueKind == JsonValueKind.Null) continue;
+            var scalar = value.ValueKind switch
+            {
+                JsonValueKind.String => value.GetString()!,
+                JsonValueKind.True or JsonValueKind.False or JsonValueKind.Number => value.GetRawText(),
+                _ => throw new ProviderRequestException($"Fish Audio {name} must be a single scalar value.")
+            };
+            if (name == "ignore_timestamps")
+                scalar = bool.TryParse(scalar, out var ignore) ? (ignore ? "true" : "false")
+                    : throw new ProviderRequestException("Fish Audio ignore_timestamps must be a boolean.");
+            form.Add(new StringContent(scalar), name);
+        }
+        if (fields.TryGetValue("keyterms", out var terms) && terms.ValueKind != JsonValueKind.Null)
+        {
+            if (terms.ValueKind == JsonValueKind.String) form.Add(new StringContent(terms.GetString()!), "keyterms");
+            else if (terms.ValueKind == JsonValueKind.Array)
+                foreach (var term in terms.EnumerateArray())
+                {
+                    if (term.ValueKind != JsonValueKind.String) throw new ProviderRequestException("Fish Audio keyterms must contain only strings.");
+                    form.Add(new StringContent(term.GetString()!), "keyterms");
+                }
+            else throw new ProviderRequestException("Fish Audio keyterms must be strings.");
         }
         message.Content = form;
         using var response = await NativeHttp.SendAsync(client, message, ct);
         var root = await NativeHttp.ReadAsync<JsonElement>(response, Json, ct);
         var text = String(root, "text") ?? throw new JsonException("Fish Audio transcription response is missing text.");
-        return new() { Text = text, Language = String(root, "language") ?? language, DurationInSeconds = Number(root, "duration"),
+        return new() { Text = text, Language = String(root, "language_code") ?? String(root, "language") ?? language, DurationInSeconds = Number(root, "duration"),
             Segments = Array(Property(root, "segments")).Select(item => new TranscriptionSegment { Text = String(item, "text") ?? "",
                 StartSecond = Number(item, "start") ?? 0, EndSecond = Number(item, "end") ?? 0 }).Where(p => p.Text.Length > 0).ToArray(),
             ProviderMetadata = Metadata(root), Response = new() { Timestamp = DateTime.UtcNow, ModelId = model, Headers = ResponseHeaders(response) } };
