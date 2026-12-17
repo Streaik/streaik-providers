@@ -104,6 +104,15 @@ public static class CompatibleChatProviderRegistration
     public static IServiceCollection AddLutheos(this IServiceCollection services)
         => Add<Lutheos>(services, "lutheos", "https://lutheos.com/v1/", "anthropic-version", "anthropic-beta");
 
+    public static IServiceCollection AddMangoBoost(this IServiceCollection services)
+        => Add<MangoBoost>(services, "mangoboost", "https://api.mangoboost.io/v1/", "anthropic-version", "anthropic-beta");
+
+    public static IServiceCollection AddTokenSpend(this IServiceCollection services)
+        => Add<TokenSpend>(services, "tokenspend", "https://api.tokenspend.dev/v1/", "anthropic-version", "anthropic-beta");
+
+    public static IServiceCollection AddHush(this IServiceCollection services)
+        => Add<Hush>(services, "hush", "https://www.hushcompute.xyz/v1/");
+
     public static IServiceCollection AddEAGM(this IServiceCollection services)
         => Add<EAGM>(services, "eagm", "https://api.eagmgroup.com/v1/");
 
@@ -168,6 +177,68 @@ public static class CompatibleChatProviderRegistration
 
         public IAsyncEnumerable<MessageStreamPart> StreamMessageAsync(MessagesRequest request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
             => _messages.StreamMessageAsync(request, headers, ct);
+    }
+
+    private sealed class MangoBoost(IHttpClientFactory clients, IProviderCredentials credentials)
+        : CompatibleChatProvider(clients, credentials, "mangoboost"), IMessagesProvider, INativeChatOptionsProvider
+    {
+        private readonly BearerTextEndpoints _messages = new(clients, credentials, "mangoboost", defaultAnthropicVersion: "2023-06-01",
+            providerOptionsEnvelope: true, legacyMetadata: true, messagesApiKeyOnly: true);
+
+        protected override bool AcceptChatOptionEnvelopes => true;
+
+        public Task<MessagesResponse> CreateMessageAsync(MessagesRequest request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
+            => _messages.CreateMessageAsync(request, headers, ct);
+
+        public IAsyncEnumerable<MessageStreamPart> StreamMessageAsync(MessagesRequest request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
+            => _messages.StreamMessageAsync(request, headers, ct);
+    }
+
+    private sealed class TokenSpend(IHttpClientFactory clients, IProviderCredentials credentials)
+        : CompatibleTextProvider(clients, credentials, "tokenspend", "messages", nativeOptionEnvelopes: true)
+    {
+        protected override bool AcceptChatOptionEnvelopes => true;
+    }
+
+    private sealed class Hush(IHttpClientFactory clients, IProviderCredentials credentials)
+        : CompatibleChatProvider(clients, credentials, "hush"), IResponsesProvider, INativeChatOptionsProvider
+    {
+        private readonly BearerTextEndpoints _responses = new(clients, credentials, "hush", providerOptionsEnvelope: true, legacyMetadata: true);
+
+        protected override bool AcceptChatOptionEnvelopes => true;
+
+        public Task<ResponseResult> CreateResponseAsync(ResponseRequest request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
+            => _responses.CreateResponseAsync(request, headers, ct);
+
+        public IAsyncEnumerable<ResponseStreamPart> StreamResponseAsync(ResponseRequest request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
+            => _responses.StreamResponseAsync(request, headers, ct);
+
+        public override async IAsyncEnumerable<Model> ListModelsAsync([EnumeratorCancellation] CancellationToken ct)
+        {
+            if (ConfiguredApiKey() is not { } key || string.IsNullOrWhiteSpace(key)) yield break;
+            var listing = await FetchModelsAsync(key, ct);
+            foreach (var item in Array(Property(listing, "data")))
+            {
+                if (String(item, "id") is not { } id || string.IsNullOrWhiteSpace(id) || Property(item, "active").ValueKind == JsonValueKind.False) continue;
+                var pricing = Property(item, "pricing");
+                var input = Price(Property(pricing, "input"));
+                var output = Price(Property(pricing, "output"));
+                yield return new Model
+                {
+                    Id = id, Name = String(item, "display_name") ?? id, OwnedBy = String(item, "owned_by") ?? "hush", Type = "language",
+                    Description = String(item, "description"), Created = ProviderModelJson.ReadCreated(item),
+                    ContextWindow = ReadLimit(item, "context_window"), MaxTokens = ReadLimit(item, "max_output_tokens"),
+                    Pricing = input is null && output is null ? null : new() { Input = input ?? 0m, Output = output ?? 0m }
+                };
+            }
+        }
+
+        private static int? ReadLimit(JsonElement item, string name)
+            => Property(item, name) is { ValueKind: JsonValueKind.Number } value && value.TryGetInt32(out var limit) ? limit : null;
+
+        // Hush reports microdollars per million tokens; the catalog expects dollars per token.
+        private static decimal? Price(JsonElement value)
+            => ProviderPrices.TokenPrice(value) is >= 0 and var price ? price / 1_000_000_000_000m : null;
     }
 
     private sealed class Edgee(IHttpClientFactory clients, IProviderCredentials credentials)
