@@ -86,7 +86,7 @@ internal sealed partial class BlackForestLabsProvider(IHttpClientFactory clients
     }
 
     private static bool Ready(string? status) => string.Equals(status, "Ready", StringComparison.OrdinalIgnoreCase);
-    private static bool Failed(string? status) => status?.ToLowerInvariant() is "error" or "request moderated" or "content moderated" or "task not found" or "failed" or "canceled" or "cancelled";
+    private static bool Failed(string? status) => status?.ToLowerInvariant() is "error" or "request moderated" or "content moderated" or "task not found" or "no card generated" or "failed" or "canceled" or "cancelled";
 
     private async Task<(string Data, string Mime)> DownloadAsync(Uri target, string fallback, int limit, CancellationToken ct)
     {
