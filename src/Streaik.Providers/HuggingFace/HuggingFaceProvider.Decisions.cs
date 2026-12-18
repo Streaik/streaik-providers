@@ -65,21 +65,21 @@ internal sealed partial class HuggingFaceProvider : IDecisionsProvider
             var question = request.Questions[i];
             var nativeId = QuestionId(i);
             var answer = result.Answers[nativeId];
-            var original = Property(Property(raw, "answers"), nativeId);
+            var original = Streaik.Providers.Decisions.DecisionResults.Property(Streaik.Providers.Decisions.DecisionResults.Property(raw, "answers"), nativeId);
             OpenAIDecisionAnswer mapped = (question, answer) switch
             {
                 (OpenAIDecisionPredicateQuestion, DecisionBooleanAnswer boolean) => new OpenAIDecisionPredicateAnswer { Probability = boolean.Probability },
                 (OpenAIDecisionChoiceQuestion choice, DecisionChoiceAnswer selected) => new OpenAIDecisionChoiceAnswer
                 {
                     Choice = choice.Choices[Enumerable.Range(0, choice.Choices.Count).Single(index => OptionId(index) == selected.Choice)].Value,
-                    Confidence = Probability(Property(original, "confidence")),
+                    Confidence = Probability(Streaik.Providers.Decisions.DecisionResults.Property(original, "confidence")),
                     Probabilities = choice.Choices.Select((option, index) => new OpenAIDecisionChoiceProbability
                         { Value = option.Value, Probability = selected.Probabilities![OptionId(index)] }).ToArray()
                 },
                 (OpenAIDecisionScoreQuestion score, DecisionScoreAnswer scored) => new OpenAIDecisionScoreAnswer
                 {
                     Score = scored.Score,
-                    Confidence = Probability(Property(original, "confidence")),
+                    Confidence = Probability(Streaik.Providers.Decisions.DecisionResults.Property(original, "confidence")),
                     Probabilities = score.Levels.Select((level, index) => new OpenAIDecisionScoreProbability
                         { Label = level.Label, Value = index, Probability = scored.Probabilities![DecisionRequests.Index(index)] }).ToArray()
                 },
@@ -94,7 +94,7 @@ internal sealed partial class HuggingFaceProvider : IDecisionsProvider
         if (input > int.MaxValue - output) throw new JsonException("Invalid Hugging Face decision usage totals.");
         return new()
         {
-            Model = String(raw, "model") ?? request.Model,
+            Model = Streaik.Providers.Decisions.DecisionResults.String(raw, "model") ?? request.Model,
             Answers = answers,
             Usage = new() { InputTokens = input, OutputTokens = output, TotalTokens = input + output },
             AdditionalProperties = new() { ["providerMetadata"] = JsonSerializer.SerializeToElement(result.ProviderMetadata, Json) }
@@ -107,13 +107,13 @@ internal sealed partial class HuggingFaceProvider : IDecisionsProvider
         using var client = CreateClient();
         var key = RequiredKey(credentials, Id);
         var (raw, upstream) = await NativeHttp.PostJsonAsync(client, "v1/systemone", payload, ChatAuth(), headers, Json, ct);
-        var answersNode = Property(raw, "answers");
+        var answersNode = Streaik.Providers.Decisions.DecisionResults.Property(raw, "answers");
         if (answersNode.ValueKind != JsonValueKind.Object || answersNode.EnumerateObject().Count() != questions.Count
             || answersNode.EnumerateObject().Select(answer => answer.Name).Distinct(StringComparer.Ordinal).Count() != questions.Count)
             throw new JsonException("Hugging Face decisions must return one answer per question.");
-        var answers = questions.ToDictionary(entry => entry.Key, entry => ReadAnswer(Property(answersNode, entry.Key), entry.Value), StringComparer.Ordinal);
+        var answers = questions.ToDictionary(entry => entry.Key, entry => ReadAnswer(Streaik.Providers.Decisions.DecisionResults.Property(answersNode, entry.Key), entry.Value), StringComparer.Ordinal);
         var (input, output) = Usage(raw);
-        return Sdk(Id, String(raw, "model") ?? model, SafeResult(raw, key), NativeHttp.SafeResponseMetadataHeaders(upstream), answers, input, output);
+        return Sdk(Id, Streaik.Providers.Decisions.DecisionResults.String(raw, "model") ?? model, SafeResult(raw, key), NativeHttp.SafeResponseMetadataHeaders(upstream), answers, input, output);
     }
 
     private static string StateText(JsonElement value)
@@ -128,7 +128,7 @@ internal sealed partial class HuggingFaceProvider : IDecisionsProvider
                 parts.Add(item.GetString()!);
                 continue;
             }
-            var content = Property(item, "content");
+            var content = Streaik.Providers.Decisions.DecisionResults.Property(item, "content");
             if (content.ValueKind == JsonValueKind.String)
             {
                 parts.Add(content.GetString()!);
@@ -138,7 +138,8 @@ internal sealed partial class HuggingFaceProvider : IDecisionsProvider
             {
                 foreach (var part in content.EnumerateArray())
                 {
-                    if (String(part, "type") != "input_text" || String(part, "text") is not { } text)
+                    if (Streaik.Providers.Decisions.DecisionResults.String(part, "type") != "input_text" 
+                        || Streaik.Providers.Decisions.DecisionResults.String(part, "text") is not { } text)
                         throw new ProviderRequestException("Hugging Face System One state supports text parts only.");
                     parts.Add(text);
                 }
@@ -198,23 +199,23 @@ internal sealed partial class HuggingFaceProvider : IDecisionsProvider
 
     private static DecisionAnswer ReadAnswer(JsonElement reply, DecisionQuestion question)
     {
-        if (String(reply, "type") != NativeType(question)) throw new JsonException("Hugging Face decision answer type does not match its question.");
+        if (Streaik.Providers.Decisions.DecisionResults.String(reply, "type") != NativeType(question)) throw new JsonException("Hugging Face decision answer type does not match its question.");
         switch (question)
         {
             case DecisionBooleanQuestion:
-                return new DecisionBooleanAnswer { Probability = Probability(Property(reply, "noul")) };
+                return new DecisionBooleanAnswer { Probability = Probability(Streaik.Providers.Decisions.DecisionResults.Property(reply, "noul")) };
             case DecisionChoiceQuestion choice:
-                _ = Probability(Property(reply, "confidence"));
+                _ = Probability(Streaik.Providers.Decisions.DecisionResults.Property(reply, "confidence"));
                 var probabilities = Distribution(reply, choice.Criteria.Keys);
-                var selected = String(reply, "choice");
+                var selected = Streaik.Providers.Decisions.DecisionResults.String(reply, "choice");
                 if (selected is null || !probabilities.TryGetValue(selected, out var confidence) || confidence + 1e-6 < probabilities.Values.Max())
                     throw new JsonException("Invalid Hugging Face decision choice.");
                 return new DecisionChoiceAnswer { Choice = selected, Probabilities = probabilities };
             case DecisionScoreQuestion score:
-                _ = Probability(Property(reply, "confidence"));
+                _ = Probability(Streaik.Providers.Decisions.DecisionResults.Property(reply, "confidence"));
                 var keys = Enumerable.Range(0, score.Criteria.Count).Select(DecisionRequests.Index).ToArray();
                 var values = Distribution(reply, keys);
-                var weighted = Number(Property(reply, "score"));
+                var weighted = Number(Streaik.Providers.Decisions.DecisionResults.Property(reply, "score"));
                 if (weighted < 0 || weighted > keys.Length - 1 || Math.Abs(weighted - keys.Select((key, index) => index * values[key]).Sum()) > 1e-6)
                     throw new JsonException("Invalid Hugging Face weighted score.");
                 return new DecisionScoreAnswer { Score = weighted, Probabilities = values };
@@ -224,7 +225,7 @@ internal sealed partial class HuggingFaceProvider : IDecisionsProvider
     }
 
     private static Dictionary<string, double> Distribution(JsonElement reply, IEnumerable<string> keys)
-        => Property(reply, "probabilities") is { ValueKind: JsonValueKind.Object } map
+        => Streaik.Providers.Decisions.DecisionResults.Property(reply, "probabilities") is { ValueKind: JsonValueKind.Object } map
             ? DecisionResults.Distribution(map.EnumerateObject().Select(pair => (pair.Name, Probability(pair.Value))), keys)
             : throw new JsonException("Hugging Face decision probabilities must be an object.");
 
