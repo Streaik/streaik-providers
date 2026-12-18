@@ -5,6 +5,7 @@ using System.Net.WebSockets;
 using System.Runtime.CompilerServices;
 using System.Text.Json;
 using Microsoft.Extensions.DependencyInjection;
+using Streaik.ChatCompletions.Models;
 using Streaik.OpenAI.Models;
 using Streaik.Vercel.Models;
 using static Streaik.Providers.MediaHttp;
@@ -21,9 +22,12 @@ public static class DeepgramRegistration
 }
 
 public sealed class DeepgramProvider(IHttpClientFactory clients, IProviderCredentials credentials)
-    : ISpeechProvider, ITranscriptionProvider, IStreamingTranscriptionProvider, IRealtimeTokenProvider, IModelListingProvider
+    : IChatCompletionsProvider, ISpeechProvider, ITranscriptionProvider, IStreamingTranscriptionProvider, IRealtimeTokenProvider, IModelListingProvider
 {
     public const string Id = "deepgram";
+    private const string ThinkEndpoint = "https://agent.deepgram.com/v1/think";
+    private const string ThinkFastModel = "think-fast";
+    private const string PhoneLlmMiniModel = "phonellm-mini-alpha-2-fp8";
     private const string FluxSttEnModel = "flux-general-en";
     private const string FluxSttMultiModel = "flux-general-multi";
     private const string RealtimeSpeechModel = "aura-2-asteria-en";
@@ -40,6 +44,27 @@ public sealed class DeepgramProvider(IHttpClientFactory clients, IProviderCreden
             ct.ThrowIfCancellationRequested();
             yield return new Model { Id = id, Name = id, Type = type, Tags = id == RealtimeSpeechModel || type == "transcription" ? ["realtime"] : null };
         }
+        foreach (var id in new[] { ThinkFastModel, PhoneLlmMiniModel })
+        {
+            ct.ThrowIfCancellationRequested();
+            yield return new Model { Id = id, Name = id, Type = "language", Tags = ["agent"] };
+        }
+    }
+
+    public async Task<ChatCompletion> CompleteChatAsync(ChatCompletionOptions request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
+    {
+        using var client = clients.CreateClient(Id);
+        return await NativeHttp.PostAsync<Dictionary<string, JsonElement>, ChatCompletion>(client, ThinkEndpoint, ThinkPayload(request, false),
+            h => h.Authorization = new AuthenticationHeaderValue("Token", RequiredKey(credentials, Id)), headers, Json, ct);
+    }
+
+    public async IAsyncEnumerable<ChatCompletionUpdate> StreamChatAsync(ChatCompletionOptions request, IReadOnlyDictionary<string, string> headers,
+        [EnumeratorCancellation] CancellationToken ct)
+    {
+        using var client = clients.CreateClient(Id);
+        await foreach (var part in NativeHttp.StreamAsync<Dictionary<string, JsonElement>, ChatCompletionUpdate>(client, ThinkEndpoint, ThinkPayload(request, true),
+            h => h.Authorization = new AuthenticationHeaderValue("Token", RequiredKey(credentials, Id)), headers, Json, _ => false, ct))
+            yield return part;
     }
 
     public async Task<HttpResponseMessage> SpeakAsync(AudioSpeechRequest request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
@@ -231,6 +256,118 @@ public sealed class DeepgramProvider(IHttpClientFactory clients, IProviderCreden
     private static string Query(Dictionary<string, string> values) => string.Join('&', values.Select(x => $"{Uri.EscapeDataString(x.Key)}={Uri.EscapeDataString(x.Value)}"));
     private static string ListenPath(string model)
         => model.StartsWith("flux-general-", StringComparison.OrdinalIgnoreCase) ? "v2/listen" : "v1/listen";
+
+    private static Dictionary<string, JsonElement> ThinkPayload(ChatCompletionOptions request, bool stream)
+    {
+        var body = JsonSerializer.SerializeToElement(request, Json);
+        var payload = new Dictionary<string, JsonElement>(StringComparer.Ordinal)
+        {
+            ["model"] = JsonSerializer.SerializeToElement(request.Model, Json),
+            ["messages"] = JsonSerializer.SerializeToElement(ThinkMessages(body), Json),
+            ["stream"] = JsonSerializer.SerializeToElement(stream, Json)
+        };
+        if (Property(body, "temperature") is { ValueKind: JsonValueKind.Number } temperature) payload["temperature"] = temperature;
+        if (Property(body, "tools") is { ValueKind: JsonValueKind.Array } tools && tools.GetArrayLength() > 0) payload["tools"] = ValidateTools(tools);
+        if (Property(body, "reasoning_effort") is { ValueKind: JsonValueKind.String } effort) payload["reasoning_effort"] = effort;
+        if (Property(body, "tool_choice").ValueKind != JsonValueKind.Undefined)
+            throw new ProviderRequestException("Deepgram /v1/think does not support tool_choice. Use tools only.", 422);
+        foreach (var unsupported in new[]
+                 { "max_tokens", "max_completion_tokens", "top_p", "stop", "n", "seed", "response_format", "frequency_penalty", "presence_penalty", "logprobs", "user", "store" })
+            if (Property(body, unsupported).ValueKind != JsonValueKind.Undefined)
+                throw new ProviderRequestException($"Deepgram /v1/think does not support {unsupported}.", 422);
+
+        var options = NativeMediaOptions.Read(Id, request.AdditionalProperties, new HashSet<string>(StringComparer.OrdinalIgnoreCase));
+        if (TakeOption(options, out var reasoning, "reasoning_effort", "reasoningEffort"))
+        {
+            if (reasoning.ValueKind != JsonValueKind.String) throw new ProviderRequestException("Deepgram reasoning_effort must be a string.", 422);
+            payload["reasoning_effort"] = reasoning;
+        }
+        if (TakeOption(options, out var mipOptOut, "mip_opt_out", "mipOptOut"))
+        {
+            if (mipOptOut.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
+                throw new ProviderRequestException("Deepgram mip_opt_out must be a boolean.", 422);
+            payload["mip_opt_out"] = mipOptOut;
+        }
+        if (TakeOption(options, out var streamOptions, "stream_options", "streamOptions"))
+        {
+            if (!stream) throw new ProviderRequestException("Deepgram stream_options is only valid when stream=true.", 422);
+            if (streamOptions.ValueKind != JsonValueKind.Object || Property(streamOptions, "include_usage").ValueKind != JsonValueKind.True
+                || streamOptions.EnumerateObject().Any(item => item.Name != "include_usage"))
+                throw new ProviderRequestException("Deepgram stream_options must be exactly {\"include_usage\":true}.", 422);
+        }
+        if (TakeOption(options, out var model, "model") && (model.ValueKind != JsonValueKind.String || model.GetString() != request.Model))
+            throw new ProviderRequestException("Deepgram model overrides must match request.model.", 422);
+        if (TakeOption(options, out _, "messages", "tools", "stream"))
+            throw new ProviderRequestException("Deepgram native options cannot override model, messages, tools, or stream.", 422);
+        if (options.Count > 0)
+            throw new ProviderRequestException($"Unsupported Deepgram /v1/think options: {string.Join(", ", options.Keys.OrderBy(x => x))}.", 422);
+
+        if (stream) payload["stream_options"] = JsonSerializer.SerializeToElement(new { include_usage = true }, Json);
+        return payload;
+    }
+
+    private static object[] ThinkMessages(JsonElement body)
+    {
+        var messages = Array(Property(body, "messages")).ToArray();
+        if (messages.Length == 0) throw new ProviderRequestException("Deepgram /v1/think requires at least one message.", 422);
+        return messages.Select(MapMessage).ToArray();
+    }
+
+    private static object MapMessage(JsonElement message)
+    {
+        var role = String(message, "role");
+        if (role is not ("system" or "developer" or "user" or "assistant" or "tool"))
+            throw new ProviderRequestException("Deepgram /v1/think supports system, developer, user, assistant, and tool roles.", 422);
+        var content = Property(message, "content");
+        var toolCalls = Property(message, "tool_calls");
+        return role switch
+        {
+            "assistant" when toolCalls.ValueKind == JsonValueKind.Array && toolCalls.GetArrayLength() > 0
+                => new
+                {
+                    role,
+                    content = content.ValueKind is JsonValueKind.String ? content.GetString() : content.ValueKind == JsonValueKind.Null ? null
+                        : throw new ProviderRequestException("Deepgram assistant content must be a string or null when tool_calls are present.", 422),
+                    tool_calls = ValidateToolCalls(toolCalls)
+                },
+            "tool" when content.ValueKind == JsonValueKind.String && String(message, "tool_call_id") is { Length: > 0 } id
+                => new { role, content = content.GetString()!, tool_call_id = id, name = String(message, "name") },
+            _ when content.ValueKind == JsonValueKind.String => new { role, content = content.GetString()! },
+            _ => throw new ProviderRequestException("Deepgram /v1/think only accepts string message content.", 422)
+        };
+    }
+
+    private static object[] ValidateToolCalls(JsonElement toolCalls)
+        => Array(toolCalls).Select(call =>
+        {
+            if (String(call, "type") != "function") throw new ProviderRequestException("Deepgram tool_calls support function type only.", 422);
+            if (String(call, "id") is not { Length: > 0 } id) throw new ProviderRequestException("Deepgram tool_calls require an id.", 422);
+            if (Property(call, "function") is not { ValueKind: JsonValueKind.Object } function) throw new ProviderRequestException("Deepgram tool_calls require a function object.", 422);
+            if (String(function, "name") is not { Length: > 0 } name) throw new ProviderRequestException("Deepgram tool_calls.function.name is required.", 422);
+            if (String(function, "arguments") is not { } arguments) throw new ProviderRequestException("Deepgram tool_calls.function.arguments is required.", 422);
+            return new { id, type = "function", function = new { name, arguments } };
+        }).ToArray();
+
+    private static JsonElement ValidateTools(JsonElement tools)
+        => JsonSerializer.SerializeToElement(Array(tools).Select(tool =>
+        {
+            if (String(tool, "type") != "function") throw new ProviderRequestException("Deepgram tools support function type only.", 422);
+            if (Property(tool, "function") is not { ValueKind: JsonValueKind.Object } function) throw new ProviderRequestException("Deepgram tools require a function object.", 422);
+            if (String(function, "name") is not { Length: > 0 } name) throw new ProviderRequestException("Deepgram function tool name is required.", 422);
+            if (String(function, "description") is not { Length: > 0 } description) throw new ProviderRequestException("Deepgram function tool description is required.", 422);
+            if (Property(function, "parameters") is not { ValueKind: JsonValueKind.Object } parameters)
+                throw new ProviderRequestException("Deepgram function tool parameters must be an object.", 422);
+            return new { type = "function", function = new { name, description, parameters = Copy(parameters) } };
+        }).ToArray(), Json);
+
+    private static bool TakeOption(Dictionary<string, JsonElement> options, out JsonElement value, params string[] aliases)
+    {
+        foreach (var alias in aliases)
+            foreach (var name in options.Keys.Where(name => name.Equals(alias, StringComparison.OrdinalIgnoreCase)).ToArray())
+                if (options.Remove(name, out value)) return true;
+        value = default;
+        return false;
+    }
 
     private static Dictionary<string, string> TranscriptionOptions(IReadOnlyDictionary<string, JsonElement> options)
     {
