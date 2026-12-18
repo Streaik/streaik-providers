@@ -17,9 +17,9 @@ public static class HuggingFaceProviderRegistration
     }
 }
 
-internal sealed class HuggingFaceProvider(IHttpClientFactory clients, IProviderCredentials credentials)
+internal sealed partial class HuggingFaceProvider(IHttpClientFactory clients, IProviderCredentials credentials)
     : CompatibleChatEmbeddingProvider(clients, credentials, Id, "v1/"), ISpeechProvider, ITranscriptionProvider,
-      INativeAudioTranscriptionProvider, IChatAudioRoutingProvider
+      IDecisionsProvider, INativeAudioTranscriptionProvider, IChatAudioRoutingProvider
 {
     internal const string Id = "huggingface";
     private readonly CompatibleTranscriptionEndpoints _transcription = new(clients, credentials, Id, "v1/audio/transcriptions", includeResponseMetadata: true);
