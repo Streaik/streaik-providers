@@ -44,8 +44,10 @@ internal sealed class FalProvider(IHttpClientFactory clients, IProviderCredentia
                 ct.ThrowIfCancellationRequested();
                 if (String(item, "endpoint_id") is not { Length: > 0 } model || !ids.Add(model)) continue;
                 var metadata = Property(item, "metadata");
+                if (String(metadata, "status")?.Equals("deprecated", StringComparison.OrdinalIgnoreCase) == true) continue;
+                var type = ModelType(String(metadata, "category"));
                 yield return new() { Id = model, Name = String(metadata, "display_name") ?? model,
-                    Description = String(metadata, "description"), OwnedBy = Id, Type = "language" };
+                    Description = String(metadata, "description"), OwnedBy = Id, Type = type, Tags = Tags(metadata, type) };
             }
             if (Property(result, "has_more").ValueKind != JsonValueKind.True) yield break;
             if (String(result, "next_cursor") is not { Length: > 0 and <= 4096 } cursor || !cursors.Add(cursor))
@@ -73,6 +75,30 @@ internal sealed class FalProvider(IHttpClientFactory clients, IProviderCredentia
 
     private static Dictionary<string, JsonElement> Payload(ResponseRequest request, bool stream)
         => NativeOptionsPayload.Build(request, Id, ResponseJson.Default, stream, mediaOptions: true, legacyMetadata: true);
+
+    private static string ModelType(string? category) => category?.ToLowerInvariant() switch
+    {
+        "text-to-image" or "image-to-image" => "image",
+        "text-to-video" or "image-to-video" or "video-to-video" => "video",
+        "audio-to-text" or "speech-to-text" => "transcription",
+        "text-to-audio" or "audio-to-audio" => "speech",
+        _ => "language"
+    };
+
+    private static string[]? Tags(JsonElement metadata, string type)
+    {
+        List<string> tags = [];
+        if (Property(metadata, "tags") is { ValueKind: JsonValueKind.Array } values)
+            tags.AddRange(values.EnumerateArray()
+                .Where(value => value.ValueKind == JsonValueKind.String)
+                .Select(value => value.GetString())
+                .Where(tag => !string.IsNullOrWhiteSpace(tag))!
+                .Select(tag => tag!.Trim().ToLowerInvariant())
+                .Distinct(StringComparer.Ordinal));
+        if (type == "language" && String(metadata, "category")?.EndsWith("-to-text", StringComparison.OrdinalIgnoreCase) == true && !tags.Contains("vision"))
+            tags.Add("vision");
+        return tags.Count > 0 ? [.. tags] : null;
+    }
 
     private static Action<HttpRequestHeaders> Key(string key) => headers => headers.Authorization = new("Key", key);
 }
