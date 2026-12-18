@@ -13,7 +13,8 @@ namespace Streaik.Providers;
 internal sealed class CompatibleTranscriptionEndpoints(IHttpClientFactory clients, IProviderCredentials credentials, string id,
     string path = "v1/audio/transcriptions", string? batchOnlyModel = null, bool includeResponseMetadata = false,
     string? batchResponseFormat = "verbose_json", string? translationPath = null, bool parseSubRip = false, bool sanitizeResponseMetadata = false,
-    bool encodeNestedMultipart = false, bool translationSupportsStreaming = false, string? booleanQueryField = null, bool acceptPlainText = false)
+    bool encodeNestedMultipart = false, bool translationSupportsStreaming = false, string? booleanQueryField = null, bool acceptPlainText = false,
+    bool legacyMetadata = false, Func<JsonElement, string?>? detectedLanguage = null)
 {
     private const int MaxAudioBytes = 25 * 1024 * 1024;
     private static readonly HashSet<string> Controls = new(StringComparer.OrdinalIgnoreCase) { "model", "file", "stream" };
@@ -25,7 +26,7 @@ internal sealed class CompatibleTranscriptionEndpoints(IHttpClientFactory client
         foreach (var (name, values) in request)
         {
             if (Controls.Contains(name)) continue;
-            if (name == id || name == "providerOptions")
+            if (name == id || name == "providerOptions" || legacyMetadata && name == "providerMetadata")
             {
                 try { options[name] = JsonSerializer.Deserialize<JsonElement>(values.ToString()); }
                 catch (JsonException) { throw new ProviderRequestException($"'{name}' must be valid JSON."); }
@@ -38,7 +39,7 @@ internal sealed class CompatibleTranscriptionEndpoints(IHttpClientFactory client
         var stream = request["stream"] == "true";
         var emulate = stream && (emulateStreaming || IsBatchOnly(model));
         var (endpoint, upstreamModel) = Route(model);
-        var fields = NativeMediaOptions.Read(id, options, Controls);
+        var fields = NativeMediaOptions.Read(id, options, Controls, legacyMetadata);
         endpoint = ApplyQuery(endpoint, fields, queryValue);
         using var form = Form(upstreamModel, fields, stream: stream && !emulate, bracketArrays: bracketArrays);
         AddFile(form, "file", file);
@@ -62,7 +63,7 @@ internal sealed class CompatibleTranscriptionEndpoints(IHttpClientFactory client
     public async Task<TranscriptionResponse> TranscribeAsync(string model, Stream audio, string mediaType, string fileName, string? language,
         IReadOnlyDictionary<string, JsonElement>? options, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
     {
-        var fields = NativeMediaOptions.Read(id, options, Controls);
+        var fields = NativeMediaOptions.Read(id, options, Controls, legacyMetadata);
         if (!string.IsNullOrWhiteSpace(language)) NativeMediaOptions.Set(fields, "language", language);
         var (endpoint, upstreamModel) = Route(model);
         endpoint = ApplyQuery(endpoint, fields);
@@ -79,9 +80,9 @@ internal sealed class CompatibleTranscriptionEndpoints(IHttpClientFactory client
         var body = acceptPlainText && response.Content.Headers.ContentType?.MediaType == "text/plain"
             ? JsonSerializer.SerializeToElement(await response.Content.ReadAsStringAsync(ct))
             : await NativeHttp.ReadAsync<JsonElement>(response, Json, ct);
-        var metadata = sanitizeResponseMetadata ? NativeMediaOptions.SafeResult(body, RequiredKey(credentials, id)) : body;
+        var metadata = SafeMetadata(body);
         var result = new TranscriptionResponse { Text = acceptPlainText && body.ValueKind == JsonValueKind.String ? body.GetString()! : TranscriptText(body),
-            Language = String(body, "language"), DurationInSeconds = Number(body, "duration"),
+            Language = String(body, "language") ?? detectedLanguage?.Invoke(body), DurationInSeconds = Number(body, "duration"),
             Segments = Array(Property(body, "segments")).Select(part => new TranscriptionSegment { Text = String(part, "text") ?? "",
                 StartSecond = Number(part, "start") ?? (acceptPlainText ? Number(part, "start_second") ?? Number(part, "startSecond") : null) ?? 0,
                 EndSecond = Number(part, "end") ?? (acceptPlainText ? Number(part, "end_second") ?? Number(part, "endSecond") : null) ?? 0 }).ToArray(),
@@ -121,21 +122,25 @@ internal sealed class CompatibleTranscriptionEndpoints(IHttpClientFactory client
         {
             var body = await NativeHttp.ReadAsync<JsonElement>(response, Json, ct);
             var text = TranscriptText(body);
-            if (request.IncludeRawChunks == true) yield return new TranscriptionRawPart { RawValue = body };
+            var metadata = SafeMetadata(body);
+            if (request.IncludeRawChunks == true) yield return new TranscriptionRawPart { RawValue = metadata };
             if (text.Length > 0) yield return new TranscriptionDeltaPart { Delta = text };
-            yield return new TranscriptionFinishPart { Text = text, ProviderMetadata = NativeMediaOptions.Metadata(id, body) };
+            yield return new TranscriptionFinishPart { Text = text, ProviderMetadata = NativeMediaOptions.Metadata(id, metadata) };
             yield break;
         }
         await foreach (var part in NativeHttp.ReadSseAsync<JsonElement>(response, Json, part => String(part, "type") is "transcript.text.done" or "error", ct))
         {
-            if (request.IncludeRawChunks == true) yield return new TranscriptionRawPart { RawValue = part };
-            switch (String(part, "type"))
+            var type = String(part, "type");
+            var metadata = request.IncludeRawChunks == true || includeResponseMetadata && type == "transcript.text.done" ? SafeMetadata(part) : part;
+            if (request.IncludeRawChunks == true) yield return new TranscriptionRawPart { RawValue = metadata };
+            switch (type)
             {
                 case "transcript.text.delta": yield return new TranscriptionDeltaPart { Delta = String(part, "delta") ?? "" }; break;
                 case "transcript.text.done":
                     yield return new TranscriptionFinishPart { Text = TranscriptText(part),
-                        ProviderMetadata = includeResponseMetadata ? NativeMediaOptions.Metadata(id, part) : null,
-                        Usage = includeResponseMetadata && Property(part, "usage") is { ValueKind: JsonValueKind.Object } usage
+                        Language = detectedLanguage?.Invoke(part),
+                        ProviderMetadata = includeResponseMetadata ? NativeMediaOptions.Metadata(id, metadata) : null,
+                        Usage = includeResponseMetadata && Property(metadata, "usage") is { ValueKind: JsonValueKind.Object } usage
                             ? usage.EnumerateObject().ToDictionary(property => property.Name, property => property.Value) : null };
                     yield break;
                 case "error": throw new IOException("Provider transcription stream failed.");
@@ -143,6 +148,9 @@ internal sealed class CompatibleTranscriptionEndpoints(IHttpClientFactory client
         }
         throw new IOException("Provider transcription stream ended without completion.");
     }
+
+    private JsonElement SafeMetadata(JsonElement body)
+        => sanitizeResponseMetadata ? NativeMediaOptions.SafeResult(body, RequiredKey(credentials, id)) : body;
 
     private async Task<HttpResponseMessage> SendAsync(string endpoint, MultipartFormDataContent form, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
     {

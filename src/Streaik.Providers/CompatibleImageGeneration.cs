@@ -78,6 +78,26 @@ internal static class CompatibleImageGeneration
         return ReadResult(body, provider, request.OutputFormat ?? "png");
     }
 
+    private static readonly HashSet<string> ImageOptionOverrides = new(StringComparer.Ordinal) { "output_format" };
+
+    internal static async Task<OpenAIImagesResponse> GenerateInlineByDefaultAsync(HttpClient client, HttpClient delivery, string provider, string key,
+        OpenAIImageGenerationRequest request, IReadOnlyDictionary<string, string> headers, CancellationToken ct, string fallbackFormat = "png")
+    {
+        var payload = NativeOptionsPayload.Build(request, provider, Json, mediaOptions: true, legacyMetadata: true,
+            scopedOverrides: ImageOptionOverrides);
+        foreach (var field in payload.Keys.Where(name => name.Equals("partial_images", StringComparison.OrdinalIgnoreCase)
+            || name.Equals("stream", StringComparison.OrdinalIgnoreCase)).ToArray()) payload.Remove(field);
+        var explicitUrl = request.ResponseFormat == "url" && request.Stream != true;
+        NativeMediaOptions.Set(payload, "response_format", explicitUrl ? "url" : "b64_json");
+        using var response = await SendAsync(client, HttpMethod.Post, "images/generations", JsonContent.Create(payload, options: Json),
+            "Bearer", key, headers, ct);
+        var body = NativeMediaOptions.SafeResult(await NativeHttp.ReadAsync<JsonElement>(response, Json, ct), key);
+        var format = payload.GetValueOrDefault("output_format") is { ValueKind: JsonValueKind.String } output ? output.GetString() : null;
+        var result = ReadResult(body, provider, format ?? fallbackFormat, wrapProviderMetadata: true);
+        if (!explicitUrl) await InlineImagesAsync(delivery, result, ct);
+        return result;
+    }
+
     internal static async Task<JsonElement> CompleteAsStreamAsync(HttpClient delivery, OpenAIImagesResponse result, bool edit, CancellationToken ct)
     {
 #pragma warning disable CS0618 // Accept legacy upstream URLs; completed gateway events carry base64 only.

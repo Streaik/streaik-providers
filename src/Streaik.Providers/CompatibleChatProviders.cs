@@ -613,7 +613,7 @@ internal abstract class CompatibleChatProvider(IHttpClientFactory clients, IProv
                 Type = type ?? (live ? "audio" : "model"), OwnedBy = spaceXsi ? id : String(item, "owned_by") ?? String(item, "organization") ?? id,
                 Description = String(item, "description"), Created = ProviderModelJson.ReadCreated(item),
                 Tags = live ? ["realtime"] : null,
-                MaxTokens = Property(item, "max_tokens") is { ValueKind: JsonValueKind.Number } max && max.TryGetInt32(out var tokens) ? tokens : null,
+                MaxTokens = ReadMaxTokens(item),
                 ContextWindow = context.ValueKind == JsonValueKind.Number && context.TryGetInt32(out var size) ? size : null,
                 Pricing = Pricing(item) };
         }
@@ -631,6 +631,8 @@ internal abstract class CompatibleChatProvider(IHttpClientFactory clients, IProv
     }
 
     protected virtual ModelPricing? Pricing(JsonElement model) => null;
+    protected virtual int? ReadMaxTokens(JsonElement model)
+        => Property(model, "max_tokens") is { ValueKind: JsonValueKind.Number } max && max.TryGetInt32(out var tokens) ? tokens : null;
     protected virtual Action<HttpRequestHeaders> ChatAuth() => Bearer(ApiKey());
     protected static Action<HttpRequestHeaders> Bearer(string key) => headers => headers.Authorization = new("Bearer", key);
 }
