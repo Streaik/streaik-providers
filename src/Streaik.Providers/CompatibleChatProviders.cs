@@ -59,6 +59,12 @@ public static class CompatibleChatProviderRegistration
     public static IServiceCollection AddCailos(this IServiceCollection services)
         => Add<Cailos>(services, "cailos", "https://cailos.com/v1/");
 
+    public static IServiceCollection AddRunAPI(this IServiceCollection services)
+        => Add<RunAPI>(services, "runapi", "https://runapi.co/v1/");
+
+    public static IServiceCollection AddPublicAI(this IServiceCollection services)
+        => Add<PublicAI>(services, "publicai", "https://api.publicai.co/v1/");
+
     public static IServiceCollection AddChatQT(this IServiceCollection services)
         => Add<ChatQT>(services, "chatqt", "https://api.chatqt.com/api/v1/");
 
@@ -333,6 +339,18 @@ public static class CompatibleChatProviderRegistration
     }
     private sealed class Cailos(IHttpClientFactory clients, IProviderCredentials credentials)
         : CompatibleChatProvider(clients, credentials, "cailos"), INativeChatOptionsProvider;
+    private sealed class RunAPI(IHttpClientFactory clients, IProviderCredentials credentials)
+        : CompatibleChatProvider(clients, credentials, "runapi"), INativeChatOptionsProvider
+    {
+        protected override bool AcceptChatOptionEnvelopes => true;
+    }
+    private sealed class PublicAI(IHttpClientFactory clients, IProviderCredentials credentials)
+        : CompatibleChatProvider(clients, credentials, "publicai"), INativeChatOptionsProvider
+    {
+        protected override bool AcceptChatOptionEnvelopes => true;
+        protected override ModelPricing? Pricing(JsonElement model)
+            => ProviderPrices.ReadPair(Property(model, "pricing"), "input", "output");
+    }
     private sealed class Brainiall(IHttpClientFactory clients, IProviderCredentials credentials)
         : CompatibleChatProvider(clients, credentials, "brainiall"), INativeChatOptionsProvider;
     private sealed class Clod(IHttpClientFactory clients, IProviderCredentials credentials)
