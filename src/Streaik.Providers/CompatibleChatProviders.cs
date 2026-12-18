@@ -110,6 +110,12 @@ public static class CompatibleChatProviderRegistration
     public static IServiceCollection AddLutheos(this IServiceCollection services)
         => Add<Lutheos>(services, "lutheos", "https://lutheos.com/v1/", "anthropic-version", "anthropic-beta");
 
+    public static IServiceCollection AddHeabsy(this IServiceCollection services)
+        => Add<Heabsy>(services, "heabsy", "https://api.heabsy.com/v1/", "anthropic-version", "anthropic-beta");
+
+    public static IServiceCollection AddPicklyone(this IServiceCollection services)
+        => Add<Picklyone>(services, "picklyone", "https://api.picklyone.com/v1/", "anthropic-version", "anthropic-beta");
+
     public static IServiceCollection AddMangoBoost(this IServiceCollection services)
         => Add<MangoBoost>(services, "mangoboost", "https://api.mangoboost.io/v1/", "anthropic-version", "anthropic-beta");
 
@@ -174,6 +180,41 @@ public static class CompatibleChatProviderRegistration
             providerOptionsEnvelope: true, legacyMetadata: true);
 
         protected override bool AcceptChatOptionEnvelopes => true;
+
+        public Task<MessagesResponse> CreateMessageAsync(MessagesRequest request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
+            => _messages.CreateMessageAsync(request, headers, ct);
+
+        public IAsyncEnumerable<MessageStreamPart> StreamMessageAsync(MessagesRequest request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
+            => _messages.StreamMessageAsync(request, headers, ct);
+    }
+
+    private sealed class Heabsy(IHttpClientFactory clients, IProviderCredentials credentials)
+        : ChatAndMessages(clients, credentials, "heabsy");
+
+    private sealed class Picklyone(IHttpClientFactory clients, IProviderCredentials credentials)
+        : ChatAndMessages(clients, credentials, "picklyone");
+
+    // These providers do not have a native Responses endpoint.
+    private abstract class ChatAndMessages(IHttpClientFactory clients, IProviderCredentials credentials, string id)
+        : CompatibleChatProvider(clients, credentials, id), IMessagesProvider, INativeChatOptionsProvider
+    {
+        private readonly BearerTextEndpoints _messages = new(clients, credentials, id, defaultAnthropicVersion: "2023-06-01",
+            providerOptionsEnvelope: true, legacyMetadata: true);
+
+        protected override bool AcceptChatOptionEnvelopes => true;
+
+        public override async IAsyncEnumerable<Model> ListModelsAsync([EnumeratorCancellation] CancellationToken ct)
+        {
+            if (ConfiguredApiKey() is not { } key || string.IsNullOrWhiteSpace(key)) yield break;
+            var listing = await FetchModelsAsync(key, ct);
+            foreach (var item in Array(Property(listing, "data")))
+            {
+                var model = String(item, "id");
+                if (string.IsNullOrWhiteSpace(model) || Property(item, "active").ValueKind == JsonValueKind.False) continue;
+                yield return new() { Id = model, Name = String(item, "name") ?? model, OwnedBy = String(item, "owned_by") ?? ProviderId,
+                    Type = "language", Description = String(item, "description"), Created = ProviderModelJson.ReadCreated(item) };
+            }
+        }
 
         public Task<MessagesResponse> CreateMessageAsync(MessagesRequest request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
             => _messages.CreateMessageAsync(request, headers, ct);
