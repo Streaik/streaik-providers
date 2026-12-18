@@ -30,16 +30,20 @@ internal static class NativeMediaOptions
         => !TransportFields.Contains(name) && !reserved.Contains(name) && !name.Equals(id, StringComparison.OrdinalIgnoreCase);
 
     internal static Dictionary<string, JsonElement> Read(string id, IReadOnlyDictionary<string, JsonElement>? options,
-        IReadOnlySet<string> reserved)
+        IReadOnlySet<string> reserved, bool legacyMetadata = false)
     {
         var result = ReadFlat(id, options, reserved);
+        if (legacyMetadata) MergeEnvelope("providerMetadata");
         if (options?.TryGetValue(id, out var scoped) == true) Merge(scoped);
-        if (options?.TryGetValue("providerOptions", out var envelope) == true)
+        MergeEnvelope("providerOptions");
+        return result;
+
+        void MergeEnvelope(string name)
         {
-            if (envelope.ValueKind != JsonValueKind.Object) throw new ProviderRequestException("providerOptions must be an object.");
+            if (options?.TryGetValue(name, out var envelope) != true) return;
+            if (envelope.ValueKind != JsonValueKind.Object) throw new ProviderRequestException($"{name} must be an object.");
             if (envelope.TryGetProperty(id, out var native)) Merge(native);
         }
-        return result;
 
         void Merge(JsonElement value)
         {
