@@ -78,7 +78,6 @@ internal sealed partial class TogetherProvider(IHttpClientFactory clients, IProv
             {
                 model.Type = "transcription";
                 model.Tags = [.. (model.Tags ?? []).Where(tag => !string.Equals(tag, "realtime", StringComparison.OrdinalIgnoreCase)), "realtime"];
-                if (IsBatchModel(model.Id)) model.Tags = [.. model.Tags, "transcription-file"];
             }
             // Keep v1 discovery authoritative for routable IDs; v2 supplies only confirmed serverless prices.
             rates ??= await ServerlessRatesAsync(ct);

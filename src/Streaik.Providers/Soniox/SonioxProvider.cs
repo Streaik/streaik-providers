@@ -43,7 +43,7 @@ internal sealed partial class SonioxProvider(IHttpClientFactory clients, IProvid
             var mode = String(item, "transcription_mode");
             var tags = LanguageTags(item).ToList();
             if (mode is not null) tags.Add(mode.Replace('_', '-'));
-            if (string.Equals(mode, "real_time", StringComparison.OrdinalIgnoreCase)) tags.AddRange(["realtime", "realtime-token"]);
+            if (string.Equals(mode, "real_time", StringComparison.OrdinalIgnoreCase)) tags.AddRange(["realtime"]);
             yield return Model(id, String(item, "name") ?? id, "transcription", $"Soniox {mode ?? "speech-to-text"} transcription model.", tags);
         }
 
@@ -66,7 +66,7 @@ internal sealed partial class SonioxProvider(IHttpClientFactory clients, IProvid
         {
             if (String(item, "id") is not { } id || !IsInteractionModel(id) || !seen.Add(id)) continue;
             yield return Model(id, String(item, "name") ?? id, "audio", "Soniox Omnio realtime voice model.",
-                LanguageTags(item).Concat(["realtime", "realtime-token"]));
+                LanguageTags(item).Concat(["realtime"]));
         }
 
         var cursors = new HashSet<string>(StringComparer.Ordinal);

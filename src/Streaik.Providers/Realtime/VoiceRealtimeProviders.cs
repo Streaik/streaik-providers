@@ -15,7 +15,7 @@ internal sealed class DeepLRealtimeProvider(IHttpClientFactory clients, IProvide
     {
         if (!HasKey) yield break;
         var key = Key();
-        yield return new() { Id = "voice-realtime", Name = "DeepL Voice — Transcription", Type = "transcription", Tags = ["real-time", "realtime-token"] };
+        yield return new() { Id = "voice-realtime", Name = "DeepL Voice — Transcription", Type = "transcription", Tags = ["real-time"] };
         var host = key.EndsWith(":fx", StringComparison.OrdinalIgnoreCase) ? "api-free.deepl.com" : "api.deepl.com";
         var response = await SendJsonAsync(HttpMethod.Get, $"https://{host}/v3/languages?resource=voice", null,
             request => request.Headers.Authorization = new("DeepL-Auth-Key", key), ct, key);
@@ -25,7 +25,7 @@ internal sealed class DeepLRealtimeProvider(IHttpClientFactory clients, IProvide
             if (language["usable_as_target"] is JsonValue supported && supported.TryGetValue<bool>(out var target) && target
                 && Text(language, "lang") is { } tag && ValidTag(tag) && seen.Add(tag))
                 yield return new() { Id = TranslationPrefix + tag, Name = "DeepL Voice — Translate to " + (Text(language, "name") ?? tag),
-                    Type = "transcription", Tags = ["real-time", "realtime-token", "translate"] };
+                    Type = "transcription", Tags = ["real-time", "translate"] };
     }
 
     protected override async Task<Ticket> ProvisionAsync(string model, JsonObject options, bool generic, CancellationToken ct)
@@ -119,7 +119,7 @@ internal sealed class AgentPhoneRealtimeProvider(IHttpClientFactory clients, IPr
         foreach (var agent in agents.OfType<JsonObject>())
             if (Text(agent, "id") is { } id)
                 yield return new() { Id = id, Name = Text(agent, "name") ?? id, Description = Text(agent, "description"),
-                    Object = "model", OwnedBy = "agentphone", Type = "audio", Tags = ["real-time", "realtime-token", "agent"] };
+                    Object = "model", OwnedBy = "agentphone", Type = "audio", Tags = ["real-time", "agent"] };
     }
 
     protected override async Task<Ticket> ProvisionAsync(string model, JsonObject options, bool generic, CancellationToken ct)
@@ -145,7 +145,7 @@ internal sealed class OpperAIRealtimeProvider(IHttpClientFactory clients, IProvi
             if (Text(model, "id") is { } id && (id.Contains("realtime", StringComparison.OrdinalIgnoreCase)
                 || Text(model, "type") is { } type && type.Contains("realtime", StringComparison.OrdinalIgnoreCase)))
                 yield return new() { Id = id, Name = Text(model, "name") ?? id, OwnedBy = Text(model, "provider_display_name") ?? "opperai",
-                    Type = TranscriptionOnly(model) ? "transcription" : "audio", Tags = ["realtime", "realtime-token"] };
+                    Type = TranscriptionOnly(model) ? "transcription" : "audio", Tags = ["realtime"] };
     }
 
     private static bool TranscriptionOnly(JsonObject model) => model["output_modalities"] is JsonArray outputs && outputs.Count > 0

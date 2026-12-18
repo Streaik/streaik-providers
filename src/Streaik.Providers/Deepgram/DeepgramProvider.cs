@@ -38,8 +38,7 @@ public sealed class DeepgramProvider(IHttpClientFactory clients, IProviderCreden
             (FluxSttEnModel, "transcription"), (FluxSttMultiModel, "transcription"), ("nova-3", "transcription"), ("nova-2", "transcription") })
         {
             ct.ThrowIfCancellationRequested();
-            yield return new Model { Id = id, Name = id, Type = type, Tags = id == RealtimeSpeechModel ? ["realtime", "realtime-token"]
-                : type == "transcription" ? ["realtime", "transcription-file", "transcription-file-stream"] : null };
+            yield return new Model { Id = id, Name = id, Type = type, Tags = id == RealtimeSpeechModel || type == "transcription" ? ["realtime"] : null };
         }
     }
 

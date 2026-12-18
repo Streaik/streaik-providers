@@ -32,7 +32,7 @@ internal sealed partial class MistralProvider
             var type = IsSpeechModel(id) ? "speech" : IsTranscriptionModel(id) || IsRealtimeTranscription(id) ? "transcription"
                 : id.Contains("embed", StringComparison.OrdinalIgnoreCase) ? "embedding" : "language";
             var model = new Model { Id = id, Name = String(item, "name") ?? id, OwnedBy = "Mistral", Type = type,
-                Description = String(item, "description"), Tags = realtime ? ["realtime", "realtime-token"] : null,
+                Description = String(item, "description"), Tags = realtime ? ["realtime"] : null,
                 Created = AudioCount(item, "created"), ContextWindow = Property(item, "max_context_length") is { ValueKind: JsonValueKind.Number } context
                     && context.TryGetInt32(out var size) ? size : null };
             if (type == "speech") speech.Add(model);

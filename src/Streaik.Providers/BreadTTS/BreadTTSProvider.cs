@@ -54,7 +54,7 @@ public sealed class BreadTTSProvider(IHttpClientFactory clients, IProviderCreden
             if (id is not ("bread-1" or "bread-premium-2" or Stt)) continue;
             var model = NativeMediaOptions.SafeResult(row, key).Deserialize<Model>(Json) ?? throw new JsonException();
             model.Type = id == Stt ? "transcription" : "speech";
-            if (id == Stt) model.Tags = (model.Tags ?? []).Concat(["realtime", "realtime-token", "transcription-file"]).Distinct().ToArray();
+            if (id == Stt) model.Tags = (model.Tags ?? []).Concat(["realtime"]).Distinct().ToArray();
             yield return model;
         }
     }

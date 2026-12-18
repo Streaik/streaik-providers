@@ -22,7 +22,7 @@ internal sealed class XpectrumRealtimeProvider(IHttpClientFactory clients, IProv
         foreach (var item in models.OfType<JsonObject>())
             if (Text(item, "id") is { } id)
                 yield return new() { Id = id, Name = Text(item, "name") ?? Text(item, "title") ?? id, Description = Text(item, "description"),
-                    Object = "model", OwnedBy = Text(item, "owned_by") ?? "xpectrum", Type = "audio", Tags = ["real-time", "realtime-token", "agent"] };
+                    Object = "model", OwnedBy = Text(item, "owned_by") ?? "xpectrum", Type = "audio", Tags = ["real-time", "agent"] };
     }
 
     protected override async Task<Ticket> ProvisionAsync(string model, JsonObject options, bool generic, CancellationToken ct)
@@ -147,7 +147,7 @@ internal sealed class InworldRealtimeProvider(IHttpClientFactory clients, IProvi
         foreach (var model in models.OfType<JsonObject>())
             if (Text(model, "model") is { } id && Text(model, "provider") is { } provider && IsRealtimeModel(id))
                 yield return new() { Id = $"{provider}/{id}", Name = id, Object = "model", OwnedBy = Text(model, "modelCreator") ?? "inworld",
-                    Type = "audio", Tags = ["real-time", "realtime-token", "webrtc"] };
+                    Type = "audio", Tags = ["real-time", "webrtc"] };
     }
 
     protected override async Task<Ticket> ProvisionAsync(string model, JsonObject options, bool generic, CancellationToken ct)

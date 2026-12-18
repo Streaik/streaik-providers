@@ -35,10 +35,10 @@ internal sealed partial class SmallestAIProvider(IHttpClientFactory clients, IPr
         if (ConfiguredApiKey() is not { Length: > 0 } key || string.IsNullOrWhiteSpace(key)) yield break;
         yield return new() { Id = "electron", Name = "electron", OwnedBy = Owner, Type = "language" };
         foreach (var model in new[] { Lightning, LightningPro })
-            yield return new() { Id = model, Name = model, OwnedBy = Owner, Type = "speech", Tags = ["realtime", "realtime-token"] };
+            yield return new() { Id = model, Name = model, OwnedBy = Owner, Type = "speech", Tags = ["realtime"] };
         foreach (var model in new[] { Pulse, Pulse2, PulsePro })
             yield return new() { Id = model, Name = model, OwnedBy = Owner, Type = "transcription",
-                Tags = model == PulsePro ? null : model == Pulse ? ["realtime", "realtime-token", "transcription-file"] : ["realtime", "realtime-token"],
+                Tags = model == PulsePro ? null : ["realtime"],
                 Description = model == Pulse2 ? "English-only realtime WebSocket transcription." : model == PulsePro ? "English-only batch transcription." : "Multilingual transcription." };
 
         using var client = CreateClient();
@@ -52,7 +52,7 @@ internal sealed partial class SmallestAIProvider(IHttpClientFactory clients, IPr
             var tags = Property(voice, "tags");
             var languages = Property(tags, "language");
             yield return new() { Id = $"{Lightning}/{voiceId}", Name = String(voice, "displayName") ?? String(voice, "name") ?? voiceId,
-                Type = "speech", OwnedBy = Owner, Tags = new[] { "realtime", "realtime-token", String(tags, "gender"), String(tags, "accent") }
+                Type = "speech", OwnedBy = Owner, Tags = new[] { "realtime", String(tags, "gender"), String(tags, "accent") }
                     .Concat(languages.ValueKind == JsonValueKind.String ? [languages.GetString()] : Array(languages).Where(x => x.ValueKind == JsonValueKind.String).Select(x => x.GetString()))
                     .Where(x => !string.IsNullOrWhiteSpace(x)).Select(x => x!).ToArray() };
         }
@@ -70,7 +70,7 @@ internal sealed partial class SmallestAIProvider(IHttpClientFactory clients, IPr
                 if (!ValidAgentId(id) || Property(agent, "archived").ValueKind == JsonValueKind.True || !seen.Add(id!)) continue;
                 added = true;
                 yield return new() { Id = id!, Name = String(agent, "name") ?? id!, Type = "audio", OwnedBy = Owner,
-                    Description = String(agent, "description"), Tags = ["realtime", "realtime-token"] };
+                    Description = String(agent, "description"), Tags = ["realtime"] };
             }
             var total = Property(data, "total");
             if (!added || agents.Length < pageSize || (total.ValueKind == JsonValueKind.Number && total.TryGetInt64(out var count) && count > 0 && (long)page * pageSize >= count)) break;

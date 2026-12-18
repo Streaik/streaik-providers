@@ -146,7 +146,7 @@ internal abstract class RealtimeProvisioning(IHttpClientFactory clients, IProvid
         foreach (var (model, type) in models)
         {
             ct.ThrowIfCancellationRequested();
-            yield return new() { Id = model, Name = model, Object = "model", Type = type, OwnedBy = id, Tags = ["real-time", "realtime-token"] };
+            yield return new() { Id = model, Name = model, Object = "model", Type = type, OwnedBy = id, Tags = ["real-time"] };
         }
     }
 

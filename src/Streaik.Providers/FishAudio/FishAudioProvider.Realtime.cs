@@ -46,7 +46,7 @@ internal sealed partial class FishAudioProvider
             {
                 if (String(agent, "status") != "active" || String(agent, "publication_state") != "live"
                     || String(agent, "agent_id") is not { Length: > 0 } id || !ValidAgentId(id) || !seen.Add($"agents/{id}")) continue;
-                var tags = new List<string> { "agent", "realtime", "realtime-token", "dynamic", "livekit", "active", "live" };
+                var tags = new List<string> { "agent", "realtime", "dynamic", "livekit", "active", "live" };
                 foreach (var key in new[] { "workspace_id", "updated_at" })
                     if (String(agent, key) is { } value) tags.Add($"{key}:{value}");
                 if (Property(agent, "public_enabled").ValueKind == JsonValueKind.True) tags.Add("public");
