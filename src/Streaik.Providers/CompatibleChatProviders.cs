@@ -137,9 +137,6 @@ public static class CompatibleChatProviderRegistration
     public static IServiceCollection AddSEALION(this IServiceCollection services)
         => Add<SEALION>(services, "sealion", "https://api.sea-lion.ai/v1/");
 
-    public static IServiceCollection AddSUPA(this IServiceCollection services)
-        => Add<SUPA>(services, "supa", "https://api.supa.works/openai/v1/");
-
     public static IServiceCollection AddGoogle(this IServiceCollection services)
         => Add<GoogleGeminiProvider>(services, "google", "https://generativelanguage.googleapis.com/");
 
@@ -292,14 +289,6 @@ public static class CompatibleChatProviderRegistration
             if (request.Tools?.Any() == false) request.Tools = null!;
         }
     }
-
-    private sealed class SUPA(IHttpClientFactory clients, IProviderCredentials credentials)
-        : CompatibleChatProvider(clients, credentials, "supa"), INativeChatOptionsProvider
-    {
-        public override IAsyncEnumerable<Model> ListModelsAsync(CancellationToken ct)
-            => StaticModelListing.ListAsync(ProviderId, ConfiguredApiKey(), ct);
-    }
-
     private sealed class APIyi(IHttpClientFactory clients, IProviderCredentials credentials)
         : CompatibleChatEmbeddingProvider(clients, credentials, "apiyi", "");
     private sealed class AiApiWorld(IHttpClientFactory clients, IProviderCredentials credentials)
