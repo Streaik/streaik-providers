@@ -39,7 +39,7 @@ public sealed class DeepgramProvider(IHttpClientFactory clients, IProviderCreden
         {
             ct.ThrowIfCancellationRequested();
             yield return new Model { Id = id, Name = id, Type = type, Tags = id == RealtimeSpeechModel ? ["realtime", "realtime-token"]
-                : type == "transcription" ? ["realtime"] : null };
+                : type == "transcription" ? ["realtime", "transcription-file", "transcription-file-stream"] : null };
         }
     }
 

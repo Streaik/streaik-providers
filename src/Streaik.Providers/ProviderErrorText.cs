@@ -11,6 +11,7 @@ internal sealed class UpstreamHttpException(HttpStatusCode status, string diagno
 {
     internal string Diagnostic { get; } = diagnostic;
     internal UpstreamRetryHint? Retry { get; } = retry;
+    internal string? RetryAfter { get; init; }
 }
 
 internal sealed record UpstreamRetryHint(bool ShouldRetry, string Code, long? DelayMilliseconds = null);

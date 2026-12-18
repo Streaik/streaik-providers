@@ -154,8 +154,10 @@ internal static class NativeHttp
             var credentials = request.Headers.Concat(defaultHeaders).Where(header => ProviderErrorText.IsCredentialHeader(header.Key))
                 .SelectMany(header => header.Value).SelectMany(ProviderErrorText.CredentialValues);
             if (ProviderErrorText.Sanitize(message, credentials) is { } diagnostic)
-                throw new UpstreamHttpException(response.StatusCode, diagnostic);
+                throw new UpstreamHttpException(response.StatusCode, diagnostic) { RetryAfter = response.Headers.RetryAfter?.ToString() };
         }
+        if (response.Headers.RetryAfter is { } retryAfter && (int)response.StatusCode >= 400)
+            throw new UpstreamHttpException(response.StatusCode, "The upstream provider rejected the request.") { RetryAfter = retryAfter.ToString() };
         response.EnsureSuccessStatusCode();
     }
 

@@ -38,7 +38,7 @@ internal sealed partial class SmallestAIProvider(IHttpClientFactory clients, IPr
             yield return new() { Id = model, Name = model, OwnedBy = Owner, Type = "speech", Tags = ["realtime", "realtime-token"] };
         foreach (var model in new[] { Pulse, Pulse2, PulsePro })
             yield return new() { Id = model, Name = model, OwnedBy = Owner, Type = "transcription",
-                Tags = model == PulsePro ? null : ["realtime", "realtime-token"],
+                Tags = model == PulsePro ? null : model == Pulse ? ["realtime", "realtime-token", "transcription-file"] : ["realtime", "realtime-token"],
                 Description = model == Pulse2 ? "English-only realtime WebSocket transcription." : model == PulsePro ? "English-only batch transcription." : "Multilingual transcription." };
 
         using var client = CreateClient();
