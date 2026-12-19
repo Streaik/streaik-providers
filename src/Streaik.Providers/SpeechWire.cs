@@ -17,7 +17,8 @@ internal static class SpeechWire
 
     internal static async Task<HttpResponseMessage> SendAsync(HttpClient client, string provider, Dictionary<string, JsonElement> payload,
         Action<HttpRequestHeaders> auth, IReadOnlyDictionary<string, string> headers, string format, bool sse, CancellationToken ct, string path = "audio/speech",
-        Func<HttpResponseMessage, Dictionary<string, JsonElement>>? responseMetadata = null)
+        Func<HttpResponseMessage, Dictionary<string, JsonElement>>? responseMetadata = null,
+        Func<HttpResponseMessage, Dictionary<string, string>>? responseHeaders = null)
     {
         using (client)
         using (var outbound = new HttpRequestMessage(HttpMethod.Post, path) { Content = JsonContent.Create(payload, options: Json) })
@@ -35,11 +36,12 @@ internal static class SpeechWire
                     _ when format.StartsWith("ulaw", StringComparison.Ordinal) => "audio/basic",
                     _ => "application/octet-stream"
                 });
+            var captured = responseHeaders?.Invoke(upstream);
             var result = new SpeechProviderResponse(audio, responseMetadata?.Invoke(upstream) ?? NativeMediaOptions.Metadata(provider, new
             {
                 contentType = audio.Headers.ContentType?.MediaType, contentLength = audio.Headers.ContentLength,
-                headers = NativeHttp.SafeResponseMetadataHeaders(upstream)
-            }));
+                headers = captured ?? NativeHttp.SafeResponseMetadataHeaders(upstream)
+            })) { ResponseHeaders = captured };
             upstream.Content = null;
             return result;
         }

@@ -42,11 +42,14 @@ internal abstract class CompatibleChatEmbeddingProvider(IHttpClientFactory clien
         if (Property(body, "data").ValueKind != JsonValueKind.Array) throw new JsonException($"Missing {ProviderId} embeddings.");
         var result = body.Deserialize<OpenAIEmbeddingResponse>(Json) ?? throw new JsonException($"Missing {ProviderId} embedding response.");
         result.Model = String(body, "model") ?? request.Model;
-        return (result, EmbeddingMetadataBody(body), NativeHttp.SafeResponseMetadataHeaders(upstream));
+        return (result, EmbeddingMetadataBody(body), EmbeddingResponseHeaders(upstream));
     }
 
     protected virtual Dictionary<string, JsonElement> EmbeddingPayload(OpenAIEmbeddingRequest request)
         => NativeOptionsPayload.Build(request, ProviderId, Json);
 
     protected virtual JsonElement EmbeddingMetadataBody(JsonElement body) => body;
+
+    protected virtual Dictionary<string, string?> EmbeddingResponseHeaders(Dictionary<string, string?> headers)
+        => NativeHttp.SafeResponseMetadataHeaders(headers);
 }
