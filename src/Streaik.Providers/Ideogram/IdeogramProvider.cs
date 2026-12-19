@@ -89,7 +89,7 @@ internal sealed class IdeogramProvider(IHttpClientFactory clients, IProviderCred
         if (model == V45)
         {
             if (size is not (null or "auto" or "") && fields["size"] is null) fields["size"] = size;
-            if (fields["size"] is null && fields.Remove("resolution", out var resolution)) fields["size"] = resolution;
+            if (fields["size"] is null && fields.Remove("resolution", out var reso)) fields["size"] = reso;
         }
         else if (size is not (null or "auto" or "") && fields["resolution"] is null) fields["resolution"] = size;
         if (fields["aspect_ratio"] is JsonValue ratio && ratio.TryGetValue<string>(out var ratioText))
