@@ -607,14 +607,12 @@ internal abstract class CompatibleChatProvider(IHttpClientFactory clients, IProv
             var live = id == "google" && GoogleGeminiProvider.IsLiveModel(model)
                 || spaceXsi && model == SpaceXSIProvider.RealtimeModel;
             var type = spaceXsi && live ? "audio" : String(item, "type");
-            var context = Property(item, "context_length");
-            if (context.ValueKind != JsonValueKind.Number) context = Property(item, "context_window");
             yield return new Model { Id = model, Name = String(item, "display_name") ?? String(item, "name") ?? model,
                 Type = type ?? (live ? "audio" : "model"), OwnedBy = spaceXsi ? id : String(item, "owned_by") ?? String(item, "organization") ?? id,
                 Description = String(item, "description"), Created = ProviderModelJson.ReadCreated(item),
                 Tags = live ? ["realtime"] : null,
                 MaxTokens = ReadMaxTokens(item),
-                ContextWindow = context.ValueKind == JsonValueKind.Number && context.TryGetInt32(out var size) ? size : null,
+                ContextWindow = ReadContextWindow(item),
                 Pricing = Pricing(item) };
         }
     }
@@ -631,6 +629,12 @@ internal abstract class CompatibleChatProvider(IHttpClientFactory clients, IProv
     }
 
     protected virtual ModelPricing? Pricing(JsonElement model) => null;
+    protected virtual int? ReadContextWindow(JsonElement model)
+    {
+        var context = Property(model, "context_length");
+        if (context.ValueKind != JsonValueKind.Number) context = Property(model, "context_window");
+        return context.ValueKind == JsonValueKind.Number && context.TryGetInt32(out var size) ? size : null;
+    }
     protected virtual int? ReadMaxTokens(JsonElement model)
         => Property(model, "max_tokens") is { ValueKind: JsonValueKind.Number } max && max.TryGetInt32(out var tokens) ? tokens : null;
     protected virtual Action<HttpRequestHeaders> ChatAuth() => Bearer(ApiKey());

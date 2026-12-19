@@ -14,7 +14,7 @@ internal sealed class CompatibleTranscriptionEndpoints(IHttpClientFactory client
     string path = "v1/audio/transcriptions", string? batchOnlyModel = null, bool includeResponseMetadata = false,
     string? batchResponseFormat = "verbose_json", string? translationPath = null, bool parseSubRip = false, bool sanitizeResponseMetadata = false,
     bool encodeNestedMultipart = false, bool translationSupportsStreaming = false, string? booleanQueryField = null, bool acceptPlainText = false,
-    bool legacyMetadata = false, Func<JsonElement, string?>? detectedLanguage = null)
+    bool legacyMetadata = false, Func<JsonElement, string?>? detectedLanguage = null, bool? bracketBatchArrays = null)
 {
     private const int MaxAudioBytes = 25 * 1024 * 1024;
     private static readonly HashSet<string> Controls = new(StringComparer.OrdinalIgnoreCase) { "model", "file", "stream" };
@@ -67,7 +67,7 @@ internal sealed class CompatibleTranscriptionEndpoints(IHttpClientFactory client
         if (!string.IsNullOrWhiteSpace(language)) NativeMediaOptions.Set(fields, "language", language);
         var (endpoint, upstreamModel) = Route(model);
         endpoint = ApplyQuery(endpoint, fields);
-        using var form = Form(upstreamModel, fields, stream: false, defaultFormat: batchResponseFormat, bracketArrays: includeResponseMetadata);
+        using var form = Form(upstreamModel, fields, stream: false, defaultFormat: batchResponseFormat, bracketArrays: bracketBatchArrays ?? includeResponseMetadata);
         AddFile(form, "file", audio, mediaType, fileName);
         using var response = await SendAsync(endpoint, form, headers, ct);
         if (parseSubRip && fields.TryGetValue("response_format", out var format) && format.ValueKind == JsonValueKind.String && format.GetString() == "srt")
