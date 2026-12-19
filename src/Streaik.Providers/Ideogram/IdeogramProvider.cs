@@ -23,11 +23,11 @@ internal sealed class IdeogramProvider(IHttpClientFactory clients, IProviderCred
     internal const string Id = "ideogram";
     internal const string AssetClient = "ideogram-assets";
     private const int MediaLimit = 25 * 1024 * 1024;
-    private const string V3 = "ideogram-v3", V4 = "ideogram-v4";
+    private const string V3 = "ideogram-v3", V4 = "ideogram-v4", V45 = "ideogram-v4.5";
     private const string Transparent = V3 + "/generate-transparent", Reframe = V3 + "/reframe", Replace = V3 + "/replace-background", Upscale = "upscale";
     private static readonly (string Id, string Name)[] Models =
     [
-        (V4, "Ideogram 4.0"), (V3, "Ideogram 3.0"), (Transparent, "Ideogram 3.0 Generate (Transparent Background)"),
+        (V45, "Ideogram 4.5"), (V4, "Ideogram 4.0"), (V3, "Ideogram 3.0"), (Transparent, "Ideogram 3.0 Generate (Transparent Background)"),
         (Reframe, "Ideogram 3.0 Reframe"), (Replace, "Ideogram 3.0 Replace Background"), (Upscale, "Upscale")
     ];
     private static readonly string[] ReferenceFields = ["style_reference_images", "character_reference_images", "character_reference_images_mask"];
@@ -62,6 +62,9 @@ internal sealed class IdeogramProvider(IHttpClientFactory clients, IProviderCred
         var count = uploads.Length + references.Length;
         var endpoint = (model, count > 0, mask) switch
         {
+            (V45, false, false) => "v2/image/generate/ideogram-4-5",
+            (V45, true, false) => "v2/image/remix/ideogram-4-5",
+            (V45, true, true) => "v2/image/generate/ideogram-4-5",
             (V3, false, false) => "v1/ideogram-v3/generate",
             (V3, true, false) => "v1/ideogram-v3/remix",
             (V3, true, true) => "v1/edit",
@@ -83,13 +86,30 @@ internal sealed class IdeogramProvider(IHttpClientFactory clients, IProviderCred
 
         if (n is { } requestedCount && fields["num_images"] is null) fields["num_images"] = requestedCount;
         if (style is not null && fields["style_type"] is null) fields["style_type"] = style;
-        if (size is not (null or "auto" or "") && fields["resolution"] is null) fields["resolution"] = size;
+        if (model == V45)
+        {
+            if (size is not (null or "auto" or "") && fields["size"] is null) fields["size"] = size;
+            if (fields["size"] is null && fields.Remove("resolution", out var resolution)) fields["size"] = resolution;
+        }
+        else if (size is not (null or "auto" or "") && fields["resolution"] is null) fields["resolution"] = size;
         if (fields["aspect_ratio"] is JsonValue ratio && ratio.TryGetValue<string>(out var ratioText))
             fields["aspect_ratio"] = ratioText.Replace(':', 'x');
 
         var v3Edit = endpoint == "v1/edit";
         if (mask) Ignore("mask", "The mask is not sent to the selected Ideogram endpoint.");
-        if (!v3Edit && count > 1) Ignore("files", "This Ideogram operation accepts one input image; used the first.");
+        if (model != V45 && !v3Edit && count > 1) Ignore("files", "This Ideogram operation accepts one input image; used the first.");
+        if (model == V45)
+        {
+            if (count > 5) throw new ProviderRequestException("Ideogram 4.5 supports at most 5 input images.");
+            if (mask && count > 4) throw new ProviderRequestException("Masked Ideogram 4.5 edits support at most 4 input images.");
+            Drop("style_type", "Ideogram 4.5 does not use style_type.");
+            Drop("resolution", "Ideogram 4.5 uses size.");
+            if (fields["json_prompt"] is not null)
+            {
+                fields["prompt"] = fields["json_prompt"] is JsonValue value && value.TryGetValue<string>(out var text) ? text : fields["json_prompt"];
+                fields.Remove("json_prompt");
+            }
+        }
         if (model == V4)
         {
             Drop("seed", "Ideogram 4.0 does not accept a seed.");
@@ -158,7 +178,8 @@ internal sealed class IdeogramProvider(IHttpClientFactory clients, IProviderCred
                 if (upload.Length is <= 0 or > MediaLimit) throw new ProviderRequestException("Invalid Ideogram image upload size.");
                 AddFile(form, field, upload);
             }
-            foreach (var reference in references.Take(v3Edit ? references.Length : uploads.Length == 0 ? 1 : 0))
+            var maxInlineReferences = model == V45 ? Math.Max(0, (mask ? 4 : 5) - uploads.Length) : uploads.Length == 0 ? 1 : 0;
+            foreach (var reference in references.Take(v3Edit ? references.Length : maxInlineReferences))
             {
                 if (reference.FileId is not null) throw new ProviderRequestException("Ideogram requires uploaded or inline image data, not a file ID.");
                 AddInline(form, field, reference.ImageUrl);
@@ -228,6 +249,8 @@ internal sealed class IdeogramProvider(IHttpClientFactory clients, IProviderCred
     private async Task<OpenAIImagesResponse> ReadImagesAsync(JsonElement body, string? size, bool stream, List<object> warnings, CancellationToken ct)
     {
         var data = Property(body, "data");
+        if (data.ValueKind is JsonValueKind.Null or JsonValueKind.Undefined && !string.IsNullOrWhiteSpace(String(body, "generation_id")))
+            throw new ProviderRequestException("Ideogram asynchronous responses are not supported by this image contract. Omit async/webhook_url.");
         if (data.ValueKind != JsonValueKind.Array || data.GetArrayLength() is < 1 or > 8 || stream && data.GetArrayLength() != 1)
             throw new JsonException("Ideogram returned an invalid image count.");
         using var assetClient = clients.CreateClient(AssetClient);
