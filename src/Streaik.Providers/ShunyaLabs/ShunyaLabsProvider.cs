@@ -28,10 +28,11 @@ public static class ShunyaLabsRegistration
 }
 
 public sealed class ShunyaLabsProvider : IModelListingProvider, INativeAudioSpeechProvider, IRawAudioTranscriptionProvider,
-    ITranscriptionProvider, IChatAudioRoutingProvider
+    ITranscriptionProvider, IChatAudioRoutingProvider, IRealtimeTokenProvider
 {
     public const string Id = "shunyalabs";
     internal const string Radiance = "shunyalabs-radiance";
+    private const string RealtimeUrl = "wss://asrv2prod.shunyalabs.ai/v1/realtime";
     private const string SpeechPath = "v1/audio/speech";
     private const string TranscriptionsPath = "v1/audio/transcriptions";
     private static readonly HashSet<string> AsrOptions = new(["model", "file", "url", "audio_base64", "stream"], StringComparer.OrdinalIgnoreCase);
@@ -55,12 +56,50 @@ public sealed class ShunyaLabsProvider : IModelListingProvider, INativeAudioSpee
             catch (HttpRequestException) when (!ct.IsCancellationRequested) { continue; } // Servers are independent.
             foreach (var card in Array(Property(catalog, field)))
                 if (String(card, "id") is { Length: > 0 } id && Property(card, "batch").ValueKind != JsonValueKind.False)
-                    yield return new() { Id = id, Name = String(card, "name") ?? id, Type = type, OwnedBy = Id, Description = String(card, "description") };
+                    yield return new()
+                    {
+                        Id = id,
+                        Name = String(card, "name") ?? id,
+                        Type = type,
+                        OwnedBy = Id,
+                        Description = String(card, "description"),
+                        Tags = type == "transcription" && SupportsRealtime(card) ? ["realtime"] : null
+                    };
         }
     }
 
     public Task<JsonElement> GetLanguagesAsync(CancellationToken ct) => PublicAsync(Id, "languages", ct);
     public Task<JsonElement> GetSpeechModelsAsync(CancellationToken ct) => PublicAsync(Radiance, "v1/models", ct);
+
+    public async Task<RealtimeTokenResponse> CreateRealtimeTokenAsync(string model, RealtimeTokenRequest request,
+        IReadOnlyDictionary<string, string> headers, CancellationToken ct)
+    {
+        if (!IsTranscriptionModel(model)) throw new ProviderRequestException("Shunya Labs realtime requires a Horizon transcription model.", 422);
+        RealtimeOptions.ValidateNativeConfig(request.SessionConfig);
+        var options = RealtimeOptions.Read(request, Id);
+        if (options.Any(item => item.Key != "expires_in"))
+            throw new ProviderRequestException("Shunya Labs token options support expires_in only.", 422);
+        int? expiresIn = null;
+        if (options.TryGetPropertyValue("expires_in", out var requested))
+        {
+            if (requested is not JsonValue expiry || !expiry.TryGetValue<int>(out var seconds) || seconds is < 1 or > 86400)
+                throw new ProviderRequestException("Shunya Labs expires_in must be an integer from 1 to 86400 seconds.", 422);
+            expiresIn = seconds;
+        }
+        var payload = expiresIn is null ? new JsonObject() : new JsonObject { ["expires_in"] = expiresIn.Value };
+
+        using var client = clients.CreateClient(Id);
+        var key = RequiredKey(credentials, Id);
+        var result = await NativeHttp.PostAsync<JsonObject, JsonElement>(client, "auth/token", payload, NativeHttp.Bearer(key), headers, Json, ct);
+        var token = RealtimeOptions.Required(result, "token", key);
+        var now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        if (Property(result, "expires_at") is not { ValueKind: JsonValueKind.Number } expiryAt || !expiryAt.TryGetInt64(out var expiresAt)
+            || expiresAt <= now || expiresAt > now + 86400)
+            throw new ProviderRequestException("Shunya Labs returned an invalid realtime token expiry.", 502);
+        if (Property(result, "expires_in") is { ValueKind: JsonValueKind.Number } ttl && (!ttl.TryGetInt32(out var ttlSeconds) || ttlSeconds is < 1 or > 86400))
+            throw new ProviderRequestException("Shunya Labs returned an invalid realtime token lifetime.", 502);
+        return new() { Token = token, ExpiresAt = expiresAt, Url = RealtimeUrl };
+    }
 
     public async Task<HttpResponseMessage> SpeakNativeAsync(string model, JsonElement request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
     {
@@ -130,4 +169,6 @@ public sealed class ShunyaLabsProvider : IModelListingProvider, INativeAudioSpee
         using var client = clients.CreateClient(clientName);
         return await NativeHttp.GetAsync<JsonElement>(client, path, _ => { }, ct);
     }
+
+    private static bool SupportsRealtime(JsonElement card) => Array(Property(card, "languages")).Any(language => Property(language, "streaming").ValueKind == JsonValueKind.True);
 }
