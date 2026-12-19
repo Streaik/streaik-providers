@@ -157,7 +157,7 @@ internal sealed partial class SpekoProvider(IHttpClientFactory clients, IProvide
         var body = new Dictionary<string, JsonElement>();
         foreach (var field in new[] { "intent", "temperature", "maxTokens", "systemPrompt", "constraints", "reasoningEffort", "tools", "toolChoice", "parallelToolCalls", "maxToolHops" })
             if (native.TryGetValue(field, out var value)) body.Add(field, value);
-        body.TryAdd("intent", DefaultIntent());
+        body["intent"] = RequireIntent(body.GetValueOrDefault("intent"));
         NativeMediaOptions.Set(body, "messages", Array(Property(wire, "messages")).Select(ChatMessage).ToArray());
         if (request.Temperature is { } temperature) NativeMediaOptions.Set(body, "temperature", temperature);
         if ((request.MaxCompletionTokens ?? request.MaxTokens) is { } max) NativeMediaOptions.Set(body, "maxTokens", max);
@@ -213,7 +213,20 @@ internal sealed partial class SpekoProvider(IHttpClientFactory clients, IProvide
         throw new IOException("Speko did not emit a terminal event.");
     }
 
-    private static JsonElement DefaultIntent(string? language = null) => ConvertWire<JsonElement>(new { language = language ?? "en" });
+    private static JsonElement RequireIntent(JsonElement intent, string? language = null)
+    {
+        if (intent.ValueKind is not (JsonValueKind.Undefined or JsonValueKind.Object))
+            throw new ProviderRequestException("Speko intent must be an object.", 422);
+        var configured = Property(intent, "language");
+        if (configured.ValueKind == JsonValueKind.String && !string.IsNullOrWhiteSpace(configured.GetString())) return intent;
+        if (configured.ValueKind != JsonValueKind.Undefined || string.IsNullOrWhiteSpace(language))
+            throw new ProviderRequestException("Speko requires an explicit intent.language.", 422);
+
+        // The compatibility audio routes also accept an explicit language field.
+        var fields = intent.ValueKind == JsonValueKind.Object ? intent.EnumerateObject().ToDictionary(field => field.Name, field => field.Value) : new();
+        NativeMediaOptions.Set(fields, "language", language);
+        return ConvertWire<JsonElement>(fields);
+    }
     private static string? ErrorText(JsonElement value) => String(value, "error") ?? String(value, "message") ?? String(value, "code");
     private static T ConvertWire<T>(object source) => JsonSerializer.SerializeToElement(source, Json).Deserialize<T>(Json)
         ?? throw new JsonException("Unable to map Speko result.");

@@ -43,7 +43,8 @@ internal sealed partial class SpekoProvider : INativeAudioSpeechProvider, IStrea
         if (Property(scoped, "providerOptions") is { ValueKind: JsonValueKind.Object } ttsOptions) body["providerOptions"] = ttsOptions;
         else if (providerOptions.ValueKind == JsonValueKind.Object && Property(providerOptions, Id).ValueKind == JsonValueKind.Undefined)
             body["providerOptions"] = providerOptions;
-        body.TryAdd("intent", DefaultIntent(String(JsonSerializer.SerializeToElement(raw, Json), "language")));
+        var language = raw.GetValueOrDefault("language");
+        body["intent"] = RequireIntent(body.GetValueOrDefault("intent"), language.ValueKind == JsonValueKind.String ? language.GetString() : null);
         NativeMediaOptions.Set(body, "text", request.Input);
         var selection = request.Model.Split('/', 2);
         if (request.Model != Speech) NativeMediaOptions.Set(body, "model", selection[0]);
@@ -151,11 +152,12 @@ internal sealed partial class SpekoProvider : INativeAudioSpeechProvider, IStrea
             ?? throw new ProviderRequestException("Speko sttOptions must be an object.") : new Dictionary<string, JsonElement>();
         foreach (var name in SttFields)
             if (native.TryGetValue(name, out var value)) stt[name] = value;
+        var intent = RequireIntent(native.GetValueOrDefault("intent"), language);
         using var client = clients.CreateClient(Id);
         using var message = new HttpRequestMessage(HttpMethod.Post, "transcribe") { Content = new StreamContent(audio) };
         message.Content.Headers.ContentType = MediaTypeHeaderValue.Parse(mediaType);
         message.Headers.Accept.ParseAdd("text/event-stream");
-        message.Headers.Add("x-speko-intent", native.TryGetValue("intent", out var intent) ? intent.GetRawText() : DefaultIntent(language).GetRawText());
+        message.Headers.Add("x-speko-intent", intent.GetRawText());
         if (native.TryGetValue("constraints", out var constraints)) message.Headers.Add("x-speko-constraints", constraints.GetRawText());
         if (stt.Count != 0) message.Headers.Add("x-speko-stt-options", JsonSerializer.Serialize(stt, Json));
         Auth()(message.Headers);
