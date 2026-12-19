@@ -18,7 +18,7 @@ internal sealed partial class GoogleGeminiProvider
         {
             responseModalities = new[] { "AUDIO", "TEXT" }, responseFormat = new { audio = new { mimeType = "AUDIO_WAV" } }
         };
-        var result = await PostLyria4JsonAsync("v1beta/models/lyria-4:generateContent", body, ct);
+        var (result, _) = await PostLyria4JsonAsync("v1beta/models/lyria-4:generateContent", body, ct);
 
         var candidate = Array(Property(result, "candidates")).FirstOrDefault();
         if (String(Property(result, "promptFeedback"), "blockReason") is not (null or "BLOCK_REASON_UNSPECIFIED")
@@ -43,7 +43,7 @@ internal sealed partial class GoogleGeminiProvider
         int Count(string name) => Property(usage, name) is { ValueKind: JsonValueKind.Number } value && value.TryGetInt32(out var count) ? count : 0;
     }
 
-    private async Task<JsonElement> PostLyria4JsonAsync<T>(string path, T body, CancellationToken ct, bool revision = false)
+    private async Task<(JsonElement Body, Dictionary<string, string> Headers)> PostLyria4JsonAsync<T>(string path, T body, CancellationToken ct, bool revision = false)
     {
         using var client = CreateClient();
         client.Timeout = Timeout.InfiniteTimeSpan;
@@ -51,8 +51,7 @@ internal sealed partial class GoogleGeminiProvider
         deadline.CancelAfter(TimeSpan.FromSeconds(300));
         try
         {
-            return await NativeHttp.PostAsync<T, JsonElement>(client, path, body, GoogleAuth(ApiKey(), revision),
-                new Dictionary<string, string>(), Json, deadline.Token);
+            return await PostGoogleMediaAsync(client, path, body, deadline.Token, revision);
         }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested && deadline.IsCancellationRequested)
         { throw new ProviderRequestException("Google Lyria 4 timed out.", 504); }

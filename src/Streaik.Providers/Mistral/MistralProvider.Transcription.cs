@@ -29,7 +29,8 @@ internal sealed partial class MistralProvider
         var finish = FinishTranscription(payload, [], language);
         return new() { Text = finish.Text, Segments = finish.Segments, Language = finish.Language,
             DurationInSeconds = finish.DurationInSeconds, ProviderMetadata = finish.ProviderMetadata,
-            Response = new() { Timestamp = DateTime.UtcNow, ModelId = String(payload, "model") ?? model, Body = payload } };
+            Response = new() { Timestamp = DateTime.UtcNow, ModelId = String(payload, "model") ?? model, Body = payload,
+                Headers = NativeHttp.SafeResponseMetadataHeaders(response) } };
     }
 
     public async IAsyncEnumerable<StreamingTranscriptionPart> StreamTranscriptionAsync(StreamingTranscriptionRequest request,
@@ -45,7 +46,8 @@ internal sealed partial class MistralProvider
         { Content = TranscriptionForm(request.Model, audio, media, AudioFileName(media), options, true, warnings) };
         using var response = await SendAudioAsync(client, message, headers, "text/event-stream", ct);
         yield return new TranscriptionStreamStartPart { Warnings = warnings };
-        yield return new TranscriptionResponseMetadataPart { Timestamp = DateTime.UtcNow, ModelId = request.Model };
+        yield return new TranscriptionResponseMetadataPart { Timestamp = DateTime.UtcNow, ModelId = request.Model,
+            Headers = NativeHttp.SafeResponseMetadataHeaders(response) };
         var segments = new List<JsonElement>();
         var language = options.GetValueOrDefault("language") is { ValueKind: JsonValueKind.String } value ? value.GetString() : null;
         await foreach (var (type, payload) in AudioEventsAsync(response, TranscriptionDone, ct))

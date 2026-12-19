@@ -14,13 +14,16 @@ internal sealed partial class MistralProvider
     {
         using var client = CreateClient();
         var (body, _, format) = await SpeechBodyAsync(request, AudioOptions(request.AdditionalProperties), false, [], ct);
-        var result = await NativeHttp.PostAsync<Dictionary<string, object?>, JsonElement>(client, "audio/speech", body,
-            Bearer(ApiKey()), headers, Json, ct);
+        using var message = new HttpRequestMessage(HttpMethod.Post, "audio/speech") { Content = JsonContent.Create(body, options: Json) };
+        using var response = await SendAudioAsync(client, message, headers, "application/json", ct);
+        var result = await NativeHttp.ReadAsync<JsonElement>(response, Json, ct);
         var mime = SpeechMime(SpeechFormat(String(result, "audio_format") ?? format, upstream: true));
         var content = new ByteArrayContent(AudioBytes(RequiredString(result, "audio_data"), upstream: true));
         content.Headers.ContentType = new MediaTypeHeaderValue(mime);
-        var metadata = result.EnumerateObject().Where(option => option.Name != "audio_data").ToDictionary(x => x.Name, x => x.Value);
-        return new SpeechProviderResponse(content, AudioMetadata(JsonSerializer.SerializeToElement(metadata)));
+        var metadata = JsonSerializer.SerializeToElement(result.EnumerateObject().Where(option => option.Name != "audio_data")
+            .ToDictionary(x => x.Name, x => x.Value));
+        return new SpeechProviderResponse(content, AudioMetadata(metadata))
+            { RequestBody = body, ResponseBody = metadata, ResponseHeaders = NativeHttp.SafeResponseMetadataHeaders(response) };
     }
 
     public IAsyncEnumerable<StreamingSpeechPart> StreamSpeechAsync(AudioSpeechRequest request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
@@ -66,7 +69,8 @@ internal sealed partial class MistralProvider
         using var message = new HttpRequestMessage(HttpMethod.Post, "audio/speech") { Content = JsonContent.Create(body) };
         using var response = await SendAudioAsync(client, message, headers, "text/event-stream", ct);
         yield return new SpeechStreamStartPart { Warnings = warnings };
-        yield return new SpeechResponseMetadataPart { Timestamp = DateTime.UtcNow, ModelId = model };
+        yield return new SpeechResponseMetadataPart { Timestamp = DateTime.UtcNow, ModelId = model,
+            Headers = NativeHttp.SafeResponseMetadataHeaders(response) };
         await foreach (var (type, payload) in AudioEventsAsync(response, "speech.audio.done", ct))
         {
             if (raw) yield return new SpeechRawPart { RawValue = payload };
@@ -79,7 +83,9 @@ internal sealed partial class MistralProvider
             else if (type == "speech.audio.done")
             {
                 var usage = Property(payload, "usage");
-                yield return new SpeechFinishPart { ProviderMetadata = AudioMetadata(payload), Usage = usage.ValueKind == JsonValueKind.Object
+                var metadata = payload.TryGetProperty("audio_data", out _) ? JsonSerializer.SerializeToElement(payload.EnumerateObject()
+                    .Where(field => field.Name != "audio_data").ToDictionary(field => field.Name, field => field.Value)) : payload;
+                yield return new SpeechFinishPart { ProviderMetadata = AudioMetadata(metadata), Usage = usage.ValueKind == JsonValueKind.Object
                     ? new() { InputCharacters = AudioCount(usage, "input_characters"),
                         InputTokens = AudioCount(usage, "input_tokens") ?? AudioCount(usage, "prompt_tokens"),
                         OutputTokens = AudioCount(usage, "output_tokens") ?? AudioCount(usage, "completion_tokens"),

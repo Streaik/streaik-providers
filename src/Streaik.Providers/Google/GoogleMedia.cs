@@ -33,13 +33,14 @@ internal sealed partial class GoogleGeminiProvider : IEmbeddingsProvider, IImage
         if (imagen)
         {
             if (count is < 1 or > 4) throw new ProviderRequestException("Imagen requires n between 1 and 4.");
-            var predictions = await PostGoogleJsonAsync($"v1beta/models/{model}:predict", new JsonObject
+            var (predictions, responseHeaders) = await PostGoogleMediaAsync($"v1beta/models/{model}:predict", new JsonObject
             {
                 ["instances"] = new JsonArray(new JsonObject { ["prompt"] = request.Prompt }),
                 ["parameters"] = new JsonObject { ["sampleCount"] = count, ["aspectRatio"] = format["aspect_ratio"]?.DeepClone(),
                     ["outputOptions"] = new JsonObject { ["mimeType"] = mime } }
             }, ct);
-            return ImageResult(Array(Property(predictions, "predictions")).Select(x => String(x, "bytesBase64Encoded")), mime);
+            return ImageResult(Array(Property(predictions, "predictions")).Select(x => String(x, "bytesBase64Encoded")), mime,
+                predictions, responseHeaders);
         }
         if (count != 1) throw new ProviderRequestException("Gemini image generation requires n=1.");
         return await GeminiImageAsync(model, new JsonArray(TextPart(request.Prompt)), format, ct);
@@ -74,8 +75,10 @@ internal sealed partial class GoogleGeminiProvider : IEmbeddingsProvider, IImage
             await LogGeminiImageRejectionAsync(response, model, key, ct);
         response.EnsureSuccessStatusCode();
         var result = await NativeHttp.ReadAsync<JsonElement>(response, Json, ct);
-        return ImageResult(OutputParts(result).Where(x => String(x, "type") == "image").Select(x => String(x, "data")),
-            OutputParts(result).Where(x => String(x, "type") == "image").Select(x => String(x, "mime_type")).FirstOrDefault() ?? format["mime_type"]!.ToString());
+        var images = OutputParts(result).Where(x => String(x, "type") == "image").ToArray();
+        return ImageResult(images.Select(x => String(x, "data")),
+            images.Select(x => String(x, "mime_type")).FirstOrDefault() ?? format["mime_type"]!.ToString(),
+            result, NativeHttp.SafeResponseMetadataHeaders(response));
     }
 
     private async Task LogGeminiImageRejectionAsync(HttpResponseMessage response, string model, string key, CancellationToken ct)
@@ -102,12 +105,12 @@ internal sealed partial class GoogleGeminiProvider : IEmbeddingsProvider, IImage
         _logger.LogDebug("Gemini image request for {Model} rejected (HTTP {Status}): {Detail}", model, (int)response.StatusCode, detail);
     }
 
-    private static OpenAIImagesResponse ImageResult(IEnumerable<string?> values, string mime)
+    private static OpenAIImagesResponse ImageResult(IEnumerable<string?> values, string mime, JsonElement result, Dictionary<string, string> headers)
     {
         var images = values.Where(x => !string.IsNullOrWhiteSpace(x)).Select(x => new OpenAIImageData { B64Json = x }).ToList();
         if (images.Count == 0) throw new JsonException("Google did not return an image.");
-        return new() { Created = DateTimeOffset.UtcNow.ToUnixTimeSeconds(), Data = images,
-            OutputFormat = mime == "image/jpeg" ? "jpeg" : mime.Split('/')[^1] };
+        return ImageProviderUsage.Capture(new() { Created = DateTimeOffset.UtcNow.ToUnixTimeSeconds(), Data = images,
+            OutputFormat = mime == "image/jpeg" ? "jpeg" : mime.Split('/')[^1] }, WithoutGoogleMedia(result), headers, Property(result, "usage"));
     }
 
     public Task<HttpResponseMessage> SpeakAsync(AudioSpeechRequest request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
@@ -142,7 +145,7 @@ internal sealed partial class GoogleGeminiProvider : IEmbeddingsProvider, IImage
         var defaultsToWav = model is "gemini-3.8-flash-tts" or "gemini-3.8-flash-lite-tts";
         if (defaultsToWav && output == "pcm") responseFormat["mime_type"] = "audio/l16";
         body["response_format"] = nativeFormat is { } format ? Copy(format) : responseFormat;
-        var result = await RunInteractionAsync(body, ct);
+        var (result, responseHeaders) = await PostGoogleMediaAsync(InteractionsPath, body, ct, revision: true);
         var audioParts = OutputParts(result).Where(x => String(x, "type") == "audio").ToArray();
         var bytes = chat ? ChatMediaBytes(JsonSerializer.SerializeToElement(JoinChatMedia("audio", [..audioParts]), Json))
             : audioParts.SelectMany(x => Convert.FromBase64String(String(x, "data") ?? throw new JsonException("Missing Google audio data."))).ToArray();
@@ -157,9 +160,7 @@ internal sealed partial class GoogleGeminiProvider : IEmbeddingsProvider, IImage
             bytes = WrapPcmAsWave(bytes, rate is not null && int.TryParse(rate[5..], out var samples) && samples is > 0 and <= 192000 ? samples : 24000);
             mime = "audio/wav";
         }
-        var message = new HttpResponseMessage(System.Net.HttpStatusCode.OK) { Content = new ByteArrayContent(bytes) };
-        message.Content.Headers.ContentType = MediaTypeHeaderValue.TryParse(mime, out var type) ? type : new("audio/L16");
-        return message;
+        return SpeechResult(bytes, mime, body, result, responseHeaders);
     }
 
     private async Task<HttpResponseMessage> GenerateLyriaAsync(string model, AudioSpeechRequest request, JsonElement? nativeFormat, CancellationToken ct)
@@ -174,8 +175,8 @@ internal sealed partial class GoogleGeminiProvider : IEmbeddingsProvider, IImage
             ? request.Input : request.Instructions + "\n\n" + request.Input, ["store"] = false };
         if (nativeFormat is { } native) body["response_format"] = Copy(native);
         else if (format == "wav") body["response_format"] = new JsonObject { ["type"] = "audio", ["mime_type"] = "audio/wav" };
-        var result = model == GoogleModelIds.Lyria4 ? await PostLyria4JsonAsync(InteractionsPath, body, ct, revision: true)
-            : await RunInteractionAsync(body, ct);
+        var (result, responseHeaders) = model == GoogleModelIds.Lyria4 ? await PostLyria4JsonAsync(InteractionsPath, body, ct, revision: true)
+            : await PostGoogleMediaAsync(InteractionsPath, body, ct, revision: true);
         var audio = OutputParts(result).LastOrDefault(part => String(part, "type") == "audio" && String(part, "data") is { Length: > 0 });
         var data = String(audio, "data") ?? throw new JsonException("Google did not return Lyria audio.");
         var limit = model == GoogleModelIds.Lyria4 ? LyriaAudioLimit : InlineLimit;
@@ -190,9 +191,20 @@ internal sealed partial class GoogleGeminiProvider : IEmbeddingsProvider, IImage
                 ? "audio/wav" : "audio/mpeg",
             _ => throw new JsonException("Google returned an unsupported Lyria audio format.")
         };
-        var response = new HttpResponseMessage(System.Net.HttpStatusCode.OK) { Content = new ByteArrayContent(bytes) };
-        response.Content.Headers.ContentType = new MediaTypeHeaderValue(mime);
-        return response;
+        return SpeechResult(bytes, mime, body, result, responseHeaders);
+    }
+
+    private static SpeechProviderResponse SpeechResult(byte[] audio, string mime, JsonObject request, JsonElement result,
+        Dictionary<string, string> headers)
+    {
+        var content = new ByteArrayContent(audio);
+        content.Headers.ContentType = MediaTypeHeaderValue.TryParse(mime, out var type) ? type : new("audio/L16");
+        var metadata = result.EnumerateObject().Where(field => field.Name is "usage" or "model" or "service_tier")
+            .ToDictionary(field => field.Name, field => field.Value);
+        if (Property(result, "service_tier").ValueKind is JsonValueKind.Null or JsonValueKind.Undefined && request["service_tier"] is JsonValue tier)
+            metadata["service_tier"] = JsonSerializer.SerializeToElement(tier, Json);
+        return new(content, metadata.Count == 0 ? null : new() { ["google"] = JsonSerializer.SerializeToElement(metadata, Json) })
+        { RequestBody = request, ResponseBody = WithoutGoogleMedia(result), ResponseHeaders = headers };
     }
 
     private static JsonNode? StructuredSpeechInput(string input)
@@ -243,10 +255,39 @@ internal sealed partial class GoogleGeminiProvider : IEmbeddingsProvider, IImage
         body["input"] = new JsonArray(TextPart(prompt), new JsonObject { ["type"] = "audio", ["mime_type"] = mediaType,
             ["data"] = await BoundedBase64Async(audio, InlineLimit, ct) });
         body["store"] = false;
-        var result = await RunInteractionAsync(body, ct);
-        return new() { Text = InteractionText(result), Language = language, Response = new() { Timestamp = DateTime.UtcNow },
+        var (result, responseHeaders) = await PostGoogleMediaAsync(InteractionsPath, body, ct, revision: true);
+        return new() { Text = InteractionText(result), Language = language,
+            Response = new() { Timestamp = DateTime.UtcNow, Headers = responseHeaders, Body = result },
             ProviderMetadata = Property(result, "usage").ValueKind == JsonValueKind.Object ? new() { ["google"] = Property(result, "usage") } : null };
     }
+
+    private async Task<(JsonElement Body, Dictionary<string, string> Headers)> PostGoogleMediaAsync<T>(string path, T body,
+        CancellationToken ct, bool revision = false)
+    {
+        using var client = CreateClient();
+        return await PostGoogleMediaAsync(client, path, body, ct, revision);
+    }
+
+    private async Task<(JsonElement Body, Dictionary<string, string> Headers)> PostGoogleMediaAsync<T>(HttpClient client, string path,
+        T body, CancellationToken ct, bool revision)
+    {
+        using var request = NativeHttp.Post(path, body, GoogleAuth(ApiKey(), revision), new Dictionary<string, string>(), Json, "application/json");
+        using var response = await NativeHttp.SendAsync(client, request, ct);
+        return (await NativeHttp.ReadAsync<JsonElement>(response, Json, ct), NativeHttp.SafeResponseMetadataHeaders(response));
+    }
+
+    // Keep the native envelopes and annotations, but not another copy of audio/image bytes.
+    private static JsonElement WithoutGoogleMedia(JsonElement result) => JsonSerializer.SerializeToElement(Inspect(result), Json);
+
+    private static object Inspect(JsonElement value) => value.ValueKind switch
+    {
+        JsonValueKind.Object => value.EnumerateObject().Where(field => field.Name != "bytesBase64Encoded"
+                && !(field.Name == "data" && String(value, "type") is "audio" or "image"))
+            .ToDictionary(field => field.Name, field => field.Name is "outputs" or "steps" or "content" or "predictions"
+                ? Inspect(field.Value) : (object)field.Value),
+        JsonValueKind.Array => value.EnumerateArray().Select(Inspect).ToArray(),
+        _ => value
+    };
 
     private Task<JsonElement> RunInteractionAsync(JsonObject body, CancellationToken ct) => PostGoogleJsonAsync(InteractionsPath, body, ct, revision: true);
 

@@ -52,6 +52,9 @@ public sealed class SpeechProviderResponse : HttpResponseMessage
     }
 
     public Dictionary<string, JsonElement>? ProviderMetadata { get; }
+    internal object? RequestBody { get; init; }
+    internal object? ResponseBody { get; init; }
+    internal Dictionary<string, string>? ResponseHeaders { get; init; }
 }
 
 public interface IStreamingSpeechProvider : ISpeechProvider

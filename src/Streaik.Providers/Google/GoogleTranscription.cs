@@ -32,7 +32,7 @@ internal sealed partial class GoogleGeminiProvider
         body["input"] = new JsonArray(new JsonObject { ["type"] = "audio", ["mime_type"] = mediaType,
             ["data"] = await BoundedBase64Async(audio, InlineLimit, ct) });
         body["store"] = false;
-        var result = await RunInteractionAsync(body, ct);
+        var (result, responseHeaders) = await PostGoogleMediaAsync(InteractionsPath, body, ct, revision: true);
         var parts = OutputParts(result).Where(part => String(part, "type") == "text").ToArray();
         var text = String(result, "output_text") ?? (parts.Length == 0 ? throw new JsonException("Missing Google transcript.")
             : string.Concat(parts.Select(part => String(part, "text"))));
@@ -49,7 +49,7 @@ internal sealed partial class GoogleGeminiProvider
         if (annotations.Length != 0) native["annotations"] = JsonSerializer.SerializeToElement(annotations);
         if (parts.Length != 0 && annotations.Length != 0) native["content"] = JsonSerializer.SerializeToElement(parts);
         return new() { Text = text, Language = words.Select(word => String(word, "language_code")).FirstOrDefault(code => code is not null) ?? language,
-            Segments = segments, Response = new() { Timestamp = DateTime.UtcNow },
+            Segments = segments, Response = new() { Timestamp = DateTime.UtcNow, Headers = responseHeaders, Body = result },
             ProviderMetadata = ReportedProviderCost.Attach(native.Count == 0 ? null : new() { ["google"] = JsonSerializer.SerializeToElement(native) },
                 BatchTranscriptionCost(model, usage, String(result, "service_tier") ?? (body["service_tier"] as JsonValue)?.ToString())) };
     }
@@ -60,17 +60,27 @@ internal sealed partial class GoogleGeminiProvider
 
     private static decimal? BatchTranscriptionCost(string model, JsonElement usage, string? tier)
     {
-        if (model != "gemini-transcribe-1" || tier is not (null or "standard" or "STANDARD" or "default" or "DEFAULT")
-            || !Count(Property(usage, "total_input_tokens"), out var input) || !Count(Property(usage, "total_output_tokens"), out var output)
-            || new[] { "total_cached_tokens", "total_thought_tokens", "total_tool_use_tokens" }.Any(name =>
-                Property(usage, name) is { ValueKind: not (JsonValueKind.Undefined or JsonValueKind.Null) } extra && (!Count(extra, out var count) || count != 0))
-            || (Property(usage, "total_tokens") is { ValueKind: not JsonValueKind.Undefined } total && (!Count(total, out var sum) || sum != input + (long)output))
-            || !MatchesModality(Property(usage, "input_tokens_by_modality"), "audio", input)
-            || !MatchesModality(Property(usage, "output_tokens_by_modality"), "text", output)) return null;
+        if (!GoogleModelIds.IsBatchTranscription(model) || !StandardMediaTier(tier)
+            || !TryMediaTokens(usage, "audio", "text", out var input, out var output)) return null;
 
         var rates = TranscriptionRates.Value?[$"google/{model}"]?["pricing"];
         if (rates is null || ProviderPrices.ReadPair(JsonSerializer.SerializeToElement(rates), "input", "output") is not { Input: { } inputRate, Output: { } outputRate }) return null;
         return input * inputRate + output * outputRate;
+    }
+
+    internal static bool StandardMediaTier(string? tier) => tier is null || tier.Equals("standard", StringComparison.OrdinalIgnoreCase)
+        || tier.Equals("default", StringComparison.OrdinalIgnoreCase);
+
+    internal static bool TryMediaTokens(JsonElement usage, string inputModality, string outputModality, out int input, out int output)
+    {
+        input = output = 0;
+        if (!Count(Property(usage, "total_input_tokens"), out input) || !Count(Property(usage, "total_output_tokens"), out output)
+            || new[] { "total_cached_tokens", "total_thought_tokens", "total_tool_use_tokens" }.Any(name =>
+                Property(usage, name) is { ValueKind: not (JsonValueKind.Undefined or JsonValueKind.Null) } extra && (!Count(extra, out var count) || count != 0))
+            || (Property(usage, "total_tokens") is { ValueKind: not JsonValueKind.Undefined } total && (!Count(total, out var sum) || sum != input + (long)output))
+            || !MatchesModality(Property(usage, "input_tokens_by_modality"), inputModality, input)
+            || !MatchesModality(Property(usage, "output_tokens_by_modality"), outputModality, output)) return false;
+        return true;
 
         static bool Count(JsonElement token, out int count)
         {

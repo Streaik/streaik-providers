@@ -16,8 +16,14 @@ public sealed partial class OpenAIProvider
     public Task<OpenAIEmbeddingResponse> EmbedAsync(OpenAIEmbeddingRequest request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
         => PostAsync<OpenAIEmbeddingRequest, OpenAIEmbeddingResponse>("v1/embeddings", request, headers, Json, ct);
 
-    public Task<OpenAIImagesResponse> GenerateImageAsync(OpenAIImageGenerationRequest request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
-        => PostAsync<OpenAIImageGenerationRequest, OpenAIImagesResponse>("v1/images/generations", request, headers, Json, ct);
+    public async Task<OpenAIImagesResponse> GenerateImageAsync(OpenAIImageGenerationRequest request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
+    {
+        var key = RequireKey();
+        using var client = clients.CreateClient(Id);
+        using var message = NativeHttp.Post("v1/images/generations", request, outgoing => Authenticate(outgoing, key), headers, Json, "application/json");
+        using var response = await NativeHttp.SendAsync(client, message, ct);
+        return await ReadImagesAsync(response, ct);
+    }
 
     public Task<OpenAIImagesResponse> EditImageAsync(OpenAIImageEditRequest request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
         => EditImageCoreAsync(request, headers, ct);
@@ -27,7 +33,21 @@ public sealed partial class OpenAIProvider
         var key = RequireKey();
         using var client = clients.CreateClient(Id);
         using var body = EditPayload(request);
-        return await JsonAsync<OpenAIImagesResponse>(client, HttpMethod.Post, "v1/images/edits", body, "Bearer", key, headers, ct);
+        using var response = await SendAsync(client, HttpMethod.Post, "v1/images/edits", body, "Bearer", key, headers, ct);
+        return await ReadImagesAsync(response, ct);
+    }
+
+    private static async Task<OpenAIImagesResponse> ReadImagesAsync(HttpResponseMessage response, CancellationToken ct)
+    {
+        var body = await NativeHttp.ReadAsync<JsonElement>(response, Json, ct);
+        var result = body.Deserialize<OpenAIImagesResponse>(Json) ?? throw new JsonException("Missing image response.");
+        var inspection = body.EnumerateObject().ToDictionary(field => field.Name, field => field.Value);
+        if (Property(body, "data") is { ValueKind: JsonValueKind.Array } data)
+            inspection["data"] = JsonSerializer.SerializeToElement(data.EnumerateArray().Select(image => image.ValueKind == JsonValueKind.Object
+                ? (object)image.EnumerateObject().Where(field => field.Name != "b64_json").ToDictionary(field => field.Name, field => field.Value)
+                : image), Json);
+        return ImageProviderUsage.Capture(result, JsonSerializer.SerializeToElement(inspection, Json),
+            NativeHttp.SafeResponseMetadataHeaders(response), Property(body, "usage"));
     }
 
     public IAsyncEnumerable<JsonElement> StreamImagesAsync(OpenAIImageGenerationRequest request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
@@ -76,13 +96,15 @@ public sealed partial class OpenAIProvider
         if (diarized && options?.ContainsKey("chunking_strategy") != true) form.Add(new StringContent("auto"), "chunking_strategy");
         if (!string.IsNullOrWhiteSpace(language)) form.Add(new StringContent(language), "language");
         AddFile(form, "file", audio, mediaType, fileName);
-        var root = await JsonAsync<JsonElement>(client, HttpMethod.Post, "v1/audio/transcriptions", form, "Bearer", key, headers, ct);
+        using var response = await SendAsync(client, HttpMethod.Post, "v1/audio/transcriptions", form, "Bearer", key, headers, ct);
+        var root = await NativeHttp.ReadAsync<JsonElement>(response, Json, ct);
         var nativeSegments = Array(Property(root, "segments")).ToArray();
         var segments = nativeSegments.Select(x => new TranscriptionSegment { Text = String(x, "text") ?? "",
             StartSecond = Number(x, "start") ?? 0, EndSecond = Number(x, "end") ?? 0 });
         return new() { Text = String(root, "text") ?? throw new JsonException("Missing transcription text."), Language = String(root, "language"),
-            DurationInSeconds = Number(root, "duration"), Segments = segments.ToArray(),
-            ProviderMetadata = diarized ? new() { [Id] = JsonSerializer.SerializeToElement(new { segments = nativeSegments }, Json) } : null };
+            DurationInSeconds = Number(root, "duration") ?? TranscriptionDuration(root), Segments = segments.ToArray(),
+            Response = new() { Timestamp = DateTime.UtcNow, Headers = NativeHttp.SafeResponseMetadataHeaders(response), Body = root },
+            ProviderMetadata = new() { [Id] = root } };
     }
 
     public async Task<HttpResponseMessage> TranscribeNativeAsync(string model, IFormCollection request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
@@ -122,7 +144,8 @@ public sealed partial class OpenAIProvider
         AddFile(form, "file", new MemoryStream(bytes, writable: false), mediaType, $"audio.{extension}");
         using var response = await SendAsync(client, HttpMethod.Post, "v1/audio/transcriptions", form, "Bearer", key, headers, ct);
         yield return new TranscriptionStreamStartPart();
-        yield return new TranscriptionResponseMetadataPart { Timestamp = DateTime.UtcNow, ModelId = request.Model };
+        yield return new TranscriptionResponseMetadataPart { Timestamp = DateTime.UtcNow, ModelId = request.Model,
+            Headers = NativeHttp.SafeResponseMetadataHeaders(response) };
         await foreach (var part in NativeHttp.ReadSseAsync<JsonElement>(response, Json, x => String(x, "type") is "transcript.text.done" or "error", ct))
         {
             if (request.IncludeRawChunks == true) yield return new TranscriptionRawPart { RawValue = part };
@@ -130,7 +153,10 @@ public sealed partial class OpenAIProvider
             {
                 case "transcript.text.delta": yield return new TranscriptionDeltaPart { Delta = String(part, "delta") ?? throw new JsonException() }; break;
                 case "transcript.text.done":
-                    yield return new TranscriptionFinishPart { Text = String(part, "text") ?? throw new JsonException() };
+                    var usage = Property(part, "usage");
+                    yield return new TranscriptionFinishPart { Text = String(part, "text") ?? throw new JsonException(),
+                        DurationInSeconds = TranscriptionDuration(part), ProviderMetadata = new() { [Id] = part },
+                        Usage = usage.ValueKind == JsonValueKind.Object ? usage.EnumerateObject().ToDictionary(field => field.Name, field => field.Value) : null };
                     yield break;
                 case "error": throw new IOException("OpenAI transcription stream failed.");
             }
@@ -143,6 +169,13 @@ public sealed partial class OpenAIProvider
         var form = new MultipartFormDataContent();
         form.Add(new StringContent(model), "model");
         return form;
+    }
+
+    private static double? TranscriptionDuration(JsonElement body)
+    {
+        var usage = Property(body, "usage");
+        return String(usage, "type") == "duration" && Number(usage, "seconds") is >= 0 and var seconds && double.IsFinite(seconds)
+            ? seconds : null;
     }
 
     public Task<JsonElement> CreateClientSecretAsync(JsonObject request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
