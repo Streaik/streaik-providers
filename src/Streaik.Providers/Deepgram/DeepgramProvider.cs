@@ -22,7 +22,8 @@ public static class DeepgramRegistration
 }
 
 public sealed class DeepgramProvider(IHttpClientFactory clients, IProviderCredentials credentials)
-    : IChatCompletionsProvider, ISpeechProvider, ITranscriptionProvider, IStreamingTranscriptionProvider, IRealtimeTokenProvider, IModelListingProvider
+    : IChatCompletionsProvider, ISpeechProvider, IStreamingSpeechEventsProvider, ITranscriptionProvider, IStreamingTranscriptionProvider,
+      IRealtimeTokenProvider, IModelListingProvider
 {
     public const string Id = "deepgram";
     private const string ThinkEndpoint = "https://agent.deepgram.com/v1/think";
@@ -85,13 +86,8 @@ public sealed class DeepgramProvider(IHttpClientFactory clients, IProviderCreden
                 throw new ProviderRequestException("Deepgram tag must be a string or an array of strings.");
         }
         query["model"] = model;
-        var format = request.ResponseFormat ?? "mp3";
-        (query["encoding"], var container, var mediaType) = format switch
-        {
-            "mp3" => ("mp3", null, "audio/mpeg"), "opus" => ("opus", "ogg", "audio/ogg"),
-            "wav" => ("linear16", "wav", "audio/wav"), "pcm" or "pcm16" => ("linear16", "none", "application/octet-stream"),
-            "flac" => ("flac", null, "audio/flac"), _ => throw new ProviderRequestException("Unsupported Deepgram audio format.", 422)
-        };
+        var (encoding, container, mediaType, _) = ParseSpeechFormat(request.ResponseFormat);
+        query["encoding"] = encoding;
         if (container is not null) query["container"] = container;
         if (request.Speed is { } speed) query["speed"] = speed.ToString(CultureInfo.InvariantCulture);
         var key = RequiredKey(credentials, Id);
@@ -106,6 +102,132 @@ public sealed class DeepgramProvider(IHttpClientFactory clients, IProviderCreden
         foreach (var header in response.Headers) result.Headers.TryAddWithoutValidation(header.Key, header.Value);
         response.Content = null;
         return result;
+    }
+
+    public IAsyncEnumerable<StreamingSpeechPart> StreamSpeechAsync(AudioSpeechRequest request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
+        => StreamSpeechCoreAsync(request, false, headers, ct);
+
+    public IAsyncEnumerable<StreamingSpeechPart> StreamSpeechAsync(StreamingSpeechRequest request,
+        IReadOnlyDictionary<string, string> headers, CancellationToken ct)
+    {
+        if (request.Text is not { Length: > 0 } || request.Text.Any(part => part?.Text is null || part.Type != "text"))
+            throw new ProviderRequestException("Deepgram speech streaming requires non-empty text parts.", 422);
+        var model = request.Model;
+        var voice = request.Voice ?? request.Text.Select(part => part!.Voice).FirstOrDefault(candidate => !string.IsNullOrWhiteSpace(candidate));
+        if (request.Text.Any(part => part!.Voice is { Length: > 0 } partVoice && partVoice != voice))
+            throw new ProviderRequestException("Deepgram speech streaming supports one voice model per request.", 422);
+        var options = NativeMediaOptions.ReadScoped(Id, request.ProviderOptions, NoReservedOptions);
+        foreach (var part in request.Text)
+            foreach (var (name, value) in NativeMediaOptions.ReadScoped(Id, part!.ProviderOptions, NoReservedOptions))
+            {
+                if (options.TryGetValue(name, out var existing) && !JsonElement.DeepEquals(existing, value))
+                    throw new ProviderRequestException($"Deepgram option '{name}' must be consistent across speech parts.", 422);
+                options[name] = value;
+            }
+        return StreamSpeechCoreAsync(new AudioSpeechRequest
+        {
+            Model = model, Voice = voice, Input = string.Concat(request.Text.Select(part => part!.Text)),
+            ResponseFormat = request.OutputFormat?.Type, Instructions = request.Instructions, Speed = request.Speed, AdditionalProperties = options
+        }, request.IncludeRawChunks == true, headers, ct);
+    }
+
+    private async IAsyncEnumerable<StreamingSpeechPart> StreamSpeechCoreAsync(AudioSpeechRequest request, bool includeRaw,
+        IReadOnlyDictionary<string, string> headers, [EnumeratorCancellation] CancellationToken ct)
+    {
+        if (string.IsNullOrWhiteSpace(request.Input))
+            throw new ProviderRequestException("Deepgram speech requires text input.", 422);
+        var model = request.Voice is { Length: > 0 } voice && (voice.StartsWith("aura-", StringComparison.Ordinal) || voice.StartsWith("flux-", StringComparison.Ordinal))
+            ? voice : request.Model;
+        if (request.Voice is { Length: > 0 } && model == request.Model && request.Voice != model)
+            throw new ProviderRequestException("Use a Deepgram Aura or Flux model ID as the voice.", 422);
+        if (model.StartsWith("flux-", StringComparison.Ordinal))
+        {
+            using var buffered = await SpeakAsync(request, headers, ct);
+            await foreach (var part in ReadBufferedSpeechAsync(buffered, model, includeRaw, ct)) yield return part;
+            yield break;
+        }
+
+        var nativeOptions = NativeMediaOptions.Read(Id, request.AdditionalProperties, new HashSet<string>(StringComparer.OrdinalIgnoreCase));
+        var query = Options(nativeOptions, ["sample_rate", "bit_rate", "mip_opt_out", "tag"]);
+        var tags = new Dictionary<string, JsonElement>();
+        if (nativeOptions.TryGetValue("tag", out var tag))
+        {
+            if (tag.ValueKind == JsonValueKind.Array) tags["tag"] = tag;
+            else if (tag.ValueKind is not (JsonValueKind.String or JsonValueKind.Null))
+                throw new ProviderRequestException("Deepgram tag must be a string or an array of strings.");
+        }
+        var (encoding, container, mime, defaultRate) = ParseSpeechFormat(request.ResponseFormat);
+        query["encoding"] = encoding;
+        query["model"] = model;
+        if (container is not null) query["container"] = container;
+        int? sampleRate = null;
+        if (query.TryGetValue("sample_rate", out var sampleRateText))
+        {
+            if (!int.TryParse(sampleRateText, NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsedRate) || parsedRate <= 0)
+                throw new ProviderRequestException("Deepgram sample_rate must be a positive integer.");
+            sampleRate = parsedRate;
+        }
+        var warnings = new List<object>();
+        if (!string.IsNullOrWhiteSpace(request.Instructions)) warnings.Add(new { type = "unsupported", feature = "instructions" });
+        if (request.Speed is not null) warnings.Add(new { type = "unsupported", feature = "speed" });
+
+        var key = RequiredKey(credentials, Id);
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        timeout.CancelAfter(TimeSpan.FromMinutes(2));
+        var token = timeout.Token;
+        using var client = clients.CreateClient(Id);
+        using var socket = new ClientWebSocket();
+        socket.Options.SetRequestHeader("Authorization", "Token " + key);
+        foreach (var (name, value) in headers)
+            if (!name.Equals("authorization", StringComparison.OrdinalIgnoreCase))
+                try { socket.Options.SetRequestHeader(name, value); }
+                catch (ArgumentException) { }
+        var endpoint = new UriBuilder(new Uri(client.BaseAddress!, "v1/speak")) { Scheme = "wss", Query = TranscriptionQuery(query, tags) };
+        try { await socket.ConnectAsync(endpoint.Uri, client, token); }
+        catch (WebSocketException) { throw new HttpRequestException("Could not open Deepgram speech stream."); }
+
+        yield return new SpeechStreamStartPart { Warnings = warnings };
+        yield return new SpeechResponseMetadataPart { ModelId = model, Timestamp = DateTime.UtcNow };
+        await socket.SendAsync(JsonSerializer.SerializeToUtf8Bytes(new { type = "Speak", text = request.Input }).AsMemory(), WebSocketMessageType.Text, true, token);
+        await socket.SendAsync("{\"type\":\"Flush\"}"u8.ToArray().AsMemory(), WebSocketMessageType.Text, true, token);
+
+        var events = new List<JsonElement>();
+        var gotAudio = false;
+        while (await ReadSpeechMessageAsync(socket, token) is { } frame)
+        {
+            if (frame.MessageType == WebSocketMessageType.Binary)
+            {
+                if (frame.Payload.Length > 0)
+                {
+                    gotAudio = true;
+                    if (includeRaw) yield return new SpeechRawPart { RawValue = Convert.ToBase64String(frame.Payload) };
+                    yield return new SpeechAudioPart { Audio = Convert.ToBase64String(frame.Payload),
+                        AudioFormat = new() { Type = mime, Rate = sampleRate ?? defaultRate } };
+                }
+                continue;
+            }
+
+            var item = JsonSerializer.Deserialize<JsonElement>(frame.Payload);
+            if (includeRaw) yield return new SpeechRawPart { RawValue = item };
+            if (item.ValueKind != JsonValueKind.Object) throw new IOException("Deepgram speech stream returned an invalid event.");
+            events.Add(item);
+            switch (String(item, "type"))
+            {
+                case "Metadata":
+                    yield return new SpeechResponseMetadataPart { ModelId = model, Timestamp = DateTime.UtcNow, Body = item };
+                    break;
+                case "Warning": break;
+                case "Error":
+                    throw new IOException("Deepgram speech stream failed: " + (String(item, "description") ?? String(item, "message") ?? "unknown error"));
+                case "Flushed":
+                    if (!gotAudio) throw new IOException("Deepgram completed speech without audio.");
+                    await socket.CloseOutputAsync(WebSocketCloseStatus.NormalClosure, null, token);
+                    yield return new SpeechFinishPart { ProviderMetadata = NativeMediaOptions.Metadata(Id, new { events }) };
+                    yield break;
+            }
+        }
+
+        throw new IOException("Deepgram speech stream ended without completion.");
     }
 
     public async Task<TranscriptionResponse> TranscribeAsync(string model, Stream audio, string mediaType, string fileName, string? language,
@@ -256,6 +378,7 @@ public sealed class DeepgramProvider(IHttpClientFactory clients, IProviderCreden
     private static string Query(Dictionary<string, string> values) => string.Join('&', values.Select(x => $"{Uri.EscapeDataString(x.Key)}={Uri.EscapeDataString(x.Value)}"));
     private static string ListenPath(string model)
         => model.StartsWith("flux-general-", StringComparison.OrdinalIgnoreCase) ? "v2/listen" : "v1/listen";
+    private static readonly IReadOnlySet<string> NoReservedOptions = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
     private static Dictionary<string, JsonElement> ThinkPayload(ChatCompletionOptions request, bool stream)
     {
@@ -400,5 +523,62 @@ public sealed class DeepgramProvider(IHttpClientFactory clients, IProviderCreden
             }
         }
         return query;
+    }
+
+    private static async IAsyncEnumerable<StreamingSpeechPart> ReadBufferedSpeechAsync(HttpResponseMessage response, string model, bool includeRaw,
+        [EnumeratorCancellation] CancellationToken ct)
+    {
+        yield return new SpeechStreamStartPart();
+        yield return new SpeechResponseMetadataPart { ModelId = model, Timestamp = DateTime.UtcNow,
+            Headers = NativeHttp.SafeResponseMetadataHeaders(response) };
+        var mime = response.Content.Headers.ContentType?.MediaType ?? "application/octet-stream";
+        await using var stream = await response.Content.ReadAsStreamAsync(ct);
+        var chunk = new byte[16 * 1024];
+        var gotAudio = false;
+        while (await stream.ReadAsync(chunk, ct) is > 0 and var count)
+        {
+            gotAudio = true;
+            var encoded = Convert.ToBase64String(chunk, 0, count);
+            if (includeRaw) yield return new SpeechRawPart { RawValue = encoded };
+            yield return new SpeechAudioPart { Audio = encoded, AudioFormat = new() { Type = mime } };
+        }
+        if (!gotAudio) throw new IOException("Deepgram returned empty speech audio.");
+        if (response is SpeechProviderResponse speech && speech.ProviderMetadata is { } metadata)
+            yield return new SpeechFinishPart { ProviderMetadata = metadata };
+        else yield return new SpeechFinishPart();
+    }
+
+    private static (string Encoding, string? Container, string Mime, int? DefaultRate) ParseSpeechFormat(string? responseFormat)
+    {
+        var format = responseFormat?.Trim().ToLowerInvariant();
+        return format switch
+        {
+            null or "" or "mp3" or "audio/mpeg" or "audio/mp3" => ("mp3", null, "audio/mpeg", null),
+            "opus" or "audio/opus" or "audio/ogg" or "ogg" => ("opus", "ogg", "audio/ogg", 48000),
+            "wav" or "wave" or "audio/wav" or "audio/x-wav" => ("linear16", "wav", "audio/wav", null),
+            "pcm" or "pcm16" or "audio/pcm" or "audio/l16" => ("linear16", "none", "application/octet-stream", null),
+            "flac" or "audio/flac" => ("flac", null, "audio/flac", null),
+            _ => throw new ProviderRequestException("Unsupported Deepgram audio format.", 422)
+        };
+    }
+
+    private static async Task<(WebSocketMessageType MessageType, byte[] Payload)?> ReadSpeechMessageAsync(ClientWebSocket socket, CancellationToken ct)
+    {
+        var buffer = new byte[16 * 1024];
+        using var message = new MemoryStream();
+        WebSocketMessageType? type = null;
+        while (true)
+        {
+            var packet = await socket.ReceiveAsync(buffer.AsMemory(), ct);
+            if (packet.MessageType == WebSocketMessageType.Close) return null;
+            if (packet.MessageType is not (WebSocketMessageType.Text or WebSocketMessageType.Binary))
+                throw new IOException("Deepgram speech stream returned an invalid frame.");
+            if (type is null) type = packet.MessageType;
+            else if (type != packet.MessageType) throw new IOException("Deepgram speech stream changed frame type mid-message.");
+            if (message.Length + packet.Count > 8 * 1024 * 1024) throw new IOException("Deepgram speech stream message exceeded size limits.");
+            message.Write(buffer, 0, packet.Count);
+            if (!packet.EndOfMessage) continue;
+            return (type.Value, message.ToArray());
+        }
     }
 }
