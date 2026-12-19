@@ -25,8 +25,8 @@ public static class CloudflareServiceCollectionExtensions
     }
 }
 
-internal sealed class CloudflareProvider(IHttpClientFactory clients, IProviderCredentials credentials)
-    : CompatibleChatEmbeddingProvider(clients, credentials, Id, ""), IResponsesProvider, IRerankingProvider
+internal sealed partial class CloudflareProvider(IHttpClientFactory clients, IProviderCredentials credentials)
+    : CompatibleChatEmbeddingProvider(clients, credentials, Id, ""), IResponsesProvider, IRerankingProvider, IDecisionsProvider
 {
     internal const string Id = "cloudflare";
     private static readonly HashSet<string> GptOssResponseModels = new(StringComparer.OrdinalIgnoreCase)
@@ -46,6 +46,8 @@ internal sealed class CloudflareProvider(IHttpClientFactory clients, IProviderCr
                 model.Type = "reranking";
             else if (model.Type == "model" && leaf.StartsWith("bge-", StringComparison.OrdinalIgnoreCase))
                 model.Type = "embedding";
+            else if (model.Type == "model" && leaf.StartsWith("clef", StringComparison.OrdinalIgnoreCase))
+                model.Type = "decision";
             yield return model;
         }
     }
