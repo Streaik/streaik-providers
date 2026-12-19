@@ -94,6 +94,14 @@ public interface INativeAudioTranscriptionProvider
     Task<HttpResponseMessage> TranscribeNativeAsync(string model, IFormCollection request, IReadOnlyDictionary<string, string> headers, CancellationToken ct);
 }
 
+// These providers validate their native payloads and may return non-audio success bodies (e.g. queued jobs).
+public interface INativeAudioSpeechProvider : ISpeechProvider
+{
+    Task<HttpResponseMessage> SpeakNativeAsync(string model, JsonElement request, IReadOnlyDictionary<string, string> headers, CancellationToken ct);
+}
+
+public interface IRawAudioTranscriptionProvider : INativeAudioTranscriptionProvider;
+
 public interface IRealtimeTokenProvider
 {
     Task<RealtimeTokenResponse> CreateRealtimeTokenAsync(string model, RealtimeTokenRequest request,

@@ -34,12 +34,14 @@ public static class ProviderServiceCollectionExtensions
         Register<IStreamingImagesProvider>();
         Register<IVideoProvider>();
         Register<ISpeechProvider>();
+        Register<INativeAudioSpeechProvider>();
         Register<IStreamingSpeechProvider>();
         Register<IStreamingSpeechEventsProvider>();
         Register<IChatAudioRoutingProvider>();
         Register<ITranscriptionProvider>();
         Register<IStreamingTranscriptionProvider>();
         Register<INativeAudioTranscriptionProvider>();
+        Register<IRawAudioTranscriptionProvider>();
         Register<IRealtimeTokenProvider>();
         Register<IRealtimeSessionProvider>();
         Register<IOpenAIRealtimeProvider>();
