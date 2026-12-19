@@ -208,7 +208,7 @@ public static class DecisionRequests
             _ => false
         };
 
-    private static bool IsInlineImage(string url)
+    internal static bool IsInlineImage(string url)
     {
         var comma = url.IndexOf(',');
         if (!url.StartsWith("data:image/", StringComparison.OrdinalIgnoreCase) || comma <= "data:image/;base64".Length
