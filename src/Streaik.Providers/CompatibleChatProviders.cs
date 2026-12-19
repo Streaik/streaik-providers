@@ -59,6 +59,9 @@ public static class CompatibleChatProviderRegistration
     public static IServiceCollection AddCailos(this IServiceCollection services)
         => Add<Cailos>(services, "cailos", "https://cailos.com/v1/");
 
+    public static IServiceCollection AddUnbound(this IServiceCollection services)
+        => Add<Unbound>(services, "unbound", "https://api.getunbound.ai/v1/");
+
     public static IServiceCollection AddRunAPI(this IServiceCollection services)
         => Add<RunAPI>(services, "runapi", "https://runapi.co/v1/");
 
@@ -380,6 +383,11 @@ public static class CompatibleChatProviderRegistration
     }
     private sealed class Cailos(IHttpClientFactory clients, IProviderCredentials credentials)
         : CompatibleChatProvider(clients, credentials, "cailos"), INativeChatOptionsProvider;
+    private sealed class Unbound(IHttpClientFactory clients, IProviderCredentials credentials)
+        : CompatibleChatProvider(clients, credentials, "unbound"), INativeChatOptionsProvider
+    {
+        protected override bool AcceptChatOptionEnvelopes => true;
+    }
     private sealed class RunAPI(IHttpClientFactory clients, IProviderCredentials credentials)
         : CompatibleChatProvider(clients, credentials, "runapi"), INativeChatOptionsProvider
     {
