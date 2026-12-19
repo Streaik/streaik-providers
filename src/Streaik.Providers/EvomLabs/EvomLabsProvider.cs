@@ -12,7 +12,6 @@ namespace Streaik.Providers;
 public static class EvomLabsRegistration
 {
     public const string Id = "evomlabs";
-    public const string TranscriptionCredentialId = "evomlabs-stt";
 
     public static IServiceCollection AddEvomLabs(this IServiceCollection services)
     {
@@ -40,13 +39,17 @@ internal sealed partial class EvomLabsProvider(IHttpClientFactory clients, IProv
         await Task.CompletedTask;
         ct.ThrowIfCancellationRequested();
         var key = credentials.GetApiKey(Id);
-        if (!string.IsNullOrWhiteSpace(key) && !IsSttKey(key))
+        if (string.IsNullOrWhiteSpace(key)) yield break;
+
+        // Account keys may use both models; Evom Labs enforces the enabled permissions on each request.
+        if (!IsSttKey(key))
             yield return new() { Id = Speech, Name = "Loly 3.5", Type = "speech", Tags = ["realtime"] };
-        if (IsSttKey(key) || !string.IsNullOrWhiteSpace(credentials.GetApiKey(EvomLabsRegistration.TranscriptionCredentialId)))
+        if (!IsVoiceKey(key))
             yield return new() { Id = Stt, Name = "Loli 2.0", Type = "transcription" };
     }
 
-    private static bool IsSttKey(string? key) => key?.StartsWith("stt_sk_", StringComparison.Ordinal) == true;
+    private static bool IsSttKey(string key) => key.StartsWith("stt_sk_", StringComparison.Ordinal);
+    private static bool IsVoiceKey(string key) => key.StartsWith("vc_sk_", StringComparison.Ordinal);
 
     private string SpeechKey()
     {
@@ -178,7 +181,8 @@ internal sealed partial class EvomLabsProvider(IHttpClientFactory clients, IProv
         if (Property(result, "ok").ValueKind != JsonValueKind.True || String(data, "ws_url") != Socket
             || Int(data, "expires_in") is not int ttl || ttl is < 1 or > 60 || Int(data, "max_length") != count
             || String(data, "stream_token") is not { Length: > 0 and <= 4096 } token || token == key
-            || token.Contains("_sk_live_", StringComparison.OrdinalIgnoreCase) || !token.All(c => char.IsAsciiLetterOrDigit(c) || c is '.' or '_' or '-' or '~'))
+            || token.Contains("_sk_live_", StringComparison.OrdinalIgnoreCase) || token.Contains("_ak_live_", StringComparison.OrdinalIgnoreCase)
+            || !token.All(c => char.IsAsciiLetterOrDigit(c) || c is '.' or '_' or '-' or '~'))
             throw new ProviderRequestException("Evom Labs returned invalid stream credentials.", 502);
         var expires = issued + ttl;
         if (expires <= DateTimeOffset.UtcNow.ToUnixTimeSeconds()) throw new ProviderRequestException("Evom Labs issued an expired stream token.", 502);

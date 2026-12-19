@@ -13,10 +13,9 @@ internal sealed partial class EvomLabsProvider
 
     private string SttKey()
     {
-        var key = credentials.GetApiKey(Id);
-        // A per-request STT credential wins, otherwise use the gateway's dedicated STT credential.
-        if (IsSttKey(key)) return key!;
-        return RequiredKey(credentials, EvomLabsRegistration.TranscriptionCredentialId);
+        var key = RequiredKey(credentials, Id);
+        if (IsVoiceKey(key)) throw new ProviderRequestException("Evom Labs transcription requires an account or STT key.", 401);
+        return key;
     }
 
     public async Task<TranscriptionResponse> TranscribeAsync(string model, Stream audio, string mediaType, string fileName,
