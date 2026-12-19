@@ -2,6 +2,7 @@ using System.Net.Http.Json;
 using System.Runtime.CompilerServices;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Streaik.OpenAI.Models;
@@ -12,9 +13,21 @@ namespace Streaik.Providers.Gladia;
 
 public static class GladiaRegistration
 {
+    internal const string ClassicHost = "api.gladia.io";
+
     public static IServiceCollection AddGladia(this IServiceCollection services)
     {
-        ProviderServiceCollectionExtensions.AddClient(services, GladiaProvider.Id, "https://api.gladia.io/");
+        ProviderServiceCollectionExtensions.AddClient(services, GladiaProvider.Id, (sp, client) =>
+        {
+            var region = sp.GetService<IConfiguration>()?["Providers:gladia:Region"]?.Trim().ToLowerInvariant();
+            client.BaseAddress = new Uri(region switch
+            {
+                null or "" or "eu" => "https://eu.api.gladia.io/",
+                "us" => "https://us.api.gladia.io/",
+                "classic" => $"https://{ClassicHost}/",
+                _ => throw new ProviderRequestException("Set the Gladia region to eu, us, or classic.", 503)
+            });
+        });
         return services.AddProvider<GladiaProvider>(GladiaProvider.Id);
     }
 }
@@ -23,9 +36,10 @@ internal sealed class GladiaProvider(IHttpClientFactory clients, IProviderCreden
     : IModelListingProvider, ITranscriptionProvider, IRealtimeTokenProvider
 {
     internal const string Id = "gladia";
-    private const string LiveModel = "solaria-1";
+    private const string ClassicLiveModel = "solaria-1";
+    private const string ConnectLiveModel = "solaria-3";
     private const string Prerecorded = "v2/pre-recorded";
-    private static readonly string[] Models = [LiveModel, "solaria-3"];
+    private static readonly string[] Models = [ClassicLiveModel, ConnectLiveModel];
     private static readonly HashSet<string> TranscriptionControls = new(StringComparer.OrdinalIgnoreCase)
     {
         "model", "file", "audio_url", "from_session_id", "language", "callback", "callback_url", "callback_config", "webhook_config"
@@ -35,11 +49,13 @@ internal sealed class GladiaProvider(IHttpClientFactory clients, IProviderCreden
     {
         await Task.CompletedTask;
         if (string.IsNullOrWhiteSpace(credentials.GetApiKey(Id))) yield break;
+        using var client = clients.CreateClient(Id);
+        var liveModel = LiveModel(client);
         foreach (var model in Models)
         {
             ct.ThrowIfCancellationRequested();
-            var live = model == LiveModel;
-            yield return new Model { Id = model, Name = live ? "Solaria 1" : "Solaria 3", Type = "transcription", OwnedBy = Id,
+            var live = model == liveModel;
+            yield return new Model { Id = model, Name = model == ClassicLiveModel ? "Solaria 1" : "Solaria 3", Type = "transcription", OwnedBy = Id,
                 Tags = live ? ["realtime"] : null };
         }
     }
@@ -109,23 +125,34 @@ internal sealed class GladiaProvider(IHttpClientFactory clients, IProviderCreden
     public async Task<RealtimeTokenResponse> CreateRealtimeTokenAsync(string model, RealtimeTokenRequest request,
         IReadOnlyDictionary<string, string> headers, CancellationToken ct)
     {
-        if (model != LiveModel) throw new ProviderRequestException("Use gladia/solaria-1 for live transcription.");
+        using var client = clients.CreateClient(Id);
+        var liveModel = LiveModel(client);
+        if (model != liveModel) throw new ProviderRequestException($"Use gladia/{liveModel} for live transcription on this Gladia deployment.", 422);
         RealtimeOptions.ValidateNativeConfig(request.SessionConfig);
         var payload = RealtimeOptions.Read(request, Id);
         foreach (var name in new[] { "callback", "callback_url", "callback_config", "webhook_config", "model" }) payload.Remove(name);
+        payload["model"] = model;
         payload["encoding"] ??= "wav/pcm";
         payload["bit_depth"] ??= 16;
         payload["sample_rate"] ??= 16000;
         payload["channels"] ??= 1;
-        using var client = clients.CreateClient(Id);
         var key = RequiredKey(credentials, Id);
+        var expiresAt = DateTimeOffset.UtcNow.AddSeconds(60).ToUnixTimeSeconds();
         var response = await SendJsonAsync(client, HttpMethod.Post, "v2/live", JsonContent.Create(payload, options: Json), key, ct);
+        if (Array(Property(response, "warnings")).Any(warning => String(warning, "code") == "model_substituted"))
+            throw new ProviderRequestException("Gladia could not provision the selected live transcription model.", 422);
         var url = RealtimeOptions.Required(response, "url", key);
         if (!Uri.TryCreate(url, UriKind.Absolute, out var uri) || uri.Scheme != "wss" || uri.UserInfo.Length > 0 || !uri.IsDefaultPort || uri.Fragment.Length > 0
-            || !(uri.Host == "gladia.io" || uri.Host.EndsWith(".gladia.io", StringComparison.OrdinalIgnoreCase)))
+            || !IsGladiaHost(uri) || !uri.Query.TrimStart('?').Split('&').Any(pair => pair.StartsWith("token=", StringComparison.Ordinal) && pair.Length > 6)
+            || url.Contains(key, StringComparison.Ordinal) || url.Contains(Uri.EscapeDataString(key), StringComparison.Ordinal))
             throw new JsonException("Invalid Gladia WebSocket URL.");
-        return new() { Token = RealtimeOptions.Required(response, "id", key), Url = url };
+        return new() { Token = RealtimeOptions.Required(response, "id", key), Url = url, ExpiresAt = expiresAt };
     }
+
+    private static string LiveModel(HttpClient client) => client.BaseAddress?.Host == GladiaRegistration.ClassicHost
+        ? ClassicLiveModel : ConnectLiveModel;
+
+    private static bool IsGladiaHost(Uri uri) => uri.IdnHost.EndsWith(".gladia.io", StringComparison.OrdinalIgnoreCase);
 
     private static TranscriptionResponse MapTranscript(JsonElement root, string id, string key)
     {

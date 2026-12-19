@@ -26,7 +26,7 @@ internal sealed partial class ElevenLabsProvider(IHttpClientFactory clients, IPr
     private const string SoundModel = "eleven_text_to_sound_v2";
     private const string DialogueSuffix = "/text-to-dialogue";
     private static readonly string[] TranscriptionModels = ["scribe_v1", "scribe_v2", "scribe_v2_medical"];
-    private static readonly string[] RealtimeModels = ["scribe_v2_realtime", "scribe_v2_realtime_turbo", "scribe_v2_realtime_lite"];
+    private static readonly string[] RealtimeModels = ["scribe_v2_realtime", "scribe_v2_realtime_turbo", "scribe_v2_realtime_lite", "scribe_v3_live"];
 
     public bool IsTranscriptionModel(string model) => TranscriptionModels.Contains(model, StringComparer.Ordinal);
     public bool IsSpeechModel(string model) => model.StartsWith("eleven_", StringComparison.Ordinal) || IsMusic(model) || IsDialogue(model);

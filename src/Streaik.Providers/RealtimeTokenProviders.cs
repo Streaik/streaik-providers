@@ -115,7 +115,7 @@ public static class AssemblyAIRegistration
 internal sealed class AssemblyAIProvider(IHttpClientFactory clients, IProviderCredentials credentials) : IRealtimeTokenProvider, IModelListingProvider
 {
     private const string Id = "assemblyai";
-    private static readonly string[] Models = ["assemblyai-stt-3-7-realtime", "universal-streaming-english", "universal-streaming-multilingual"];
+    private static readonly string[] Models = ["assemblyai-stt-3-7-realtime", "assemblyai-stt-3-7-realtime-agent", "universal-3-6-pro"];
 
     public async IAsyncEnumerable<Model> ListModelsAsync([EnumeratorCancellation] CancellationToken ct)
     {
