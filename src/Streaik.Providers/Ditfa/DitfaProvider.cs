@@ -21,6 +21,7 @@ internal sealed class DitfaProvider(IHttpClientFactory clients, IProviderCredent
     : CompatibleChatProvider(clients, credentials, Id), INativeChatOptionsProvider
 {
     internal const string Id = "ditfa";
+    bool INativeChatOptionsProvider.UsesScopedChatOptions => true; // Ditfa's namespace is part of its native wire format.
     private static readonly string[] ReceiptHeaders = ["x-ditfa-generation-id", "x-ditfa-charge-mode", "x-ditfa-free-reset",
         "x-ratelimit-limit-requests", "x-ratelimit-remaining-requests", "retry-after"];
 

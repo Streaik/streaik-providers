@@ -20,7 +20,11 @@ public interface IChatBridgeProvider
 }
 
 // Opt in to forwarding provider-scoped Vercel settings to the native chat protocol.
-public interface INativeChatOptionsProvider { }
+public interface INativeChatOptionsProvider
+{
+    /// <summary>The Chat Completions adapter consumes options under its provider ID instead of as protocol fields.</summary>
+    bool UsesScopedChatOptions => false;
+}
 
 public interface IResponsesProvider
 {

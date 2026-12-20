@@ -10,7 +10,6 @@ internal sealed partial class AderraProvider : IImageProvider, INativeAudioSpeec
 {
     private static readonly string[] SpeechModels = ["aderra-voice-1", "aderra-voice-2"];
     private static readonly string[] SpeechHeaders = ["x-aderra-chunks", "x-aderra-billed-micro", "x-aderra-characters"];
-    private static readonly HashSet<string> ImageFields = new(StringComparer.Ordinal) { "model", "prompt", "size", "maxPriceMicro", "images" };
     private static readonly HashSet<string> VideoReserved = new(StringComparer.OrdinalIgnoreCase) { "model", "prompt", "output" };
     private static readonly string[] MusicModels = ["aderra-music", "aderra-music-wild", "lyria-3.5", "lyria-3-pro", "ace-step-1.5",
         .. new[] { "extend-song", "upload-extend", "upload-cover", "cover", "mashup", "add-vocals", "add-instrumental", "replace-section",
@@ -52,7 +51,8 @@ internal sealed partial class AderraProvider : IImageProvider, INativeAudioSpeec
         if (pictures is { Count: > 0 }) NativeMediaOptions.Set(body, "images", pictures);
         if (pictures is not null && (body.GetValueOrDefault("images") is not { ValueKind: JsonValueKind.Array } images || images.GetArrayLength() == 0))
             throw new ProviderRequestException("Supply at least one explicit image for a stateless Aderra edit.", 422);
-        foreach (var key in body.Keys.Where(key => !ImageFields.Contains(key)).ToArray()) body.Remove(key);
+        // These are controls of the OpenAI-shaped gateway route, not Aderra image options.
+        foreach (var key in new[] { "n", "response_format", "stream", "partial_images", "mask", "markup", "image" }) body.Remove(key);
         if (pictures is null) body.Remove("images");
 
         var raw = await PostMediaAsync(path, body, headers, TimeSpan.FromMinutes(10), ct);

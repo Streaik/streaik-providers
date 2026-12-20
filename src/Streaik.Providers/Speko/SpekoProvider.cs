@@ -21,6 +21,7 @@ internal sealed partial class SpekoProvider(IHttpClientFactory clients, IProvide
     : IChatCompletionsProvider, INativeChatOptionsProvider, IModelListingProvider
 {
     internal const string Id = "speko";
+    bool INativeChatOptionsProvider.UsesScopedChatOptions => true; // Keep native tool declarations separate from translated client tools.
     internal const string Assets = "speko-assets";
     private const string Completion = "complete";
     private const string Speech = "synthesize";
