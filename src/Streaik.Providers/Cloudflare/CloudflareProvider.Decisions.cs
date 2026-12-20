@@ -27,13 +27,16 @@ internal sealed partial class CloudflareProvider
             var question = entry.Value;
             object? criteria = question switch
             {
-                DecisionBooleanQuestion { Criteria: { } criteria } => criteria,
+                DecisionBooleanQuestion { Criteria: { } booleanCriteria } => booleanCriteria,
                 DecisionChoiceQuestion choice when choice.Criteria.Count >= 2 => choice.Criteria,
                 DecisionScoreQuestion score when score.Criteria.Count >= 2 && score.Criteria.All(level => level is not null) => score.Criteria,
                 _ => throw new ProviderRequestException($"Invalid Cloudflare decision criteria for '{entry.Key}'.")
             };
-            var value = new Dictionary<string, object?> { ["type"] = question is DecisionBooleanQuestion ? "noul" : question.Type,
-                ["instructions"] = question.Instructions?.Value ?? throw new ProviderRequestException($"Missing instructions for '{entry.Key}'.") };
+            var value = new Dictionary<string, object?>
+            {
+                ["type"] = question is DecisionBooleanQuestion ? "noul" : question.Type,
+                ["instructions"] = question.Instructions?.Value ?? throw new ProviderRequestException($"Missing instructions for '{entry.Key}'.")
+            };
             if (criteria is not null) value["criteria"] = criteria;
             return value;
         }, StringComparer.Ordinal);
@@ -129,8 +132,11 @@ internal sealed partial class CloudflareProvider
                     Score = scored.Score / ScoreDenominator(score.Levels.Count),
                     Confidence = Probability(Property(raw, "confidence")),
                     Probabilities = score.Levels.Select((item, levelIndex) => new OpenAIDecisionScoreProbability
-                    { Label = item.Label, Value = levelIndex / ScoreDenominator(score.Levels.Count),
-                        Probability = scored.Probabilities![DecisionRequests.Index(levelIndex)] })
+                    {
+                        Label = item.Label,
+                        Value = levelIndex / ScoreDenominator(score.Levels.Count),
+                        Probability = scored.Probabilities![DecisionRequests.Index(levelIndex)]
+                    })
                         .ToArray()
                 },
                 _ => throw new JsonException("Unexpected Cloudflare decision answer.")
@@ -181,14 +187,14 @@ internal sealed partial class CloudflareProvider
                     images.Add(image);
                     break;
                 case "image_url":
-                {
-                    var image = Property(part, "image_url");
-                    var url = image.ValueKind == JsonValueKind.String ? image.GetString() : String(image, "url");
-                    if (url is null) throw new ProviderRequestException("Cloudflare decision image_url parts require an inline URL.");
-                    ValidateImage(url);
-                    images.Add(url);
-                    break;
-                }
+                    {
+                        var image = Property(part, "image_url");
+                        var url = image.ValueKind == JsonValueKind.String ? image.GetString() : String(image, "url");
+                        if (url is null) throw new ProviderRequestException("Cloudflare decision image_url parts require an inline URL.");
+                        ValidateImage(url);
+                        images.Add(url);
+                        break;
+                    }
                 case "input_audio" or "audio" or "input_video" or "video" or "input_file" or "file":
                     throw new ProviderRequestException("Cloudflare decision state currently supports only text and inline images.");
                 default:

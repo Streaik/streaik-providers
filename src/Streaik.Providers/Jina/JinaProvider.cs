@@ -28,14 +28,19 @@ internal sealed class JinaProvider(IHttpClientFactory clients, IProviderCredenti
 
     public override async IAsyncEnumerable<Model> ListModelsAsync([EnumeratorCancellation] CancellationToken ct)
     {
-        var seen = new HashSet<(string Id, string Type)>(StringComparer.OrdinalIgnoreCase);
+        var seen = new HashSet<(string Id, string Type)>();
+
         foreach (var model in LegacyModels())
-            if (seen.Add((model.Id, model.Type)))
+            if (seen.Add((model.Id.ToUpperInvariant(), model.Type.ToUpperInvariant())))
                 yield return model;
 
         JsonElement root;
         using var client = CreateClient(SearchClient);
-        try { root = await NativeHttp.GetAsync<JsonElement>(client, "models", ct: ct); }
+        try
+        {
+            root = await NativeHttp.GetAsync<JsonElement>(
+            client, "models", authenticate: _ => { }, ct: ct);
+        }
         catch (Exception error) when (!ct.IsCancellationRequested && error is HttpRequestException or JsonException)
         { yield break; }
 
@@ -101,8 +106,13 @@ internal sealed class JinaProvider(IHttpClientFactory clients, IProviderCredenti
         var usage = Property(root, "usage");
         var prompt = Int(usage, "prompt_tokens");
         var total = Int(usage, "total_tokens");
-        return (new() { Object = String(root, "object") ?? "list", Model = String(root, "model") ?? request.Model, Data = data,
-            Usage = new() { PromptTokens = prompt ?? total ?? 0, TotalTokens = total ?? prompt ?? 0 } }, root, responseHeaders);
+        return (new()
+        {
+            Object = String(root, "object") ?? "list",
+            Model = String(root, "model") ?? request.Model,
+            Data = data,
+            Usage = new() { PromptTokens = prompt ?? total ?? 0, TotalTokens = total ?? prompt ?? 0 }
+        }, root, responseHeaders);
     }
 
     public async Task<RerankingResponse> RerankAsync(RerankingRequest request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
@@ -142,8 +152,14 @@ internal sealed class JinaProvider(IHttpClientFactory clients, IProviderCredenti
                     ? value : throw new JsonException("Jina did not return a relevance score.")
             }).ToArray(),
             ProviderMetadata = new() { [Id] = root },
-            Response = new() { Id = String(root, "id"), ModelId = request.Model, Timestamp = DateTime.UtcNow, Body = root,
-                Headers = responseHeaders.Where(pair => pair.Value is not null).ToDictionary(pair => pair.Key, pair => pair.Value!, StringComparer.OrdinalIgnoreCase) }
+            Response = new()
+            {
+                Id = String(root, "id"),
+                ModelId = request.Model,
+                Timestamp = DateTime.UtcNow,
+                Body = root,
+                Headers = responseHeaders.Where(pair => pair.Value is not null).ToDictionary(pair => pair.Key, pair => pair.Value!, StringComparer.OrdinalIgnoreCase)
+            }
         };
     }
 

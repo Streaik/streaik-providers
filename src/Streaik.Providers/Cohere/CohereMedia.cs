@@ -53,7 +53,8 @@ internal sealed partial class CohereProvider : IEmbeddingMetadataProvider, IRera
             if (!embeddingTypes.Contains(encoding, StringComparer.OrdinalIgnoreCase)) embeddingTypes.Add(encoding);
             embeddingTypes.RemoveAll(value => !value.Equals(encoding, StringComparison.OrdinalIgnoreCase));
         }
-        payload["embedding_types"] = new JsonArray(embeddingTypes.Select(JsonValue.Create).ToArray());
+        payload["embedding_types"] = new JsonArray(
+            embeddingTypes.Select(x => JsonValue.Create(x)).ToArray());
         var selectedType = encoding ?? embeddingTypes[0];
         using var client = Client();
         var (body, upstream) = await NativeHttp.PostJsonAsync(client, "v2/embed", payload, Auth(), headers, Json, ct);
@@ -112,8 +113,19 @@ internal sealed partial class CohereProvider : IEmbeddingMetadataProvider, IRera
             RelevanceScore = Property(row, "relevance_score") is { ValueKind: JsonValueKind.Number } s && s.TryGetDouble(out var score) && double.IsFinite(score)
                 ? score : throw new JsonException("Invalid relevance score.")
         }).ToArray();
-        return new() { Ranking = ranking, ProviderMetadata = Scoped(raw), Response = new() { Id = String(raw, "id"), ModelId = request.Model,
-            Timestamp = DateTime.UtcNow, Body = raw, Headers = HeaderValues(upstream) } };
+        return new()
+        {
+            Ranking = ranking,
+            ProviderMetadata = Scoped(raw),
+            Response = new()
+            {
+                Id = String(raw, "id"),
+                ModelId = request.Model,
+                Timestamp = DateTime.UtcNow,
+                Body = raw,
+                Headers = HeaderValues(upstream)
+            }
+        };
     }
 
     private static IEnumerable<KeyValuePair<string, JsonElement>> Options(Dictionary<string, JsonElement>? options)
@@ -142,9 +154,20 @@ internal sealed partial class CohereProvider : IEmbeddingMetadataProvider, IRera
         using var response = await NativeHttp.SendAsync(client, request, ct);
         var raw = await NativeHttp.ReadAsync<JsonElement>(response, Json, ct);
         var text = String(raw, "text") ?? throw new JsonException("Cohere returned no transcription text.");
-        return new() { Text = text, Language = String(raw, "language") ?? language, ProviderMetadata = Scoped(raw),
-            Response = new() { ModelId = model, Timestamp = DateTime.UtcNow, Body = raw, Headers = HeaderValues(response.Headers.Concat(response.Content.Headers)
-                .Select(h => KeyValuePair.Create<string, string?>(h.Key, string.Join(", ", h.Value)))) } };
+        return new()
+        {
+            Text = text,
+            Language = String(raw, "language") ?? language,
+            ProviderMetadata = Scoped(raw),
+            Response = new()
+            {
+                ModelId = model,
+                Timestamp = DateTime.UtcNow,
+                Body = raw,
+                Headers = HeaderValues(response.Headers.Concat(response.Content.Headers)
+                .Select(h => KeyValuePair.Create<string, string?>(h.Key, string.Join(", ", h.Value))))
+            }
+        };
     }
 
     public async Task<HttpResponseMessage> TranscribeNativeAsync(string model, IFormCollection request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
@@ -167,8 +190,14 @@ internal sealed partial class CohereProvider : IEmbeddingMetadataProvider, IRera
         HttpContent content = format switch
         {
             "text" => new StringContent(result.Text, Encoding.UTF8, "text/plain"),
-            "verbose_json" => JsonContent.Create(new OpenAITranscriptionVerboseResponse { Text = result.Text,
-                Language = result.Language!, Duration = result.DurationInSeconds ?? 0, Segments = [], Words = [] }, options: Json),
+            "verbose_json" => JsonContent.Create(new OpenAITranscriptionVerboseResponse
+            {
+                Text = result.Text,
+                Language = result.Language!,
+                Duration = result.DurationInSeconds ?? 0,
+                Segments = [],
+                Words = []
+            }, options: Json),
             _ => JsonContent.Create(new OpenAITranscriptionResponse { Text = result.Text }, options: Json)
         };
         return new() { Content = content };
