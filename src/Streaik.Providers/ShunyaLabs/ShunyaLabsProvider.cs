@@ -35,7 +35,15 @@ public sealed class ShunyaLabsProvider : IModelListingProvider, INativeAudioSpee
     private const string RealtimeUrl = "wss://asrv2prod.shunyalabs.ai/v1/realtime";
     private const string SpeechPath = "v1/audio/speech";
     private const string TranscriptionsPath = "v1/audio/transcriptions";
-    private static readonly HashSet<string> AsrOptions = new(["model", "file", "url", "audio_base64", "stream"], StringComparer.OrdinalIgnoreCase);
+    private static readonly HashSet<string> AsrOptions =
+    [
+        "model", "file", "url", "audio_base64", "stream", "response_format",
+        "language", "language_code", "num_speakers",
+        "boost_phrases", "boost_weight", "output_script",
+        "nlp_analysis", "enable_intent_detection", "enable_sentiment_analysis", "enable_summarization",
+        "enable_keyterm_normalization", "intent_choices", "summary_max_length", "keyterm_keywords", "hash_keywords",
+        "profanity", "medical", "codeswitch", "speaker_id", "emotion"
+    ];
     private readonly IHttpClientFactory clients;
     private readonly IProviderCredentials credentials;
     private readonly ShunyaLabsTokens tokens;
