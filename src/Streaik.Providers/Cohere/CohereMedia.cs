@@ -24,10 +24,10 @@ internal sealed partial class CohereProvider : IEmbeddingMetadataProvider, IRera
     public async Task<(OpenAIEmbeddingResponse Result, JsonElement Body, Dictionary<string, string?> Headers)> EmbedWithMetadataAsync(
         OpenAIEmbeddingRequest request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
     {
-        var encoding = request.EncodingFormat?.ToLowerInvariant() ?? "float";
-        if (encoding is not ("float" or "base64")) throw new ProviderRequestException("Cohere embedding encoding must be float or base64.");
+        var encoding = request.EncodingFormat?.ToLowerInvariant();
+        if (encoding is not (null or "float" or "base64")) throw new ProviderRequestException("Cohere embedding encoding must be float or base64.");
         if (request.Dimensions is <= 0) throw new ProviderRequestException("Embedding dimensions must be positive.");
-        var payload = CopyOptions(request.AdditionalProperties, "model", "input", "texts", "dimensions", "encoding_format", "embedding_types", "user");
+        var payload = CopyOptions(request.AdditionalProperties, "model", "input", "texts", "dimensions", "encoding_format", "user");
         payload["model"] = request.Model;
         payload["input_type"] ??= JsonValue.Create("search_document");
         if (payload["input_type"] is not JsonValue inputType || !inputType.TryGetValue<string>(out var type)
@@ -46,14 +46,23 @@ internal sealed partial class CohereProvider : IEmbeddingMetadataProvider, IRera
             else throw new ProviderRequestException("Cohere embeddings requires text strings or a native inputs/images array.");
         }
         if (request.Dimensions is { } dimension) payload["output_dimension"] = dimension;
-        payload["embedding_types"] = new JsonArray(JsonValue.Create(encoding));
+        var embeddingTypes = ReadEmbeddingTypes(payload["embedding_types"]);
+        if (embeddingTypes.Count == 0) embeddingTypes.Add("float");
+        if (encoding is not null)
+        {
+            if (!embeddingTypes.Contains(encoding, StringComparer.OrdinalIgnoreCase)) embeddingTypes.Add(encoding);
+            embeddingTypes.RemoveAll(value => !value.Equals(encoding, StringComparison.OrdinalIgnoreCase));
+        }
+        payload["embedding_types"] = new JsonArray(embeddingTypes.Select(JsonValue.Create).ToArray());
+        var selectedType = encoding ?? embeddingTypes[0];
         using var client = Client();
         var (body, upstream) = await NativeHttp.PostJsonAsync(client, "v2/embed", payload, Auth(), headers, Json, ct);
-        var vectors = Property(Property(body, "embeddings"), encoding);
+        var vectors = Property(Property(body, "embeddings"), selectedType);
         if (vectors.ValueKind != JsonValueKind.Array) throw new JsonException("Cohere returned no embedding vectors.");
         var data = Array(vectors).Select((vector, i) =>
         {
-            if (encoding == "float" && vector.ValueKind != JsonValueKind.Array || encoding == "base64" && vector.ValueKind != JsonValueKind.String)
+            if (selectedType == "base64" && vector.ValueKind != JsonValueKind.String
+                || selectedType != "base64" && vector.ValueKind != JsonValueKind.Array)
                 throw new JsonException("Cohere returned an invalid embedding vector.");
             return new OpenAIEmbeddingData { Index = i, Embedding = vector };
         }).ToArray();
@@ -64,6 +73,24 @@ internal sealed partial class CohereProvider : IEmbeddingMetadataProvider, IRera
         foreach (var section in new[] { "billed_units", "tokens" })
             if (Int(Property(meta, section), "input_tokens") is { } tokens) { count = tokens; break; }
         return (new() { Model = request.Model, Data = data, Usage = new() { PromptTokens = count, TotalTokens = count } }, body, upstream);
+    }
+
+    private static List<string> ReadEmbeddingTypes(JsonNode? value)
+    {
+        var supported = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "float", "int8", "uint8", "binary", "ubinary", "base64" };
+        if (value is null) return [];
+        if (value is not JsonArray list || list.Count == 0)
+            throw new ProviderRequestException("Cohere embedding_types must be a non-empty array.");
+        var result = new List<string>(list.Count);
+        foreach (var item in list)
+        {
+            if (item is not JsonValue scalar || !scalar.TryGetValue<string>(out var raw))
+                throw new ProviderRequestException("Cohere embedding_types entries must be strings.");
+            var type = raw.Trim().ToLowerInvariant();
+            if (!supported.Contains(type)) throw new ProviderRequestException($"Unsupported Cohere embedding type '{raw}'.");
+            if (!result.Contains(type, StringComparer.OrdinalIgnoreCase)) result.Add(type);
+        }
+        return result;
     }
 
     public async Task<RerankingResponse> RerankAsync(RerankingRequest request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
