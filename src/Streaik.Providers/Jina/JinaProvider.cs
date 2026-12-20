@@ -28,22 +28,38 @@ internal sealed class JinaProvider(IHttpClientFactory clients, IProviderCredenti
 
     public override async IAsyncEnumerable<Model> ListModelsAsync([EnumeratorCancellation] CancellationToken ct)
     {
-        await Task.CompletedTask;
-        ct.ThrowIfCancellationRequested();
-        yield return new() { Id = "jina-deepsearch-v1", Name = "jina-deepsearch-v1", OwnedBy = "Jina", Type = "model", Created = 1740787200 };
-        yield return new() { Id = "jina-ocr-v1", Name = "jina-ocr-v1", OwnedBy = "Jina", Type = "model" };
-        foreach (var id in new[] { "jina-reranker-v3.5", "jina-reranker-v3", "jina-reranker-m0", "jina-colbert-v2", "jina-reranker-v2-base-multilingual",
-            "jina-reranker-v1-tiny-en", "jina-reranker-v1-turbo-en", "jina-reranker-v1-base-en", "jina-colbert-v1-en" })
+        var seen = new HashSet<(string Id, string Type)>(StringComparer.OrdinalIgnoreCase);
+        foreach (var model in LegacyModels())
+            if (seen.Add((model.Id, model.Type)))
+                yield return model;
+
+        JsonElement root;
+        using var client = CreateClient(SearchClient);
+        try { root = await NativeHttp.GetAsync<JsonElement>(client, "models", ct: ct); }
+        catch (Exception error) when (!ct.IsCancellationRequested && error is HttpRequestException or JsonException)
+        { yield break; }
+
+        if (Property(root, "data") is not { ValueKind: JsonValueKind.Array } models) yield break;
+        foreach (var item in models.EnumerateArray())
         {
             ct.ThrowIfCancellationRequested();
-            yield return new() { Id = id, Name = id, OwnedBy = "Jina", Type = "reranking" };
-        }
-        foreach (var (id, context) in new[] { ("jina-embeddings-v3", 8192), ("jina-embeddings-v4", 32768), ("jina-clip-v2", 8192),
-            ("jina-embeddings-v5-omni-nano", 8192), ("jina-embeddings-v5-omni-small", 32768),
-            ("jina-embeddings-v5-text-nano", 8192), ("jina-embeddings-v5-text-small", 32768) })
-        {
-            ct.ThrowIfCancellationRequested();
-            yield return new() { Id = id, Name = id, OwnedBy = "Jina", Type = "embedding", ContextWindow = context };
+            if (String(item, "id") is not { Length: > 0 } id) continue;
+            var normalized = NormalizeModelId(id);
+            foreach (var type in ModelTypes(normalized))
+            {
+                if (!seen.Add((normalized, type))) continue;
+                var name = String(item, "name");
+                var context = Property(item, "context_length");
+                yield return new Model
+                {
+                    Id = normalized,
+                    Name = string.IsNullOrWhiteSpace(name) ? normalized : NormalizeModelName(name!),
+                    OwnedBy = String(item, "owned_by") ?? "Jina",
+                    Type = type,
+                    Description = String(item, "description"),
+                    ContextWindow = context.ValueKind == JsonValueKind.Number && context.TryGetInt32(out var count) ? count : null
+                };
+            }
         }
     }
 
@@ -136,4 +152,47 @@ internal sealed class JinaProvider(IHttpClientFactory clients, IProviderCredenti
 
     private static int? Int(JsonElement body, string name)
         => Property(body, name) is { ValueKind: JsonValueKind.Number } number && number.TryGetInt32(out var count) ? count : null;
+
+    private static IEnumerable<Model> LegacyModels()
+    {
+        yield return new() { Id = "jina-deepsearch-v1", Name = "jina-deepsearch-v1", OwnedBy = "Jina", Type = "model", Created = 1740787200 };
+        foreach (var id in new[] { "jina-ocr-v1", "jina-reranker-v3.5", "jina-reranker-v3", "jina-reranker-m0", "jina-colbert-v2",
+            "jina-reranker-v2-base-multilingual", "jina-reranker-v1-tiny-en", "jina-reranker-v1-turbo-en", "jina-reranker-v1-base-en", "jina-colbert-v1-en",
+            "jina-embeddings-v3", "jina-embeddings-v4", "jina-clip-v2", "jina-code-embeddings-0.5b", "jina-code-embeddings-1.5b",
+            "jina-embeddings-v5-omni-nano", "jina-embeddings-v5-omni-small", "jina-embeddings-v5.1-omni-nano", "jina-embeddings-v5.1-omni-small",
+            "jina-embeddings-v5-text-nano", "jina-embeddings-v5-text-small" })
+        {
+            var type = ModelTypes(id).FirstOrDefault();
+            if (type is null) continue;
+            yield return new() { Id = id, Name = id, OwnedBy = "Jina", Type = type, ContextWindow = LegacyContextWindow(id) };
+        }
+    }
+
+    private static int? LegacyContextWindow(string id) => id switch
+    {
+        "jina-reranker-v3.5" => 131072,
+        "jina-reranker-v3" => 134144,
+        "jina-reranker-m0" => 10240,
+        "jina-reranker-v2-base-multilingual" => 1024,
+        "jina-reranker-v1-tiny-en" or "jina-reranker-v1-turbo-en" or "jina-reranker-v1-base-en" or "jina-colbert-v2"
+            or "jina-colbert-v1-en" or "jina-embeddings-v3" or "jina-clip-v2" => 8192,
+        "jina-ocr-v1" or "jina-embeddings-v4" or "jina-code-embeddings-0.5b" or "jina-code-embeddings-1.5b"
+            or "jina-embeddings-v5-omni-small" or "jina-embeddings-v5-text-small" or "jina-embeddings-v5.1-omni-small" => 32768,
+        "jina-embeddings-v5-omni-nano" or "jina-embeddings-v5-text-nano" or "jina-embeddings-v5.1-omni-nano" => 8192,
+        _ => null
+    };
+
+    private static IEnumerable<string> ModelTypes(string id)
+    {
+        if (id.StartsWith("jina-reranker", StringComparison.OrdinalIgnoreCase) || id.StartsWith("jina-colbert", StringComparison.OrdinalIgnoreCase))
+            return ["reranking"];
+        if (id.Contains("embedding", StringComparison.OrdinalIgnoreCase) || id.StartsWith("jina-clip", StringComparison.OrdinalIgnoreCase))
+            return ["embedding"];
+        if (id is "jina-deepsearch-v1" or "jina-ocr-v1") return ["model"];
+        return [];
+    }
+
+    private static string NormalizeModelId(string id) => id.StartsWith("jina-ai/", StringComparison.OrdinalIgnoreCase) ? id["jina-ai/".Length..] : id;
+    private static string NormalizeModelName(string name) => name.StartsWith("jina-ai/", StringComparison.OrdinalIgnoreCase)
+        ? name["jina-ai/".Length..] : name;
 }
