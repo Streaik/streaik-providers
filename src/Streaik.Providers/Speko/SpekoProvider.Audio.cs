@@ -10,7 +10,6 @@ namespace Streaik.Providers.Speko;
 internal sealed partial class SpekoProvider : INativeAudioSpeechProvider, IStreamingSpeechProvider, IChatAudioRoutingProvider,
     ITranscriptionProvider, IStreamingTranscriptionProvider
 {
-    private static readonly string[] TtsFields = ["intent", "voice", "speed", "workload", "providerOptions", "delivery", "constraints", "sampleRate", "instructions"];
     private static readonly HashSet<string> SpeechReserved = new(StringComparer.OrdinalIgnoreCase) { "model", "text", "input", "stream", "stream_format", "response_format" };
     private static readonly string[] SttFields = ["keywords", "workload", "diarization", "speakersExpected", "smartFormat", "fillerWords", "profanityFilter", "wordTimestamps"];
     private static readonly HashSet<string> TranscriptionReserved = new(StringComparer.OrdinalIgnoreCase) { "model", "audio", "file" };
@@ -34,16 +33,18 @@ internal sealed partial class SpekoProvider : INativeAudioSpeechProvider, IStrea
     private async Task<HttpResponseMessage> SynthesizeAsync(AudioSpeechRequest request, IReadOnlyDictionary<string, string> headers, bool native, CancellationToken ct)
     {
         if (!IsSpeechModel(request.Model)) throw new ProviderRequestException("Unknown Speko speech model.", 404);
-        var raw = NativeMediaOptions.Read(Id, request.AdditionalProperties, SpeechReserved, legacyMetadata: true);
-        var body = raw.Where(pair => TtsFields.Contains(pair.Key, StringComparer.Ordinal)).ToDictionary();
+        var body = NativeMediaOptions.Read(Id, request.AdditionalProperties, SpeechReserved, legacyMetadata: true);
         var extra = request.AdditionalProperties;
         var providerOptions = extra?.GetValueOrDefault("providerOptions") ?? default;
         var scoped = extra?.GetValueOrDefault(Id) ?? default;
-        if (scoped.ValueKind != JsonValueKind.Object) scoped = Property(providerOptions, Id);
-        if (Property(scoped, "providerOptions") is { ValueKind: JsonValueKind.Object } ttsOptions) body["providerOptions"] = ttsOptions;
+        var ttsOptions = Property(Property(providerOptions, Id), "providerOptions");
+        if (ttsOptions.ValueKind == JsonValueKind.Undefined) ttsOptions = Property(scoped, "providerOptions");
+        if (ttsOptions.ValueKind == JsonValueKind.Undefined)
+            ttsOptions = Property(Property(extra?.GetValueOrDefault("providerMetadata") ?? default, Id), "providerOptions");
+        if (ttsOptions.ValueKind != JsonValueKind.Undefined) body["providerOptions"] = ttsOptions;
         else if (providerOptions.ValueKind == JsonValueKind.Object && Property(providerOptions, Id).ValueKind == JsonValueKind.Undefined)
             body["providerOptions"] = providerOptions;
-        var language = raw.GetValueOrDefault("language");
+        body.Remove("language", out var language);
         body["intent"] = RequireIntent(body.GetValueOrDefault("intent"), language.ValueKind == JsonValueKind.String ? language.GetString() : null);
         NativeMediaOptions.Set(body, "text", request.Input);
         var selection = request.Model.Split('/', 2);
