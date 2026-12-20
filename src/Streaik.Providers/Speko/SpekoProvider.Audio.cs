@@ -11,7 +11,8 @@ internal sealed partial class SpekoProvider : INativeAudioSpeechProvider, IStrea
     ITranscriptionProvider, IStreamingTranscriptionProvider
 {
     private static readonly HashSet<string> SpeechReserved = new(StringComparer.OrdinalIgnoreCase) { "model", "text", "input", "stream", "stream_format", "response_format" };
-    private static readonly string[] SttFields = ["keywords", "workload", "diarization", "speakersExpected", "smartFormat", "fillerWords", "profanityFilter", "wordTimestamps"];
+    private static readonly string[] SttFields = ["keywords", "language", "workload", "diarization", "speakersExpected", "smartFormat", "fillerWords",
+        "profanityFilter", "wordTimestamps"];
     private static readonly HashSet<string> TranscriptionReserved = new(StringComparer.OrdinalIgnoreCase) { "model", "audio", "file" };
 
     public bool IsSpeechModel(string model) => model == Speech || model.Split(':', 2) is [{ Length: > 0 }, { Length: > 0 }];
@@ -153,6 +154,15 @@ internal sealed partial class SpekoProvider : INativeAudioSpeechProvider, IStrea
             ?? throw new ProviderRequestException("Speko sttOptions must be an object.") : new Dictionary<string, JsonElement>();
         foreach (var name in SttFields)
             if (native.TryGetValue(name, out var value)) stt[name] = value;
+        if (!stt.ContainsKey("providerOptions"))
+        {
+            var providerOptions = options?.GetValueOrDefault("providerOptions") ?? default;
+            var scoped = options?.GetValueOrDefault(Id) ?? default;
+            if (scoped.ValueKind != JsonValueKind.Object) scoped = Property(providerOptions, Id);
+            if (Property(scoped, "providerOptions") is { ValueKind: JsonValueKind.Object } sttOptions) stt["providerOptions"] = sttOptions;
+            else if (providerOptions.ValueKind == JsonValueKind.Object && Property(providerOptions, Id).ValueKind == JsonValueKind.Undefined)
+                stt["providerOptions"] = providerOptions;
+        }
         var intent = RequireIntent(native.GetValueOrDefault("intent"), language);
         using var client = clients.CreateClient(Id);
         using var message = new HttpRequestMessage(HttpMethod.Post, "transcribe") { Content = new StreamContent(audio) };
