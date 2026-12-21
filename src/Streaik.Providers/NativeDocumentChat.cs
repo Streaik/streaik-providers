@@ -10,10 +10,10 @@ internal static class NativeDocumentChat
         .LastOrDefault(message => message.Role == "user")?.Content
         ?? throw new ProviderRequestException("A user message is required.", 422);
 
-    internal static Document[] Read(ChatCompletionOptions request, bool allowUrl)
+    internal static Document[] Read(ChatCompletionOptions request, bool allowUrl, bool providerValidatesUrl = false)
     {
         var files = (LatestUser(request).Parts ?? []).Where(part => part is ChatMessageFilePart or ChatMessageImagePart)
-            .Select((part, index) => ReadFile(part, index, allowUrl)).ToArray();
+            .Select((part, index) => ReadFile(part, index, allowUrl, providerValidatesUrl)).ToArray();
         if (files.Length == 0) throw new ProviderRequestException("OCR requires a document or image in the latest user message.", 422);
         return files;
     }
@@ -21,7 +21,7 @@ internal static class NativeDocumentChat
     internal static Dictionary<string, JsonElement> Options(ChatCompletionOptions request, string provider, string[] controlled,
         string? nativeFieldAlsoUsedByChat = null)
     {
-        var reserved = MediaHttp.Json.GetTypeInfo(typeof(ChatCompletionOptions)).Properties.Where(property => !property.IsExtensionData)
+        var reserved = JsonSerializerOptions.Web.GetTypeInfo(typeof(ChatCompletionOptions)).Properties.Where(property => !property.IsExtensionData)
             .Select(property => property.Name).Concat(controlled).ToHashSet(StringComparer.OrdinalIgnoreCase);
         if (nativeFieldAlsoUsedByChat is not null) reserved.Remove(nativeFieldAlsoUsedByChat);
         reserved.UnionWith(["input", "store", "background", "conversation", "previous_response_id"]);
@@ -34,7 +34,7 @@ internal static class NativeDocumentChat
         return fields;
     }
 
-    private static Document ReadFile(ChatMessageContentPart part, int index, bool allowUrl)
+    private static Document ReadFile(ChatMessageContentPart part, int index, bool allowUrl, bool providerValidatesUrl)
     {
         var (value, filename) = part switch
         {
@@ -45,8 +45,12 @@ internal static class NativeDocumentChat
         filename ??= $"document-{index + 1}";
         if (Uri.TryCreate(value, UriKind.Absolute, out var url) && url.Scheme is "http" or "https")
         {
-            if (!allowUrl || url.Scheme != "https" || url.Port != 443 || url.UserInfo.Length != 0)
-                throw new ProviderRequestException(allowUrl ? "OCR document URLs must use HTTPS on port 443." : "OCR requires inline document data.", 422);
+            if (!allowUrl)
+                throw new ProviderRequestException("OCR requires inline document data.", 422);
+            if (url.UserInfo.Length != 0 || providerValidatesUrl && !url.IsWellFormedOriginalString())
+                throw new ProviderRequestException("OCR requires a document URL without embedded credentials.", 422);
+            if (!providerValidatesUrl && (url.Scheme != "https" || url.Port != 443))
+                throw new ProviderRequestException("OCR document URLs must use HTTPS on port 443.", 422);
             return new(filename, null, value, null);
         }
         var fileData = value.StartsWith("data:", StringComparison.OrdinalIgnoreCase) ? EmbeddedAttachment.FromDataUrl(value, filename)
