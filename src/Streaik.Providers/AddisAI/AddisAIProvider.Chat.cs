@@ -9,6 +9,9 @@ internal sealed partial class AddisAIProvider
 {
     private static bool HasAttachments(ChatCompletionOptions request) => request.Messages.Any(m => m.Content.Parts?.Any(IsAttachment) == true);
     private static bool IsAttachment(ChatMessageContentPart part) => part is ChatMessageImagePart or ChatMessageInputAudioPart or ChatMessageFilePart;
+    private static bool HasTools(ChatCompletionOptions request) => request.Tools?.Any() == true ||
+        Options(request.AdditionalProperties, ChatControls).GetValueOrDefault("tools") is JsonElement { ValueKind: JsonValueKind.Array } tools
+        && tools.GetArrayLength() > 0;
 
     private async Task<HttpResponseMessage> SendChatAsync(HttpClient client, ChatCompletionOptions request,
         IReadOnlyDictionary<string, string> headers, bool stream, CancellationToken ct)
@@ -32,7 +35,13 @@ internal sealed partial class AddisAIProvider
         var prompt = ChatMessageContentExtensions.ToText(user.Content);
         if (!string.IsNullOrWhiteSpace(prompt)) payload["prompt"] = prompt;
 
-        if (!payload.ContainsKey("conversation_history"))
+        if (payload.TryGetValue("conversation_history", out var nativeHistory))
+        {
+            if (nativeHistory is not JsonElement { ValueKind: JsonValueKind.Array })
+                throw new ProviderRequestException("AddisAI native conversation_history must be an array.", 422);
+            // This history belongs to the caller. Do not normalize its tool calls, arguments, or opaque state.
+        }
+        else
         {
             if (messages.Any(m => m.Role == "tool" || m.ToolCalls?.Any() == true))
                 throw new ProviderRequestException("AddisAI tool replay requires native conversation_history with the original tool state.", 422);

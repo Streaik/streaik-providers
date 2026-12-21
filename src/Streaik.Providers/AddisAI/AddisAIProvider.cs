@@ -127,7 +127,7 @@ internal sealed partial class AddisAIProvider(IHttpClientFactory clients, IProvi
     public async IAsyncEnumerable<ChatCompletionUpdate> StreamChatAsync(ChatCompletionOptions request, IReadOnlyDictionary<string, string> headers,
         [EnumeratorCancellation] CancellationToken ct)
     {
-        if (request.Model.Equals(ChatModel, StringComparison.OrdinalIgnoreCase) && request.Tools?.Any() != true
+        if (request.Model.Equals(ChatModel, StringComparison.OrdinalIgnoreCase) && !HasTools(request)
             && !HasAttachments(request))
         {
             await foreach (var update in StreamNativeChatAsync(request, headers, ct)) yield return update;
