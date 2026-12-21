@@ -199,10 +199,10 @@ internal sealed class IdeogramProvider(IHttpClientFactory clients, IProviderCred
                 AddInline(form, field, reference.ImageUrl);
             }
             if ((v3Edit || preciseEdit45) && maskUpload is { } file) AddFile(form, "mask", file);
-            else if ((v3Edit || preciseEdit45) && maskReference is { } inline)
+            else if ((v3Edit || preciseEdit45) && maskReference is { } inlineItem)
             {
-                if (inline.FileId is not null) throw new ProviderRequestException("Ideogram requires uploaded or inline mask image data, not a file ID.");
-                AddInline(form, "mask", inline.ImageUrl);
+                if (inlineItem.FileId is not null) throw new ProviderRequestException("Ideogram requires uploaded or inline mask image data, not a file ID.");
+                AddInline(form, "mask", inlineItem.ImageUrl);
             }
         }
 
@@ -289,7 +289,10 @@ internal sealed class IdeogramProvider(IHttpClientFactory clients, IProviderCred
             var mime = response.Content.Headers.ContentType?.MediaType;
             var actual = mime switch
             {
-                "image/png" => "png", "image/jpeg" => "jpeg", "image/webp" => "webp", "image/gif" => "gif",
+                "image/png" => "png",
+                "image/jpeg" => "jpeg",
+                "image/webp" => "webp",
+                "image/gif" => "gif",
                 null or "application/octet-stream" => Path.GetExtension(asset.AbsolutePath).ToLowerInvariant() switch
                 { ".jpg" or ".jpeg" => "jpeg", ".webp" => "webp", ".gif" => "gif", _ => "png" },
                 _ => throw new JsonException("Ideogram returned an unsupported image type.")
@@ -306,8 +309,15 @@ internal sealed class IdeogramProvider(IHttpClientFactory clients, IProviderCred
         };
         if (warnings.Count > 0) extensions["warnings"] = JsonSerializer.SerializeToElement(warnings, Json);
         var created = Property(body, "created");
-        return new() { Created = created.ValueKind == JsonValueKind.Number && created.TryGetInt64(out var timestamp)
-                ? timestamp : DateTimeOffset.UtcNow.ToUnixTimeSeconds(), Data = images, OutputFormat = format, Size = size, AdditionalProperties = extensions };
+        return new()
+        {
+            Created = created.ValueKind == JsonValueKind.Number && created.TryGetInt64(out var timestamp)
+                ? timestamp : DateTimeOffset.UtcNow.ToUnixTimeSeconds(),
+            Data = images,
+            OutputFormat = format,
+            Size = size,
+            AdditionalProperties = extensions
+        };
     }
 
     private static JsonNode? SafeMetadata(JsonElement value) => value.ValueKind switch
