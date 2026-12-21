@@ -3,6 +3,7 @@
   <ItemGroup>
     <EmbeddedResource Include="Echo/EchoFixture.webm" />
     <InternalsVisibleTo Include="Streaik.Gateway" />
+    <PackageReference Include="AWSSDK.S3" Version="4.1.100.2" />
     <PackageReference Include="Microsoft.Extensions.Http" Version="11.0.1" />
     <PackageReference Include="MessagePack" Version="4.1.1" />
     <ProjectReference Include="../../../streaik-catalog/src/Streaik.Catalog/Streaik.Catalog.csproj" />

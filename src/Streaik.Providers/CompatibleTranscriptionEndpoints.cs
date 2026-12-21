@@ -15,7 +15,8 @@ internal sealed class CompatibleTranscriptionEndpoints(IHttpClientFactory client
     string? batchResponseFormat = "verbose_json", string? translationPath = null, bool parseSubRip = false, bool sanitizeResponseMetadata = false,
     bool encodeNestedMultipart = false, bool translationSupportsStreaming = false, string? booleanQueryField = null, bool acceptPlainText = false,
     bool legacyMetadata = false, Func<JsonElement, string?>? detectedLanguage = null, bool? bracketBatchArrays = null,
-    bool acceptSubtitles = false, Func<JsonElement, string?>? transcriptText = null)
+    bool acceptSubtitles = false, Func<JsonElement, string?>? transcriptText = null,
+    Action<Dictionary<string, JsonElement>>? prepareFields = null)
 {
     private const int MaxAudioBytes = 25 * 1024 * 1024;
     private static readonly HashSet<string> Controls = new(StringComparer.OrdinalIgnoreCase) { "model", "file", "stream" };
@@ -52,7 +53,7 @@ internal sealed class CompatibleTranscriptionEndpoints(IHttpClientFactory client
             var mime = upstream.Content.Headers.ContentType?.MediaType;
             var subtitles = parseSubRip && (request["response_format"] == "srt" || mime == "application/x-subrip");
             var text = subtitles ? ReadSubRip(await upstream.Content.ReadAsStringAsync(ct)).Text
-                : mime == "text/plain" ? await upstream.Content.ReadAsStringAsync(ct)
+                : mime == "text/plain" || acceptSubtitles && IsTextFormat(fields) ? await upstream.Content.ReadAsStringAsync(ct)
                 : TranscriptText(await NativeHttp.ReadAsync<JsonElement>(upstream, Json, ct));
             var delta = text.Length > 0 ? Event(new OpenAITranscriptionTextDelta { Delta = text }) : "";
             return new(HttpStatusCode.OK) { Content = new StringContent(delta + Event(new OpenAITranscriptionTextDone { Text = text }), Encoding.UTF8, "text/event-stream") };
@@ -115,8 +116,10 @@ internal sealed class CompatibleTranscriptionEndpoints(IHttpClientFactory client
 
         var emulate = emulateStreaming || IsBatchOnly(request.Model);
         var (endpoint, upstreamModel) = Route(request.Model);
-        using var form = Form(upstreamModel, NativeMediaOptions.ReadScoped(id, request.ProviderOptions, Controls), stream: !emulate,
-            defaultFormat: emulate ? batchResponseFormat : null, bracketArrays: includeResponseMetadata);
+        var fields = NativeMediaOptions.ReadScoped(id, request.ProviderOptions, Controls);
+        using var form = Form(upstreamModel, fields, stream: !emulate,
+            defaultFormat: emulate ? batchResponseFormat : null,
+            bracketArrays: emulate ? bracketBatchArrays ?? includeResponseMetadata : includeResponseMetadata);
         AddFile(form, "file", new MemoryStream(bytes, writable: false), mime, $"audio.{ext}");
         using var response = await SendAsync(endpoint, form, headers, ct);
         yield return new TranscriptionStreamStartPart();
@@ -124,12 +127,16 @@ internal sealed class CompatibleTranscriptionEndpoints(IHttpClientFactory client
             Headers = includeResponseMetadata ? NativeHttp.SafeResponseMetadataHeaders(response) : null };
         if (emulate)
         {
-            var body = await NativeHttp.ReadAsync<JsonElement>(response, Json, ct);
-            var text = TranscriptText(body);
+            var plain = acceptSubtitles && IsTextFormat(fields);
+            var body = plain ? JsonSerializer.SerializeToElement(await response.Content.ReadAsStringAsync(ct))
+                : await NativeHttp.ReadAsync<JsonElement>(response, Json, ct);
+            var text = plain ? body.GetString()! : TranscriptText(body);
             var metadata = SafeMetadata(body);
             if (request.IncludeRawChunks == true) yield return new TranscriptionRawPart { RawValue = metadata };
             if (text.Length > 0) yield return new TranscriptionDeltaPart { Delta = text };
-            yield return new TranscriptionFinishPart { Text = text, ProviderMetadata = NativeMediaOptions.Metadata(id, metadata) };
+            yield return new TranscriptionFinishPart { Text = text, ProviderMetadata = NativeMediaOptions.Metadata(id, metadata),
+                Segments = prepareFields is null ? null : Array(Property(body, "segments")).Select(part => new TranscriptionSegment
+                { Text = String(part, "text") ?? "", StartSecond = Number(part, "start") ?? 0, EndSecond = Number(part, "end") ?? 0 }).ToArray() };
             yield break;
         }
         await foreach (var part in NativeHttp.ReadSseAsync<JsonElement>(response, Json, part => String(part, "type") is "transcript.text.done" or "error", ct))
@@ -171,6 +178,9 @@ internal sealed class CompatibleTranscriptionEndpoints(IHttpClientFactory client
         return endpoint + $"?{booleanQueryField}={(flag ? "true" : "false")}";
     }
 
+    private static bool IsTextFormat(Dictionary<string, JsonElement> fields)
+        => fields.GetValueOrDefault("response_format") is { ValueKind: JsonValueKind.String } format && format.GetString() is "text" or "srt" or "vtt";
+
     private MultipartFormDataContent Form(string model, Dictionary<string, JsonElement> fields, bool stream,
         string? defaultFormat = null, bool bracketArrays = false)
     {
@@ -181,6 +191,7 @@ internal sealed class CompatibleTranscriptionEndpoints(IHttpClientFactory client
             if (stream) form.Add(new StringContent("true"), "stream");
             if (fields.Remove("responseFormat", out var format)) fields.TryAdd("response_format", format);
             if (fields.Remove("timestampGranularities", out var granularities)) fields.TryAdd("timestamp_granularities", granularities);
+            prepareFields?.Invoke(fields);
             if (defaultFormat is not null && (fields.ContainsKey("timestamp_granularities") || fields.ContainsKey("timestamp_granularities[]")))
                 fields["response_format"] = JsonSerializer.SerializeToElement("verbose_json");
             if (defaultFormat is not null) fields.TryAdd("response_format", JsonSerializer.SerializeToElement(defaultFormat));
