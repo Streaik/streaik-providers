@@ -16,7 +16,7 @@ internal sealed class CompatibleTranscriptionEndpoints(IHttpClientFactory client
     bool encodeNestedMultipart = false, bool translationSupportsStreaming = false, string? booleanQueryField = null, bool acceptPlainText = false,
     bool legacyMetadata = false, Func<JsonElement, string?>? detectedLanguage = null, bool? bracketBatchArrays = null,
     bool acceptSubtitles = false, Func<JsonElement, string?>? transcriptText = null,
-    Action<Dictionary<string, JsonElement>>? prepareFields = null)
+    Action<Dictionary<string, JsonElement>>? prepareFields = null, bool allowFileUrl = false)
 {
     private const int MaxAudioBytes = 25 * 1024 * 1024;
     private static readonly HashSet<string> Controls = new(StringComparer.OrdinalIgnoreCase) { "model", "file", "stream" };
@@ -37,14 +37,18 @@ internal sealed class CompatibleTranscriptionEndpoints(IHttpClientFactory client
             else options[name] = JsonSerializer.SerializeToElement(values.ToString());
         }
 
-        var file = request.Files.GetFile("file") ?? throw new ProviderRequestException("'file' is required.");
         var stream = request["stream"] == "true";
         var emulate = stream && (emulateStreaming || IsBatchOnly(model));
         var (endpoint, upstreamModel) = Route(model);
         var fields = NativeMediaOptions.Read(id, options, Controls, legacyMetadata);
+        var file = request.Files.GetFile("file");
+        var hasUrl = HasFileUrl(fields);
+        if (!hasUrl && file is null) throw new ProviderRequestException("'file' is required.");
+        if (allowFileUrl && (request.Files.Count > 1 || !hasUrl && file!.Length == 0))
+            throw new ProviderRequestException("Expected one nonempty audio file.");
         endpoint = ApplyQuery(endpoint, fields, queryValue);
         using var form = Form(upstreamModel, fields, stream: stream && !emulate, bracketArrays: bracketArrays);
-        AddFile(form, "file", file);
+        if (!hasUrl) AddFile(form, "file", file!);
         var upstream = await SendAsync(endpoint, form, headers, ct);
         if (!emulate) return upstream;
 
@@ -70,7 +74,7 @@ internal sealed class CompatibleTranscriptionEndpoints(IHttpClientFactory client
         var (endpoint, upstreamModel) = Route(model);
         endpoint = ApplyQuery(endpoint, fields);
         using var form = Form(upstreamModel, fields, stream: false, defaultFormat: batchResponseFormat, bracketArrays: bracketBatchArrays ?? includeResponseMetadata);
-        AddFile(form, "file", audio, mediaType, fileName);
+        if (!HasFileUrl(fields)) AddFile(form, "file", audio, mediaType, fileName);
         using var response = await SendAsync(endpoint, form, headers, ct);
         if (parseSubRip && fields.TryGetValue("response_format", out var format) && format.ValueKind == JsonValueKind.String && format.GetString() == "srt")
         {
@@ -162,6 +166,15 @@ internal sealed class CompatibleTranscriptionEndpoints(IHttpClientFactory client
 
     private JsonElement SafeMetadata(JsonElement body)
         => sanitizeResponseMetadata ? NativeMediaOptions.SafeResult(body, RequiredKey(credentials, id)) : body;
+
+    private bool HasFileUrl(Dictionary<string, JsonElement> fields)
+    {
+        if (!allowFileUrl || !fields.TryGetValue("file_url", out var url) || url.ValueKind == JsonValueKind.Null) return false;
+        if (url.ValueKind != JsonValueKind.String || !Uri.TryCreate(url.GetString(), UriKind.Absolute, out var uri)
+            || uri.Scheme is not ("http" or "https") || uri.UserInfo.Length != 0)
+            throw new ProviderRequestException("'file_url' must be an HTTP(S) URL.");
+        return true;
+    }
 
     private async Task<HttpResponseMessage> SendAsync(string endpoint, MultipartFormDataContent form, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
     {
