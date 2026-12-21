@@ -12,6 +12,7 @@ public static class AddisAIProviderRegistration
     public static IServiceCollection AddAddisAI(this IServiceCollection services)
     {
         ProviderServiceCollectionExtensions.AddClient(services, AddisAIProvider.Id, "https://api.addisassistant.com/api/");
+        PublicMediaDelivery.AddClient(services, AddisAIProvider.Assets);
         return services.AddProvider<AddisAIProvider>(AddisAIProvider.Id);
     }
 }
@@ -23,16 +24,16 @@ internal sealed partial class AddisAIProvider(IHttpClientFactory clients, IProvi
     private const string ChatModel = "addis-1-alef";
     private static readonly Dictionary<string, string> Languages = new(StringComparer.OrdinalIgnoreCase)
     {
-        ["am"] = "Amharic", ["om"] = "Afan Oromo", ["en"] = "English", ["ti"] = "Tigrinya"
+        ["am"] = "Amharic", ["om"] = "Afaan Oromo", ["en"] = "English", ["ti"] = "Tigrinya"
     };
     private static readonly HashSet<string> ChatControls = new(StringComparer.OrdinalIgnoreCase)
     {
-        "model", "messages", "input", "prompt", "conversation_history", "target_language", "stream", "stream_options",
+        "model", "messages", "input", "prompt", "stream", "stream_options",
         "temperature", "top_p", "max_tokens", "max_completion_tokens", "store", "background", "previous_response_id", "conversation"
     };
     private static readonly HashSet<string> TranslationControls = new(ChatControls, StringComparer.OrdinalIgnoreCase)
     {
-        "text", "source_language", "generation_config"
+        "text", "source_language", "target_language", "conversation_history", "generation_config"
     };
     private static readonly HashSet<string> BufferedControls = new(StringComparer.OrdinalIgnoreCase) { "stream", "stream_options" };
 
@@ -42,18 +43,19 @@ internal sealed partial class AddisAIProvider(IHttpClientFactory clients, IProvi
         await Task.CompletedTask;
         ct.ThrowIfCancellationRequested();
         yield return Model(ChatModel, "Addis 1 Alef", "language");
-        foreach (var key in new[] { "am", "om" })
+        foreach (var key in DefaultVoices.Keys)
         {
             ct.ThrowIfCancellationRequested();
-            yield return Model($"tts/{key}", $"AddisAI Text to Speech ({Languages[key]})", "speech");
-            yield return Model($"stt/{key}", $"AddisAI Speech to Text ({Languages[key]})", "transcription");
+            yield return Model($"tts/{key}", $"Addis Voices 2 ({SpeechLanguages[key]})", "speech", ["realtime"]);
         }
+        foreach (var (key, name) in SpeechLanguages)
+            yield return Model($"stt/{key}", $"Addis Scribe ({name})", "transcription", ["realtime"]);
         foreach (var (source, sourceName) in Languages)
             foreach (var (target, targetName) in Languages)
             {
                 ct.ThrowIfCancellationRequested();
                 if (source != target)
-                    yield return Model($"translate/{source}/{target}", $"AddisAI Translate {sourceName} to {targetName}", "language", ["translate", source, target]);
+                    yield return Model($"translate/{source}/{target}", $"AddisAI Translate {sourceName} to {targetName}", "language", ["translate"]);
             }
 
         static Model Model(string model, string name, string type, string[]? tags = null)
@@ -62,7 +64,13 @@ internal sealed partial class AddisAIProvider(IHttpClientFactory clients, IProvi
 
     public async Task<ChatCompletion> CompleteChatAsync(ChatCompletionOptions request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
     {
-        if (request.Tools?.Any() == true) throw new ProviderRequestException("AddisAI does not support chat tools.");
+        if (request.Model.Equals(ChatModel, StringComparison.OrdinalIgnoreCase))
+        {
+            using var chatClient = clients.CreateClient(Id);
+            using var response = await SendChatAsync(chatClient, request, headers, false, ct);
+            return ParseChat(request.Model, await NativeHttp.ReadAsync<JsonElement>(response, Json, ct));
+        }
+        if (request.Tools?.Any() == true) throw new ProviderRequestException("AddisAI translation does not support tools.");
         var messages = request.Messages.Select(message => (message.Role, Text: ChatMessageContentExtensions.ToText(message.Content)))
             .Where(message => !string.IsNullOrWhiteSpace(message.Text)).ToList();
         var model = request.Model.ToLowerInvariant();
@@ -103,36 +111,7 @@ internal sealed partial class AddisAIProvider(IHttpClientFactory clients, IProvi
             raw = responses.Count == 1 ? responses[0] : JsonSerializer.SerializeToElement(new { responses }, Json);
             text = string.Join('\n', translations);
         }
-        else
-        {
-            if (model != ChatModel) throw new ProviderRequestException("Unsupported AddisAI chat model.", 422);
-            var lastUser = messages.FindLastIndex(message => string.Equals(message.Role, "user", StringComparison.OrdinalIgnoreCase));
-            if (lastUser < 0) throw new ProviderRequestException("AddisAI chat requires a user text message.");
-            var payload = Options(request.AdditionalProperties, ChatControls);
-            Dictionary<string, object?> config = new(StringComparer.Ordinal);
-            if (payload.Remove("generation_config", out var value))
-            {
-                if (value is not JsonElement { ValueKind: JsonValueKind.Object } supplied)
-                    throw new ProviderRequestException("AddisAI generation_config must be an object.");
-                config = Options(supplied.EnumerateObject().ToDictionary(field => field.Name, field => field.Value), BufferedControls);
-            }
-            if (request.Temperature is { } temperature) config["temperature"] = temperature;
-            if ((request.MaxCompletionTokens ?? request.MaxTokens) is { } max) config["maxOutputTokens"] = max;
-            if (request.TopP is { } topP) config["topP"] = topP;
-            config["stream"] = false;
-            payload["prompt"] = messages[lastUser].Text;
-            payload["target_language"] = "am";
-            payload["conversation_history"] = messages.Take(lastUser).Select(message => new
-            {
-                role = string.Equals(message.Role, "assistant", StringComparison.OrdinalIgnoreCase) ? "assistant" : "user",
-                content = message.Text
-            }).ToArray();
-            payload["generation_config"] = config;
-            raw = await PostAsync(client, "v1/chat_generate", payload, key, headers, ct);
-            text = RequiredText(raw, "response_text");
-            usage = Usage(raw);
-            finish = String(raw, "finish_reason") switch { "length" or "MAX_TOKENS" => "length", "content_filter" or "SAFETY" => "content_filter", _ => "stop" };
-        }
+        else throw new ProviderRequestException("Unsupported AddisAI chat model.", 422);
 
         return new()
         {
@@ -148,13 +127,24 @@ internal sealed partial class AddisAIProvider(IHttpClientFactory clients, IProvi
     public async IAsyncEnumerable<ChatCompletionUpdate> StreamChatAsync(ChatCompletionOptions request, IReadOnlyDictionary<string, string> headers,
         [EnumeratorCancellation] CancellationToken ct)
     {
-        // AddisAI returns one JSON result, even when the client requests an SSE response.
+        if (request.Model.Equals(ChatModel, StringComparison.OrdinalIgnoreCase) && request.Tools?.Any() != true
+            && !HasAttachments(request))
+        {
+            await foreach (var update in StreamNativeChatAsync(request, headers, ct)) yield return update;
+            yield break;
+        }
+        // AddisAI handles tools, uploads, and translation on buffered endpoints.
         var result = await CompleteChatAsync(request, headers, ct);
         var choice = result.Choices.Single();
         yield return new()
         {
             Id = result.Id, Created = result.Created, Model = result.Model,
-            Choices = [new() { Delta = new() { Role = "assistant", Content = choice.Message.Content } }]
+            Choices = [new() { Delta = new() { Role = "assistant", Content = choice.Message.Content,
+                ToolCalls = choice.Message.ToolCalls?.OfType<ChatCompletionMessageToolCall>().Select((tool, i) => new ChatCompletionToolCallChunk
+                {
+                    Index = i, Id = tool.Id, Type = tool.Type, Function = new() { Name = tool.Function.Name, Arguments = tool.Function.Arguments },
+                    AdditionalProperties = tool.AdditionalProperties
+                }) } }]
         };
         ct.ThrowIfCancellationRequested();
         yield return new()
