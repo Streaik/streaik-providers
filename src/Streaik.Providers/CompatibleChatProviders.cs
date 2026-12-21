@@ -565,6 +565,7 @@ internal abstract class CompatibleChatProvider(IHttpClientFactory clients, IProv
     protected string ApiKey() => RequiredKey(credentials, id);
     protected string? ConfiguredApiKey() => credentials.GetApiKey(id);
     protected string ProviderId => id;
+    protected string? OptionalApiKey() => credentials.GetApiKey(id);
     protected string CompatiblePath(string endpoint) => chatPrefix + endpoint;
     protected virtual string ChatEndpointPath => CompatiblePath("chat/completions");
     protected virtual string ChatEndpointFor(string model) => ChatEndpointPath;

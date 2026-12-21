@@ -37,8 +37,7 @@ internal abstract class CompatibleChatEmbeddingProvider(IHttpClientFactory clien
         OpenAIEmbeddingRequest request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
     {
         using var client = CreateClient();
-        var (body, upstream) = await NativeHttp.PostJsonAsync(client, CompatiblePath("embeddings"), EmbeddingPayload(request),
-            ChatAuth(), headers, Json, ct);
+        var (body, upstream) = await SendEmbeddingAsync(client, EmbeddingPayload(request), headers, ct);
         if (Property(body, "data").ValueKind != JsonValueKind.Array) throw new JsonException($"Missing {ProviderId} embeddings.");
         var result = body.Deserialize<OpenAIEmbeddingResponse>(Json) ?? throw new JsonException($"Missing {ProviderId} embedding response.");
         result.Model = String(body, "model") ?? request.Model;
@@ -47,6 +46,10 @@ internal abstract class CompatibleChatEmbeddingProvider(IHttpClientFactory clien
 
     protected virtual Dictionary<string, JsonElement> EmbeddingPayload(OpenAIEmbeddingRequest request)
         => NativeOptionsPayload.Build(request, ProviderId, Json);
+
+    protected virtual Task<(JsonElement Body, Dictionary<string, string?> Headers)> SendEmbeddingAsync(HttpClient client,
+        Dictionary<string, JsonElement> body, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
+        => NativeHttp.PostJsonAsync(client, CompatiblePath("embeddings"), body, ChatAuth(), headers, Json, ct);
 
     protected virtual JsonElement EmbeddingMetadataBody(JsonElement body) => body;
 
