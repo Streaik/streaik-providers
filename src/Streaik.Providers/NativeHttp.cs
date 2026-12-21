@@ -88,16 +88,24 @@ internal static class NativeHttp
     internal static async IAsyncEnumerable<(string? Event, string Data)> ReadNamedSseAsync(HttpResponseMessage response,
         [EnumeratorCancellation] CancellationToken ct)
     {
+        await foreach (var frame in ReadSseFramesAsync(response, ct)) yield return (frame.Event, frame.Data);
+    }
+
+    internal static async IAsyncEnumerable<(string? Event, string? Id, string Data)> ReadSseFramesAsync(HttpResponseMessage response,
+        [EnumeratorCancellation] CancellationToken ct, bool dispatchTrailingFrame = true)
+    {
         if (response.Content.Headers.ContentType?.MediaType != "text/event-stream")
             throw new HttpRequestException("Expected an upstream event stream.");
         await using var stream = await response.Content.ReadAsStreamAsync(ct);
         using var reader = new StreamReader(stream);
         var data = new List<string>();
         string? name = null;
+        string? id = null;
         var size = 0;
         while (await reader.ReadLineAsync(ct) is { } line)
         {
             if (line.StartsWith("event:", StringComparison.Ordinal)) name = line[6..].TrimStart(' ');
+            else if (line.StartsWith("id:", StringComparison.Ordinal) && !line.Contains('\0')) id = line[3..].TrimStart(' ');
             else if (line.StartsWith("data:", StringComparison.Ordinal))
             {
                 if ((size += line.Length) > 16 * 1024 * 1024) throw new IOException("Upstream event exceeds the size limit.");
@@ -105,13 +113,14 @@ internal static class NativeHttp
             }
             else if (line.Length == 0)
             {
-                if (data.Count > 0) yield return (name, string.Join('\n', data));
+                if (data.Count > 0) yield return (name, id, string.Join('\n', data));
                 data.Clear();
                 size = 0;
                 name = null;
+                id = null;
             }
         }
-        if (data.Count > 0) yield return (name, string.Join('\n', data));
+        if (dispatchTrailingFrame && data.Count > 0) yield return (name, id, string.Join('\n', data));
     }
 
     internal static HttpRequestMessage Post<T>(string path, T body, Action<HttpRequestHeaders> auth,

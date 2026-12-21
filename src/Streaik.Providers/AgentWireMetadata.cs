@@ -65,4 +65,14 @@ internal static class AgentWireMetadata
 
     private static bool Sensitive(string name) => name.Replace("_", "").Replace("-", "").ToLowerInvariant() is
         "authorization" or "apikey" or "xapikey" or "providerapikey" or "accesstoken" or "refreshtoken" or "password" or "secret" or "secrets" or "env";
+
+    // Keep a possible credential prefix out of live deltas until it is complete or ruled out.
+    internal static string VisibleText(string text, string credential, bool final = false)
+    {
+        var visible = text.Replace(credential, "[redacted]", StringComparison.Ordinal);
+        if (!final)
+            for (var n = Math.Min(visible.Length, credential.Length - 1); n > 0; n--)
+                if (visible.AsSpan(visible.Length - n).SequenceEqual(credential.AsSpan(0, n))) return visible[..^n];
+        return visible;
+    }
 }
