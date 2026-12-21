@@ -35,7 +35,8 @@ internal sealed class AgentResponses(string model, string provider, string? resp
 
     internal ResponseCreated Created() => new() { SequenceNumber = sequence++, Response = Result("in_progress") };
 
-    internal ResponseInProgress InProgress(object? metadata = null) => new() { SequenceNumber = sequence++, Response = Result("in_progress", metadata) };
+    internal ResponseInProgress InProgress(object? metadata = null, bool includeOutput = true)
+        => new() { SequenceNumber = sequence++, Response = Result("in_progress", metadata, includeOutput: includeOutput) };
 
     internal ResponseResult Complete(object metadata, ResponseUsage? usage = null) => Result("completed", metadata, usage);
 
@@ -51,11 +52,11 @@ internal sealed class AgentResponses(string model, string provider, string? resp
         return Failed(result);
     }
 
-    internal ResponseResult Result(string status, object? metadata = null, ResponseUsage? usage = null) => new()
+    internal ResponseResult Result(string status, object? metadata = null, ResponseUsage? usage = null, bool includeOutput = true) => new()
     {
         Id = id, Model = model, Status = status, CreatedAt = created, Usage = usage,
         CompletedAt = status == "completed" ? DateTimeOffset.UtcNow.ToUnixTimeSeconds() : null,
-        Output = [.. output], AdditionalProperties = metadata is null ? null : new()
+        Output = includeOutput ? [.. output] : [], AdditionalProperties = metadata is null ? null : new()
         { ["providerMetadata"] = JsonSerializer.SerializeToElement(new Dictionary<string, object> { [provider] = metadata }, MediaHttp.Json) }
     };
 
