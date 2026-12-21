@@ -179,20 +179,31 @@ public sealed partial class OpenAIProvider
     }
 
     public Task<JsonElement> CreateClientSecretAsync(JsonObject request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
-        => PostAsync<JsonObject, JsonElement>("v1/realtime/client_secrets", request, headers, Json, ct);
+    {
+        if (request["session"] is JsonObject session) ResolveRealtimeVoice(session);
+        return PostAsync<JsonObject, JsonElement>("v1/realtime/client_secrets", request, headers, Json, ct);
+    }
 
-    public Task<Streaik.OpenAI.Model.Providers.OpenAI.Live.LiveSessionResponse> CreateLiveSessionAsync(
-        Streaik.OpenAI.Model.Providers.OpenAI.Live.LiveSessionRequest request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
-        => PostAsync<Streaik.OpenAI.Model.Providers.OpenAI.Live.LiveSessionRequest, Streaik.OpenAI.Model.Providers.OpenAI.Live.LiveSessionResponse>(
-            "v1/live/sessions", request, headers, Json, ct);
+    public Task<LiveSessionResponse> CreateLiveSessionAsync(LiveSessionRequest request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
+    {
+        if (OpenAIVoiceModels.Resolve(request.Session.Model, OpenAIVoiceModels.Surface.Live) is { } voice)
+        {
+            request.Session.Model = voice.Model;
+            request.Session.Audio ??= new();
+            request.Session.Audio.Output ??= new();
+            request.Session.Audio.Output.Voice = voice.Voice;
+        }
+        return PostAsync<LiveSessionRequest, LiveSessionResponse>("v1/live/sessions", request, headers, Json, ct);
+    }
 
     public async Task<RealtimeTokenResponse> CreateRealtimeTokenAsync(string model, RealtimeTokenRequest request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
     {
         if (IsGptLive(model)) throw new ProviderRequestException("GPT-Live uses session creation, not realtime client secrets.");
         var session = Session(model, request.SessionConfig);
         var result = await CreateClientSecretAsync(new() { ["session"] = session }, headers, ct);
+        var nativeModel = session["model"]!.GetValue<string>();
         return new() { Token = String(result, "value") ?? throw new JsonException("Missing realtime client secret."),
-            ExpiresAt = Number(result, "expires_at") is { } expires ? (long)expires : null, Url = $"wss://api.openai.com/v1/realtime?model={Uri.EscapeDataString(model)}" };
+            ExpiresAt = Number(result, "expires_at") is { } expires ? (long)expires : null, Url = $"wss://api.openai.com/v1/realtime?model={Uri.EscapeDataString(nativeModel)}" };
     }
 
     public async Task<RealtimeSessionResponse> CreateRealtimeSessionAsync(string model, RealtimeSessionRequest request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
@@ -209,7 +220,9 @@ public sealed partial class OpenAIProvider
         using var client = clients.CreateClient(Id);
         using var form = new MultipartFormDataContent();
         form.Add(new StringContent(request.Sdp), "sdp");
-        form.Add(new StringContent(Session(model, request.SessionConfig).ToJsonString()), "session");
+        var session = Session(model, request.SessionConfig);
+        ResolveRealtimeVoice(session);
+        form.Add(new StringContent(session.ToJsonString()), "session");
         using var result = await SendAsync(client, HttpMethod.Post, "v1/realtime/calls", form, "Bearer", key, headers, ct);
         var id = result.Headers.Location?.OriginalString.Split('/').LastOrDefault();
         if (string.IsNullOrWhiteSpace(id)) throw new HttpRequestException("Missing OpenAI realtime call ID.");
@@ -217,6 +230,18 @@ public sealed partial class OpenAIProvider
     }
 
     private static bool IsGptLive(string model) => model.StartsWith("gpt-live-", StringComparison.OrdinalIgnoreCase);
+
+    private static void ResolveRealtimeVoice(JsonObject session)
+    {
+        if (session["model"] is not JsonValue id || !id.TryGetValue<string>(out var model)
+            || OpenAIVoiceModels.Resolve(model, OpenAIVoiceModels.Surface.Realtime) is not { } voice) return;
+        session["model"] = voice.Model;
+        if (session["audio"] is null) session["audio"] = new JsonObject();
+        if (session["audio"] is not JsonObject audio) throw new ProviderRequestException("OpenAI Realtime audio must be an object.");
+        if (audio["output"] is null) audio["output"] = new JsonObject();
+        if (audio["output"] is not JsonObject output) throw new ProviderRequestException("OpenAI Realtime audio.output must be an object.");
+        output["voice"] = voice.Voice;
+    }
 
     private static LiveSessionRequest BuildLiveRequest(string model, RealtimeSessionRequest request)
     {

@@ -70,9 +70,12 @@ public sealed partial class OpenAIProvider(IHttpClientFactory clients, IProvider
         const string luna = "gpt-6-luna";
         Model? lunaDecision = null;
         var hasLunaDecision = false;
+        var listedVoiceModels = new HashSet<string>(StringComparer.Ordinal);
         foreach (var model in page.Data.Where(a => a.ShutdownDate is null))
         {
-            if (model.Id is "tts-1-1106" or "tts-1-hd-1106") continue;
+            // Deprecated Audio API TTS models remain callable by ID but are no longer discoverable.
+            if (model.Id is "tts-1" or "tts-1-hd" or "tts-1-1106" or "tts-1-hd-1106" or "gpt-4o-mini-tts"
+                || model.Id.StartsWith("gpt-4o-mini-tts-", StringComparison.Ordinal)) continue;
             if (model.Id.StartsWith("gpt-live")
                 && !model.Id.Contains("transcribe"))
             {
@@ -96,6 +99,17 @@ public sealed partial class OpenAIProvider(IHttpClientFactory clients, IProvider
             }
 
             yield return model;
+            if (!listedVoiceModels.Add(model.Id)) continue;
+            foreach (var (voice, label) in OpenAIVoiceModels.List(model.Id))
+            {
+                yield return new Model
+                {
+                    Id = $"{model.Id}/{voice}", Name = $"{model.Name ?? model.Id} · {label}", Type = "audio",
+                    Object = model.Object, OwnedBy = model.OwnedBy, Created = model.Created, Description = model.Description,
+                    ContextWindow = model.ContextWindow, MaxTokens = model.MaxTokens, Pricing = model.Pricing,
+                    Tags = [.. (model.Tags ?? []).Where(tag => tag != "voice"), "voice"]
+                };
+            }
         }
 
         // Luna supports both endpoints, but upstream may list only its language model.
