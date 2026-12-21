@@ -10,24 +10,34 @@ public static class OpenAICompatibleDecisions
     internal static async Task<OpenAIDecisionResponse> DecideAsync(HttpClient client, string path, string key,
         OpenAIDecisionRequest request, IReadOnlyDictionary<string, string> headers, CancellationToken ct,
         Action<OpenAIDecisionRequest, JsonElement?>? validate = null, Func<JsonElement, JsonElement>? normalize = null)
-        => (await SendAsync(client, path, key, request, null, headers, ct, validate, normalize)).Result;
+        => ReadResult((await SendAsync(client, path, key, request, null, headers, ct, validate, normalize)).Normalized);
+
+    internal static async Task<JsonElement> DecideNativeAsync(HttpClient client, string path, string key,
+        OpenAIDecisionRequest request, IReadOnlyDictionary<string, string> headers, CancellationToken ct,
+        Action<OpenAIDecisionRequest, JsonElement?>? validate = null, Func<JsonElement, JsonElement>? normalize = null,
+        bool allowNullDistributions = false)
+        => (await SendAsync(client, path, key, request, null, headers, ct, validate, normalize, allowNullDistributions)).Normalized;
 
     internal static async Task<DecisionResponse> DecideAsync(HttpClient client, string path, string key, string provider,
         DecisionRequest request, IReadOnlyDictionary<string, string> headers, CancellationToken ct,
         Action<OpenAIDecisionRequest, JsonElement?>? validate = null, Func<JsonElement, JsonElement>? normalize = null, bool sanitizeMetadata = false)
     {
         var native = DecisionRequests.ToOpenAI(request, provider, out var rawInput);
-        var (result, body, upstreamHeaders) = await SendAsync(client, path, key, native, rawInput, headers, ct, validate, normalize);
+        var (normalized, body, upstreamHeaders) = await SendAsync(client, path, key, native, rawInput, headers, ct, validate, normalize);
+        var result = ReadResult(normalized);
         var answers = request.Questions.Zip(result.Answers).ToDictionary(x => x.First.Key,
             x => MapAnswer(x.First.Value, x.Second), StringComparer.Ordinal);
         return DecisionResults.Sdk(provider, result.Model, sanitizeMetadata ? NativeMediaOptions.SafeResult(body, key) : body,
             sanitizeMetadata ? NativeHttp.SafeResponseMetadataHeaders(upstreamHeaders) : upstreamHeaders, answers, result.Usage.InputTokens, result.Usage.OutputTokens);
     }
 
-    private static async Task<(OpenAIDecisionResponse Result, JsonElement Body, Dictionary<string, string?> Headers)> SendAsync(
+    private static OpenAIDecisionResponse ReadResult(JsonElement body)
+        => body.Deserialize<OpenAIDecisionResponse>(DecisionRequests.Json) ?? throw new JsonException("Missing Decisions response.");
+
+    private static async Task<(JsonElement Normalized, JsonElement Body, Dictionary<string, string?> Headers)> SendAsync(
         HttpClient client, string path, string key, OpenAIDecisionRequest request, JsonElement? rawInput,
         IReadOnlyDictionary<string, string> headers, CancellationToken ct,
-        Action<OpenAIDecisionRequest, JsonElement?>? validate, Func<JsonElement, JsonElement>? normalize)
+        Action<OpenAIDecisionRequest, JsonElement?>? validate, Func<JsonElement, JsonElement>? normalize, bool allowNullDistributions = false)
     {
         ct.ThrowIfCancellationRequested();
         DecisionRequests.Validate(request);
@@ -61,9 +71,11 @@ public static class OpenAICompatibleDecisions
                 case "predicate": DecisionResults.Probability(DecisionResults.Property(raw, "probability")); break;
                 case "score": DecisionResults.Number(DecisionResults.Property(raw, "score")); goto case "choice";
                 case "choice":
-                    DecisionResults.Probability(DecisionResults.Property(raw, "confidence"));
+                    var confidence = DecisionResults.Property(raw, "confidence");
+                    if (!allowNullDistributions || confidence.ValueKind != JsonValueKind.Null) DecisionResults.Probability(confidence);
                     if (type == "choice" && !DecisionRequests.IsChoice(DecisionResults.Property(raw, "choice"))) throw new JsonException("Invalid selected choice.");
                     var probabilities = DecisionResults.Property(raw, "probabilities");
+                    if (allowNullDistributions && probabilities.ValueKind == JsonValueKind.Null) break;
                     if (probabilities.ValueKind != JsonValueKind.Array) throw new JsonException("Missing decision probabilities.");
                     foreach (var item in probabilities.EnumerateArray())
                     {
@@ -78,7 +90,7 @@ public static class OpenAICompatibleDecisions
                     break;
             }
         }
-        return (normalized.Deserialize<OpenAIDecisionResponse>(DecisionRequests.Json) ?? throw new JsonException("Missing Decisions response."), body, upstreamHeaders);
+        return (normalized, body, upstreamHeaders);
     }
 
     internal static DecisionAnswer MapAnswer(DecisionQuestion question, OpenAIDecisionAnswer answer)

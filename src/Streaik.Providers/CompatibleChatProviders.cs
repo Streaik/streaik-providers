@@ -615,7 +615,7 @@ internal abstract class CompatibleChatProvider(IHttpClientFactory clients, IProv
             var spaceXsi = id == SpaceXSIProvider.Id;
             var live = id == "google" && GoogleGeminiProvider.IsLiveModel(model)
                 || spaceXsi && model == SpaceXSIProvider.RealtimeModel;
-            var type = spaceXsi && live ? "audio" : String(item, "type");
+            var type = spaceXsi && live ? "audio" : ReadModelType(item);
             yield return new Model { Id = model, Name = String(item, "display_name") ?? String(item, "name") ?? model,
                 Type = type ?? (live ? "audio" : "model"), OwnedBy = spaceXsi ? id : String(item, "owned_by") ?? String(item, "organization") ?? id,
                 Description = String(item, "description"), Created = ProviderModelJson.ReadCreated(item),
@@ -638,6 +638,7 @@ internal abstract class CompatibleChatProvider(IHttpClientFactory clients, IProv
     }
 
     protected virtual ModelPricing? Pricing(JsonElement model) => null;
+    protected virtual string? ReadModelType(JsonElement model) => String(model, "type");
     protected virtual int? ReadContextWindow(JsonElement model)
     {
         var context = Property(model, "context_length");
