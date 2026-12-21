@@ -9,7 +9,7 @@ using static Streaik.Providers.MediaHttp;
 namespace Streaik.Providers;
 
 internal sealed record SessionAgentReference(string Item, string Model, string Session, string? Cursor, bool Active,
-    Dictionary<string, string>? Approvals = null, string? Run = null);
+    Dictionary<string, string>? Approvals = null, string? Run = null, string[]? TemporaryFiles = null);
 
 internal interface ISessionAgentReceipts
 {
@@ -39,7 +39,7 @@ internal abstract class SessionAgentWire(string provider, string name, string se
             yield return new() { Id = AgentModel, Name = name, OwnedBy = name, Type = "language", Tags = ["agent"] };
     }
 
-    public async Task<ResponseResult> CreateResponseAsync(ResponseRequest request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
+    public virtual async Task<ResponseResult> CreateResponseAsync(ResponseRequest request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
     {
         await foreach (var part in StreamResponseAsync(request, headers, ct))
         {
@@ -54,12 +54,23 @@ internal abstract class SessionAgentWire(string provider, string name, string se
         IReadOnlyDictionary<string, string> headers, CancellationToken ct);
 
     protected HttpClient Client() => clients.CreateClient(provider);
+    protected HttpClient Client(string name) => clients.CreateClient(name);
     protected string? ConfiguredKey() => credentials.GetApiKey(provider);
     protected string Key() => RequiredKey(credentials, provider);
     protected virtual bool IsSessionModel(string model) => model == AgentModel;
     protected Dictionary<string, JsonElement> Options(ResponseRequest request) => AgentWireMetadata.ScopedOptions(request, provider, NoReservedOptions);
 
     protected (SessionAgentReference? Previous, string? Text, ResponseMcpApprovalResponseItem[] Replies) ReadInput(ResponseRequest request)
+    {
+        var (previous, user, replies) = ReadTurn(request);
+        var text = user is not null
+            ? user.Content.Text ?? string.Join('\n', (user.Content.Parts ?? []).Select(part => part is InputTextPart t ? t.Text
+                : throw new ProviderRequestException($"Use native {name} options to configure the agent workspace; this turn accepts only text.", 422)))
+            : request.Input?.Text;
+        return (previous, string.IsNullOrWhiteSpace(text) ? null : text, replies);
+    }
+
+    protected (SessionAgentReference? Previous, ResponseInputMessage? User, ResponseMcpApprovalResponseItem[] Replies) ReadTurn(ResponseRequest request)
     {
         if (request.Model is not { } model || !IsSessionModel(model)) throw new ProviderRequestException($"Select a {name} model from discovery.", 422);
         var choice = request.ToolChoice is JsonElement { ValueKind: JsonValueKind.String } value ? value.GetString() : request.ToolChoice as string;
@@ -81,14 +92,10 @@ internal abstract class SessionAgentWire(string provider, string name, string se
             break;
         }
 
-        var users = items.Skip(position + 1).OfType<ResponseInputMessage>().Where(item => item.Role == ResponseRole.User).ToArray();
-        var text = users.LastOrDefault() is { } user
-            ? user.Content.Text ?? string.Join('\n', (user.Content.Parts ?? []).Select(part => part is InputTextPart t ? t.Text
-                : throw new ProviderRequestException($"Use native {name} options to configure the agent workspace; this turn accepts only text.", 422)))
-            : request.Input?.Text;
+        var user = items.Skip(position + 1).OfType<ResponseInputMessage>().LastOrDefault(item => item.Role == ResponseRole.User);
         var replies = items.Reverse().TakeWhile(item => item is not ResponseInputMessage { Role: ResponseRole.User })
             .OfType<ResponseMcpApprovalResponseItem>().Reverse().ToArray();
-        return (previous, string.IsNullOrWhiteSpace(text) ? null : text, replies);
+        return (previous, user, replies);
     }
 
     protected SessionAgentReference ReadReference(string token, string model)
@@ -99,10 +106,10 @@ internal abstract class SessionAgentWire(string provider, string name, string se
     }
 
     protected (ResponseMcpCallItem Item, string Token) Receipt(string session, string? cursor, bool active,
-        Dictionary<string, string>? approvals = null, string? run = null, string model = AgentModel)
+        Dictionary<string, string>? approvals = null, string? run = null, string model = AgentModel, string[]? temporaryFiles = null)
     {
         var id = receiptPrefix + Guid.NewGuid().ToString("N");
-        var token = Receipts().Write(provider, new(id, model, session, cursor, active, approvals, run));
+        var token = Receipts().Write(provider, new(id, model, session, cursor, active, approvals, run, temporaryFiles));
         return (AgentWireMetadata.Activity(provider, id, sessionTool, Element(new { session_id = session, receipt = token })), token);
     }
 

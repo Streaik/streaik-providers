@@ -43,6 +43,8 @@ internal sealed class AgentResponses(string model, string provider, string? resp
     internal ResponseCompleted Finished(object metadata, ResponseUsage? usage = null)
         => new() { SequenceNumber = sequence++, Response = Complete(metadata, usage) };
 
+    internal ResponseCompleted Finished(ResponseResult result) => new() { SequenceNumber = sequence++, Response = result };
+
     internal ResponseFailed Failed(ResponseResult result) => new() { SequenceNumber = sequence++, Response = result };
 
     internal ResponseFailed Failed(object metadata, string message, ResponseUsage? usage = null)
