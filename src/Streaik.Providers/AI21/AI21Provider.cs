@@ -27,7 +27,15 @@ internal sealed partial class AI21Provider(IHttpClientFactory clients, IProvider
     {
         await Task.CompletedTask;
         if (string.IsNullOrWhiteSpace(ConfiguredApiKey())) yield break;
-        foreach (var model in new[] { "jamba-large", "jamba-mini", "jamba-large-1.7", "jamba-mini-2" })
+        foreach (var model in new[]
+        {
+            "jamba-large",
+            "jamba-large-1.7",
+            "jamba-large-1.7-2025-07",
+            "jamba-mini",
+            "jamba-mini-2",
+            "jamba-mini-2-2026-01"
+        })
         {
             ct.ThrowIfCancellationRequested();
             yield return new() { Id = model, Name = model, Type = "language", OwnedBy = "AI21", ContextWindow = 256000, MaxTokens = 4096, Pricing = JambaPricing(model) };
