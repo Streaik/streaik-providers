@@ -15,7 +15,7 @@ internal sealed class CompatibleTranscriptionEndpoints(IHttpClientFactory client
     string? batchResponseFormat = "verbose_json", string? translationPath = null, bool parseSubRip = false, bool sanitizeResponseMetadata = false,
     bool encodeNestedMultipart = false, bool translationSupportsStreaming = false, string? booleanQueryField = null, bool acceptPlainText = false,
     bool legacyMetadata = false, Func<JsonElement, string?>? detectedLanguage = null, bool? bracketBatchArrays = null,
-    bool acceptSubtitles = false)
+    bool acceptSubtitles = false, Func<JsonElement, string?>? transcriptText = null)
 {
     private const int MaxAudioBytes = 25 * 1024 * 1024;
     private static readonly HashSet<string> Controls = new(StringComparer.OrdinalIgnoreCase) { "model", "file", "stream" };
@@ -229,7 +229,7 @@ internal sealed class CompatibleTranscriptionEndpoints(IHttpClientFactory client
     private bool IsBatchOnly(string model) => IsTranslation(model) && !translationSupportsStreaming
         || batchOnlyModel is not null && model.Equals(batchOnlyModel, StringComparison.OrdinalIgnoreCase);
 
-    private static string TranscriptText(JsonElement body) => String(body, "text")
+    private string TranscriptText(JsonElement body) => String(body, "text") ?? transcriptText?.Invoke(body)
         ?? (Property(body, "segments").ValueKind == JsonValueKind.Array
             ? string.Join(" ", Array(Property(body, "segments")).Select(part => String(part, "text")).Where(text => !string.IsNullOrWhiteSpace(text)))
             : throw new JsonException("Missing transcription text."));
