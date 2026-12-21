@@ -26,6 +26,8 @@ public sealed partial class OpenAIProvider(IHttpClientFactory clients, IProvider
 {
     public const string Id = "openai";
 
+    public static bool IsAudioChatModel(string model) => model == "gpt-audio-1.5";
+
     public Task<ChatCompletion> CompleteChatAsync(ChatCompletionOptions request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
         => PostAsync<ChatCompletionOptions, ChatCompletion>("v1/chat/completions", request, headers, JsonSerializerOptions.Web, ct);
 
@@ -83,7 +85,7 @@ public sealed partial class OpenAIProvider(IHttpClientFactory clients, IProvider
                 model.Tags = [.. (model.Tags ?? [])
                 .Where(t => t != "realtime"), "realtime"];
             }
-            else if (model.Id == "chat-latest"
+            else if (IsAudioChatModel(model.Id) || model.Id == "chat-latest"
                 || model.Id.Contains("-search-api"))
             {
                 model.Type = "language";
