@@ -103,14 +103,32 @@ internal sealed partial class AddisAIProvider : ISpeechProvider, IStreamingSpeec
 
     public async Task<HttpResponseMessage> SpeakAsync(AudioSpeechRequest request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
     {
-        var payload = VoicePayload(request.Model, request.Input, request.Voice, request.ResponseFormat, request.AdditionalProperties, false);
+        var options = Options(request.AdditionalProperties, SpeechControls);
+        var key = RequiredKey(credentials, Id);
         using var client = clients.CreateClient(Id);
-        var raw = await PostAsync(client, $"{Voice}/generations", payload, RequiredKey(credentials, Id), headers, ct);
+        JsonElement raw;
+        string format;
+        Dictionary<string, object?> metadata;
+        if (Option(options, "clip_id") is { } clipId)
+        {
+            if (!Regex.IsMatch(clipId, @"\A[A-Za-z0-9_-]{1,128}\z")) throw new ProviderRequestException("Invalid Addis Voices 2 clip ID.", 422);
+            var language = RequireAudioLanguage(request.Model, "tts");
+            raw = await NativeHttp.GetAsync<JsonElement>(client, $"{Voice}/clips/{clipId}", h => h.TryAddWithoutValidation("X-API-Key", key), ct, Json);
+            var clip = VoiceClip(raw);
+            if (String(clip, "language") is { } actual && actual != language) throw new ProviderRequestException("The Addis Voices 2 clip uses another language.", 422);
+            format = OutputFormat(String(clip, "output_format") ?? request.ResponseFormat);
+            metadata = new() { ["client_request_id"] = Option(options, "client_request_id") ?? String(clip, "client_request_id") };
+        }
+        else
+        {
+            metadata = VoicePayload(request.Model, request.Input, request.Voice, request.ResponseFormat, request.AdditionalProperties, false);
+            raw = await PostAsync(client, $"{Voice}/generations", metadata, key, headers, ct);
+            format = OutputFormat(String(VoiceClip(raw), "output_format") ?? (string)metadata["output_format"]!);
+        }
         using var delivery = clients.CreateClient(Assets);
-        var format = (string)payload["output_format"]!;
         var (data, _) = await PublicMediaDelivery.DownloadAsync(delivery, RequiredText(VoiceClip(raw), "audio_url"), Mime(format), MaxAudioBytes, ct);
         return new SpeechProviderResponse(new ByteArrayContent(Convert.FromBase64String(data)) { Headers = { ContentType = new(Mime(format)) } },
-            VoiceMetadata(payload, raw));
+            VoiceMetadata(metadata, raw));
     }
 
     public IAsyncEnumerable<StreamingSpeechPart> StreamSpeechAsync(AudioSpeechRequest request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
@@ -129,6 +147,7 @@ internal sealed partial class AddisAIProvider : ISpeechProvider, IStreamingSpeec
     private async IAsyncEnumerable<StreamingSpeechPart> StreamVoiceAsync(string model, Dictionary<string, object?> payload, bool includeRaw,
         IReadOnlyDictionary<string, string> headers, [EnumeratorCancellation] CancellationToken ct)
     {
+        if (payload.ContainsKey("clip_id")) throw new ProviderRequestException("Retrieve an Addis Voices 2 clip on the buffered speech route.", 422);
         using var client = clients.CreateClient(Id);
         using var request = NativeHttp.Post($"{Voice}/generations/stream", payload, h => h.TryAddWithoutValidation("X-API-Key", RequiredKey(credentials, Id)),
             headers, Json, "application/octet-stream, application/json");
@@ -194,6 +213,7 @@ internal sealed partial class AddisAIProvider : ISpeechProvider, IStreamingSpeec
         var query = ScribeOptions(selectedLanguage, options, false, false);
         var id = (string)query["request_id"]!;
         using var client = clients.CreateClient(Id);
+        client.Timeout = TimeSpan.FromMinutes(10);
         using var request = ScribeUpload(query, audio, mediaType, fileName, headers);
         using var response = await NativeHttp.SendAsync(client, request, ct);
         var raw = await NativeHttp.ReadAsync<JsonElement>(response, Json, ct);
@@ -225,6 +245,7 @@ internal sealed partial class AddisAIProvider : ISpeechProvider, IStreamingSpeec
         var query = ScribeOptions(language, options, true, false);
         var id = (string)query["request_id"]!;
         using var client = clients.CreateClient(Id);
+        client.Timeout = TimeSpan.FromMinutes(10);
         using var request = ScribeUpload(query, audio, mediaType, fileName, headers);
         using var response = await NativeHttp.SendAsync(client, request, ct);
         yield return new TranscriptionStreamStartPart();
@@ -391,7 +412,7 @@ internal sealed partial class AddisAIProvider : ISpeechProvider, IStreamingSpeec
         var url = String(data, "websocket_url");
         var expiry = Property(data, "expires_at");
         var now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
-        if (token is not { Length: > 0 and <= 4096 } || token.Any(char.IsWhiteSpace) || token.Any(char.IsControl)
+        if (token is not { Length: > 0 and <= 4096 } || token.Any(c => c is < '!' or > '~')
             || url != $"wss://api.addisassistant.com{socketPath}" || expiry.ValueKind != JsonValueKind.Number
             || !expiry.TryGetInt64(out var expiresAt) || expiresAt <= now || expiresAt > now + 65)
             throw new JsonException("AddisAI returned an invalid realtime ticket.");
