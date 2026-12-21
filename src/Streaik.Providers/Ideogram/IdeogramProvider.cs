@@ -45,26 +45,28 @@ internal sealed class IdeogramProvider(IHttpClientFactory clients, IProviderCred
 
     public Task<OpenAIImagesResponse> GenerateImageAsync(OpenAIImageGenerationRequest request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
         => RunAsync(request.Model, request.Prompt, request.Size, request.N, request.Stream, request.AdditionalProperties,
-            [], [], false, request.Style, headers, ct);
+            [], [], null, null, request.Style, headers, ct);
 
     public Task<OpenAIImagesResponse> EditImageAsync(OpenAIImageEditRequest request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
     {
         if ((request.ImageFiles?.Length ?? 0) + (request.Images?.Length ?? 0) == 0)
             throw new ProviderRequestException("Ideogram edits require an input image.");
         return RunAsync(request.Model, request.Prompt, request.Size, request.N, request.Stream, request.AdditionalProperties,
-            request.ImageFiles ?? [], request.Images ?? [], request.Mask is not null || request.MaskFile is not null, null, headers, ct);
+            request.ImageFiles ?? [], request.Images ?? [], request.MaskFile, request.Mask, null, headers, ct);
     }
 
     private async Task<OpenAIImagesResponse> RunAsync(string model, string? prompt, string? size, int? n, bool? stream,
-        Dictionary<string, JsonElement>? extensions, IFormFile[] uploads, OpenAIImageReference[] references, bool mask, string? style,
+        Dictionary<string, JsonElement>? extensions, IFormFile[] uploads, OpenAIImageReference[] references,
+        IFormFile? maskUpload, OpenAIImageReference? maskReference, string? style,
         IReadOnlyDictionary<string, string> headers, CancellationToken ct)
     {
+        var mask = maskUpload is not null || maskReference is not null;
         var count = uploads.Length + references.Length;
         var endpoint = (model, count > 0, mask) switch
         {
             (V45, false, false) => "v2/image/generate/ideogram-4-5",
             (V45, true, false) => "v2/image/remix/ideogram-4-5",
-            (V45, true, true) => "v2/image/generate/ideogram-4-5",
+            (V45, true, true) => "v2/image/precise-edit/ideogram-4-5",
             (V3, false, false) => "v1/ideogram-v3/generate",
             (V3, true, false) => "v1/ideogram-v3/remix",
             (V3, true, true) => "v1/edit",
@@ -96,7 +98,9 @@ internal sealed class IdeogramProvider(IHttpClientFactory clients, IProviderCred
             fields["aspect_ratio"] = ratioText.Replace(':', 'x');
 
         var v3Edit = endpoint == "v1/edit";
-        if (mask) Ignore("mask", "The mask is not sent to the selected Ideogram endpoint.");
+        var preciseEdit45 = endpoint == "v2/image/precise-edit/ideogram-4-5";
+        if (mask && model == V4) Ignore("mask", "Ideogram 4.0 does not provide a masked edit endpoint; use Ideogram 3.0 or 4.5.");
+        else if (mask && !v3Edit && !preciseEdit45) Ignore("mask", "The mask is not sent to the selected Ideogram endpoint.");
         if (model != V45 && !v3Edit && count > 1) Ignore("files", "This Ideogram operation accepts one input image; used the first.");
         if (model == V45)
         {
@@ -172,17 +176,33 @@ internal sealed class IdeogramProvider(IHttpClientFactory clients, IProviderCred
 
         if (count > 0)
         {
-            var field = model == Upscale ? "image_file" : v3Edit ? "images" : "image";
+            var sourceField = model == Upscale ? "image_file" : v3Edit ? "images" : "image";
+            var referenceField = model == V45 ? "reference_images" : sourceField;
             foreach (var upload in uploads.Take(v3Edit ? uploads.Length : 1))
             {
                 if (upload.Length is <= 0 or > MediaLimit) throw new ProviderRequestException("Invalid Ideogram image upload size.");
-                AddFile(form, field, upload);
+                AddFile(form, sourceField, upload);
             }
+            if (model == V45)
+                foreach (var upload in uploads.Skip(1))
+                {
+                    if (upload.Length is <= 0 or > MediaLimit) throw new ProviderRequestException("Invalid Ideogram image upload size.");
+                    AddFile(form, referenceField, upload);
+                }
             var maxInlineReferences = model == V45 ? Math.Max(0, (mask ? 4 : 5) - uploads.Length) : uploads.Length == 0 ? 1 : 0;
-            foreach (var reference in references.Take(v3Edit ? references.Length : maxInlineReferences))
+            var inline = references.Take(v3Edit ? references.Length : maxInlineReferences).ToArray();
+            for (var index = 0; index < inline.Length; index++)
             {
+                var reference = inline[index];
                 if (reference.FileId is not null) throw new ProviderRequestException("Ideogram requires uploaded or inline image data, not a file ID.");
+                var field = model == V45 && !v3Edit && uploads.Length == 0 && index == 0 ? sourceField : referenceField;
                 AddInline(form, field, reference.ImageUrl);
+            }
+            if ((v3Edit || preciseEdit45) && maskUpload is { } file) AddFile(form, "mask", file);
+            else if ((v3Edit || preciseEdit45) && maskReference is { } inline)
+            {
+                if (inline.FileId is not null) throw new ProviderRequestException("Ideogram requires uploaded or inline mask image data, not a file ID.");
+                AddInline(form, "mask", inline.ImageUrl);
             }
         }
 
