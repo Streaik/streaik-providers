@@ -35,15 +35,8 @@ public sealed class ShunyaLabsProvider : IModelListingProvider, INativeAudioSpee
     private const string RealtimeUrl = "wss://asrv2prod.shunyalabs.ai/v1/realtime";
     private const string SpeechPath = "v1/audio/speech";
     private const string TranscriptionsPath = "v1/audio/transcriptions";
-    private static readonly HashSet<string> AsrOptions =
-    [
-        "model", "file", "url", "audio_base64", "stream", "response_format",
-        "language", "language_code", "num_speakers",
-        "boost_phrases", "boost_weight", "output_script",
-        "nlp_analysis", "enable_intent_detection", "enable_sentiment_analysis", "enable_summarization",
-        "enable_keyterm_normalization", "intent_choices", "summary_max_length", "keyterm_keywords", "hash_keywords",
-        "profanity", "medical", "codeswitch", "speaker_id", "emotion"
-    ];
+    private static readonly HashSet<string> ReservedSdkTranscriptionFields = new(
+        ["model", "file", "url", "audio_base64", "stream"], StringComparer.OrdinalIgnoreCase);
     private readonly IHttpClientFactory clients;
     private readonly IProviderCredentials credentials;
     private readonly ShunyaLabsTokens tokens;
@@ -142,7 +135,7 @@ public sealed class ShunyaLabsProvider : IModelListingProvider, INativeAudioSpee
     public async Task<TranscriptionResponse> TranscribeAsync(string model, Stream audio, string mediaType, string fileName, string? language,
         IReadOnlyDictionary<string, JsonElement>? options, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
     {
-        var fields = NativeMediaOptions.Read(Id, options, AsrOptions, legacyMetadata: true);
+        var fields = NativeMediaOptions.Read(Id, options, ReservedSdkTranscriptionFields, legacyMetadata: true);
         if (language is { Length: > 0 } && !fields.ContainsKey("language_code") && !fields.ContainsKey("language"))
             NativeMediaOptions.Set(fields, "language_code", language);
         // The SDK exposes rich metadata; native HTTP preserves Shunya's default minimal response.
