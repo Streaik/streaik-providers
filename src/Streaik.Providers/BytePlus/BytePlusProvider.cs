@@ -12,7 +12,16 @@ public static class BytePlusRegistration
 {
     public static IServiceCollection AddBytePlus(this IServiceCollection services)
     {
-        ProviderServiceCollectionExtensions.AddClient(services, BytePlusProvider.Id, "https://ark.ap-southeast.bytepluses.com/api/v3/");
+        ProviderServiceCollectionExtensions.AddClient(services, BytePlusProvider.Id, (sp, client) =>
+        {
+            var region = sp.RequestSetting(BytePlusProvider.Id, "Region")?.ToLowerInvariant();
+            client.BaseAddress = new Uri(region switch
+            {
+                null or "ap-southeast" => "https://ark.ap-southeast.bytepluses.com/api/v3/",
+                "eu-west" => "https://ark.eu-west.bytepluses.com/api/v3/",
+                _ => throw new ProviderRequestException("BytePlus Region must be ap-southeast or eu-west.")
+            });
+        });
         PublicMediaDelivery.AddClient(services, BytePlusProvider.Delivery);
         return services.AddProvider<BytePlusProvider>(BytePlusProvider.Id);
     }

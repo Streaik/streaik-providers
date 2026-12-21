@@ -22,7 +22,8 @@ public static class FlexAIRegistration
         services.AddMemoryCache();
         ProviderServiceCollectionExtensions.AddClient(services, FlexAIProvider.Id, (sp, client) =>
         {
-            var region = sp.GetService<IConfiguration>()?["Providers:flexai:Region"]?.Trim().ToUpperInvariant();
+            var region = (sp.RequestSetting(FlexAIProvider.Id, "Region") ?? sp.GetService<IConfiguration>()?["Providers:flexai:Region"])
+                ?.Trim().ToUpperInvariant();
             client.BaseAddress = new Uri(region switch
             {
                 null or "" or "US" => "https://api.flex.ai/v1/",

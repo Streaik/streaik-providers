@@ -13,7 +13,13 @@ public static class RequestyRegistration
 {
     public static IServiceCollection AddRequesty(this IServiceCollection services)
     {
-        ProviderServiceCollectionExtensions.AddClient(services, RequestyProvider.Id, "https://router.eu.requesty.ai/v1/");
+        ProviderServiceCollectionExtensions.AddClient(services, RequestyProvider.Id, (sp, client) =>
+            client.BaseAddress = new Uri(sp.RequestSetting(RequestyProvider.Id, "Region")?.ToLowerInvariant() switch
+            {
+                null or "eu" => "https://router.eu.requesty.ai/v1/",
+                "global" => "https://router.requesty.ai/v1/",
+                _ => throw new ProviderRequestException("Requesty Region must be eu or global.")
+            }));
         PublicMediaDelivery.AddClient(services, RequestyProvider.Assets);
         services.AddMemoryCache();
         return services.AddProvider<RequestyProvider>(RequestyProvider.Id, "anthropic-version", "anthropic-beta");
@@ -59,14 +65,16 @@ internal sealed partial class RequestyProvider(IHttpClientFactory clients, IProv
     }
 
     private async Task<JsonElement[]> CatalogAsync(CancellationToken ct)
-        => (await cache.GetOrCreateAsync((Id, "models/all"), async entry =>
+    {
+        using var client = CreateClient();
+        return (await cache.GetOrCreateAsync((Id, client.BaseAddress, "models/all"), async entry =>
         {
             entry.AbsoluteExpirationRelativeToNow = TimeSpan.FromMinutes(15);
-            using var client = CreateClient();
             var raw = await NativeHttp.GetAsync<JsonElement>(client, "models/all", static _ => { }, ct);
             if (Property(raw, "data") is not { ValueKind: JsonValueKind.Array } models) throw new JsonException("Missing Requesty model catalog.");
             return models.EnumerateArray().ToArray();
         }))!;
+    }
 
     public Task<MessagesResponse> CreateMessageAsync(MessagesRequest request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
         => text.CreateMessageAsync(request, headers, ct);

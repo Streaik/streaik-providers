@@ -12,7 +12,13 @@ public static class SpeechmaticsProviderRegistration
 {
     public static IServiceCollection AddSpeechmatics(this IServiceCollection services)
     {
-        ProviderServiceCollectionExtensions.AddClient(services, SpeechmaticsProvider.Id, "https://eu1.asr.api.speechmatics.com/");
+        ProviderServiceCollectionExtensions.AddClient(services, SpeechmaticsProvider.Id, (sp, client) =>
+        {
+            var region = sp.RequestSetting(SpeechmaticsProvider.Id, "Region")?.ToLowerInvariant() ?? "eu1";
+            if (region is not ("eu1" or "eu2" or "us1" or "us2" or "au1"))
+                throw new ProviderRequestException("Speechmatics Region must be eu1, eu2, us1, us2, or au1.");
+            client.BaseAddress = new Uri($"https://{region}.asr.api.speechmatics.com/");
+        });
         return services.AddProvider<SpeechmaticsProvider>(SpeechmaticsProvider.Id);
     }
 }

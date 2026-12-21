@@ -28,7 +28,8 @@ public static class DustRegistration
     }
 }
 
-internal sealed class DustProvider(IHttpClientFactory clients, IProviderCredentials credentials, IConfiguration configuration)
+internal sealed class DustProvider(IHttpClientFactory clients, IProviderCredentials credentials, IConfiguration configuration,
+    IProviderRequestSettings? requestSettings = null)
     : IModelListingProvider, IResponsesProvider, INativeChatOptionsProvider
 {
     private const string Id = DustRegistration.Id;
@@ -40,7 +41,7 @@ internal sealed class DustProvider(IHttpClientFactory clients, IProviderCredenti
 
     public async IAsyncEnumerable<Model> ListModelsAsync([EnumeratorCancellation] CancellationToken ct)
     {
-        var workspace = configuration["Providers:dust:WorkspaceId"] ?? configuration["DUST_WORKSPACE_ID"];
+        var workspace = requestSettings?.Require(Id, "WorkspaceId") ?? configuration["Providers:dust:WorkspaceId"] ?? configuration["DUST_WORKSPACE_ID"];
         if (credentials.GetApiKey(Id) is not { Length: > 0 } key || string.IsNullOrWhiteSpace(workspace)) yield break;
         using var client = clients.CreateClient(Id);
         var list = await SendAsync(client, key, HttpMethod.Get, $"w/{Segment(workspace)}/assistant/agent_configurations?view=all", null, ct);

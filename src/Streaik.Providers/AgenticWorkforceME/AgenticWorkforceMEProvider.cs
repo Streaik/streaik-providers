@@ -25,7 +25,8 @@ public static class AgenticWorkforceMERegistration
     }
 }
 
-internal sealed class AgenticWorkforceMEProvider(IHttpClientFactory clients, IProviderCredentials credentials, IConfiguration configuration)
+internal sealed class AgenticWorkforceMEProvider(IHttpClientFactory clients, IProviderCredentials credentials, IConfiguration configuration,
+    IProviderRequestSettings? requestSettings = null)
     : IModelListingProvider, IResponsesProvider, INativeChatOptionsProvider
 {
     private const string Id = AgenticWorkforceMERegistration.Id;
@@ -238,7 +239,8 @@ internal sealed class AgenticWorkforceMEProvider(IHttpClientFactory clients, IPr
         }
     }
 
-    private string? ConfiguredTenant() => configuration[$"Providers:{Id}:TenantId"] ?? configuration["AGENTICWORKFORCEME_TENANT_ID"];
+    private string? ConfiguredTenant() => requestSettings?.Require(Id, "TenantId")
+        ?? configuration[$"Providers:{Id}:TenantId"] ?? configuration["AGENTICWORKFORCEME_TENANT_ID"];
 
     private static JsonElement? FindReceipt(ResponseRequest request)
     {

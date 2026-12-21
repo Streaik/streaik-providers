@@ -16,7 +16,14 @@ public static class AlibabaProviderRegistration
 {
     public static IServiceCollection AddAlibaba(this IServiceCollection services)
     {
-        ProviderServiceCollectionExtensions.AddClient(services, AlibabaProvider.Id, "https://dashscope-intl.aliyuncs.com/");
+        ProviderServiceCollectionExtensions.AddClient(services, AlibabaProvider.Id, (sp, client) =>
+            client.BaseAddress = new Uri(sp.RequestSetting(AlibabaProvider.Id, "Region")?.ToLowerInvariant() switch
+            {
+                null or "ap-southeast-1" => "https://dashscope-intl.aliyuncs.com/",
+                "cn-beijing" => "https://dashscope.aliyuncs.com/",
+                "cn-hongkong" => "https://cn-hongkong.dashscope.aliyuncs.com/",
+                _ => throw new ProviderRequestException("Alibaba Region must be ap-southeast-1, cn-beijing, or cn-hongkong.")
+            }));
         PublicMediaDelivery.AddClient(services, AlibabaProvider.Assets);
         return services.AddProvider<AlibabaProvider>(AlibabaProvider.Id, "anthropic-version", "anthropic-beta");
     }

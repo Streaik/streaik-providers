@@ -107,7 +107,13 @@ public static class AssemblyAIRegistration
 {
     public static IServiceCollection AddAssemblyAI(this IServiceCollection services)
     {
-        ProviderServiceCollectionExtensions.AddClient(services, "assemblyai", "https://streaming.assemblyai.com/");
+        ProviderServiceCollectionExtensions.AddClient(services, "assemblyai", (sp, client) =>
+            client.BaseAddress = new Uri(sp.RequestSetting("assemblyai", "Region")?.ToLowerInvariant() switch
+            {
+                null or "us" => "https://streaming.assemblyai.com/",
+                "eu" => "https://streaming.eu.assemblyai.com/",
+                _ => throw new ProviderRequestException("AssemblyAI Region must be us or eu.")
+            }));
         return services.AddProvider<AssemblyAIProvider>("assemblyai");
     }
 }
@@ -145,7 +151,7 @@ internal sealed class AssemblyAIProvider(IHttpClientFactory clients, IProviderCr
         var result = await NativeHttp.GetAsync<JsonElement>(client, $"v3/token?expires_in_seconds={seconds}",
             outgoing => outgoing.TryAddWithoutValidation("Authorization", key), ct);
         return new() { Token = RealtimeOptions.Required(result, "token", key), ExpiresAt = DateTimeOffset.UtcNow.AddSeconds(seconds).ToUnixTimeSeconds(),
-            Url = $"wss://streaming.assemblyai.com/v3/ws?sample_rate=16000&speech_model={Uri.EscapeDataString(model)}" };
+            Url = $"wss://{client.BaseAddress!.Host}/v3/ws?sample_rate=16000&speech_model={Uri.EscapeDataString(model)}" };
     }
 }
 

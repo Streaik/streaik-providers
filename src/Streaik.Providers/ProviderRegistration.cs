@@ -6,6 +6,12 @@ namespace Streaik.Providers;
 
 public sealed record ProviderRegistration(string Id, IReadOnlyList<string> AdditionalHeaders);
 
+/// <summary>Caller-supplied endpoint settings. Registered only by HeaderAuth hosts.</summary>
+public interface IProviderRequestSettings
+{
+    string Require(string providerId, string field);
+}
+
 public static class ProviderServiceCollectionExtensions
 {
     public static IServiceCollection AddProvider<T>(this IServiceCollection services, string id, params string[] additionalHeaders) where T : class
@@ -69,6 +75,10 @@ public static class ProviderServiceCollectionExtensions
 
     internal static void AddClient(IServiceCollection services, string id, string address)
         => AddClient(services, id, (_, client) => client.BaseAddress = new Uri(address));
+
+    // This is read while constructing an HttpClient, never while creating its pooled handler.
+    internal static string? RequestSetting(this IServiceProvider services, string id, string field)
+        => services.GetService<IProviderRequestSettings>()?.Require(id, field);
 
     internal static void AddClient(IServiceCollection services, string id, Action<IServiceProvider, HttpClient> configure)
     {

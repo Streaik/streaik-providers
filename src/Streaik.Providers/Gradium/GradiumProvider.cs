@@ -10,7 +10,14 @@ public static class GradiumProviderRegistration
 {
     public static IServiceCollection AddGradium(this IServiceCollection services)
     {
-        ProviderServiceCollectionExtensions.AddClient(services, GradiumProvider.Id, "https://eu.api.gradium.ai/");
+        ProviderServiceCollectionExtensions.AddClient(services, GradiumProvider.Id, (sp, client) =>
+            client.BaseAddress = new Uri(sp.RequestSetting(GradiumProvider.Id, "Region")?.ToLowerInvariant() switch
+            {
+                null or "eu" => "https://eu.api.gradium.ai/",
+                "us" => "https://us.api.gradium.ai/",
+                "global" => "https://api.gradium.ai/",
+                _ => throw new ProviderRequestException("Gradium Region must be eu, us, or global.")
+            }));
         return services.AddProvider<GradiumProvider>(GradiumProvider.Id);
     }
 }

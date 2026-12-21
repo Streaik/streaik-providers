@@ -16,10 +16,13 @@ public static class DatabricksRegistration
     {
         ProviderServiceCollectionExtensions.AddClient(services, "databricks", (sp, client) =>
         {
-            var workspace = Workspace(sp.GetRequiredService<IConfiguration>());
+            var supplied = sp.RequestSetting("databricks", "Workspace");
+            var workspace = supplied ?? Workspace(sp.GetRequiredService<IConfiguration>());
             if (workspace is not { Length: > 0 and <= 63 } || !char.IsAsciiLetterOrDigit(workspace[0])
                 || !char.IsAsciiLetterOrDigit(workspace[^1]) || !workspace.All(c => char.IsAsciiLetterOrDigit(c) || c == '-'))
-                throw new ProviderRequestException("Configure Providers:databricks:Endpoint with the Databricks workspace hostname label.", 503);
+                throw supplied is null
+                    ? new ProviderRequestException("Configure Providers:databricks:Endpoint with the Databricks workspace hostname label.", 503)
+                    : new ProviderRequestException("Databricks Workspace must be a workspace hostname label without the cloud.databricks.com suffix.");
             client.BaseAddress = new Uri($"https://{workspace}.cloud.databricks.com/");
         });
         return services.AddProvider<DatabricksProvider>("databricks", "anthropic-version", "anthropic-beta");
@@ -28,7 +31,8 @@ public static class DatabricksRegistration
     internal static string? Workspace(IConfiguration config) => config["Providers:databricks:Endpoint"] ?? config["DATABRICKS_ENDPOINT"];
 }
 
-internal sealed class DatabricksProvider(IHttpClientFactory clients, IProviderCredentials credentials, IConfiguration config)
+internal sealed class DatabricksProvider(IHttpClientFactory clients, IProviderCredentials credentials, IConfiguration config,
+    IProviderRequestSettings? requestSettings = null)
     : CompatibleChatEmbeddingProvider(clients, credentials, Id, Mlflow), IResponsesProvider, IMessagesProvider
 {
     private const string Id = "databricks";
@@ -49,7 +53,7 @@ internal sealed class DatabricksProvider(IHttpClientFactory clients, IProviderCr
     public override async IAsyncEnumerable<Model> ListModelsAsync([EnumeratorCancellation] CancellationToken ct)
     {
         var key = ConfiguredApiKey();
-        if (string.IsNullOrWhiteSpace(key) || string.IsNullOrWhiteSpace(DatabricksRegistration.Workspace(config))) yield break;
+        if (string.IsNullOrWhiteSpace(key) || requestSettings is null && string.IsNullOrWhiteSpace(DatabricksRegistration.Workspace(config))) yield break;
         using var client = CreateClient();
         var seen = new HashSet<string>(StringComparer.Ordinal);
         var tokens = new HashSet<string>(StringComparer.Ordinal);

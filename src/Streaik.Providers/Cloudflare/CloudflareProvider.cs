@@ -16,7 +16,10 @@ public static class CloudflareServiceCollectionExtensions
     {
         ProviderServiceCollectionExtensions.AddClient(services, CloudflareProvider.Id, (sp, client) =>
         {
-            var account = sp.GetRequiredService<IConfiguration>()["Providers:cloudflare:AccountId"]?.Trim();
+            var supplied = sp.RequestSetting(CloudflareProvider.Id, "AccountId");
+            var account = supplied ?? sp.GetRequiredService<IConfiguration>()["Providers:cloudflare:AccountId"]?.Trim();
+            if (supplied is not null && (supplied.Length != 32 || !supplied.All(char.IsAsciiHexDigit)))
+                throw new ProviderRequestException("Cloudflare AccountId must be 32 hexadecimal characters.");
             if (string.IsNullOrEmpty(account) || !account.All(char.IsAsciiHexDigit))
                 throw new ProviderRequestException("Configure the Cloudflare Workers AI account ID.", 503);
             client.BaseAddress = new Uri($"https://api.cloudflare.com/client/v4/accounts/{account}/ai/v1/");

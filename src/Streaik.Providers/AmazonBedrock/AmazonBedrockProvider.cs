@@ -22,10 +22,12 @@ public static class AmazonBedrockRegistration
     private static Uri Address(IServiceProvider services, string service)
     {
         var config = services.GetRequiredService<IConfiguration>();
-        var region = config["Providers:amazonbedrock:Region"] ?? config["Providers:amazonbedrock:Endpoint"]
+        var supplied = services.RequestSetting(AmazonBedrockProvider.Id, "Region");
+        var region = supplied?.ToLowerInvariant() ?? config["Providers:amazonbedrock:Region"] ?? config["Providers:amazonbedrock:Endpoint"]
             ?? config["AWS_REGION"] ?? config["AWS_DEFAULT_REGION"] ?? "us-east-1";
         if (region.Length > 40 || !Regex.IsMatch(region, @"\A[a-z]{2}(?:-[a-z0-9]+)+-[0-9]+\z", RegexOptions.CultureInvariant))
-            throw new InvalidOperationException("Amazon Bedrock requires a valid AWS region.");
+            throw supplied is null ? new InvalidOperationException("Amazon Bedrock requires a valid AWS region.")
+                : new ProviderRequestException("Amazon Bedrock requires a valid AWS Region.");
         var suffix = region.StartsWith("cn-", StringComparison.Ordinal) ? "amazonaws.com.cn" : "amazonaws.com";
         return new Uri($"https://{service}.{region}.{suffix}/");
     }

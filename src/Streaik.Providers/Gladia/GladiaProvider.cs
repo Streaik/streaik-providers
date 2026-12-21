@@ -19,13 +19,14 @@ public static class GladiaRegistration
     {
         ProviderServiceCollectionExtensions.AddClient(services, GladiaProvider.Id, (sp, client) =>
         {
-            var region = sp.GetService<IConfiguration>()?["Providers:gladia:Region"]?.Trim().ToLowerInvariant();
+            var supplied = sp.RequestSetting(GladiaProvider.Id, "Region");
+            var region = (supplied ?? sp.GetService<IConfiguration>()?["Providers:gladia:Region"])?.Trim().ToLowerInvariant();
             client.BaseAddress = new Uri(region switch
             {
                 null or "" or "eu" => "https://eu.api.gladia.io/",
                 "us" => "https://us.api.gladia.io/",
                 "classic" => $"https://{ClassicHost}/",
-                _ => throw new ProviderRequestException("Set the Gladia region to eu, us, or classic.", 503)
+                _ => throw new ProviderRequestException("Set the Gladia region to eu, us, or classic.", supplied is null ? 503 : 400)
             });
         });
         return services.AddProvider<GladiaProvider>(GladiaProvider.Id);

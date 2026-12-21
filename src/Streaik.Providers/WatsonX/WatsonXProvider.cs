@@ -14,6 +14,13 @@ public static class WatsonXServiceCollectionExtensions
     {
         ProviderServiceCollectionExtensions.AddClient(services, WatsonXProvider.Id, (sp, client) =>
         {
+            if (sp.RequestSetting(WatsonXProvider.Id, "Region")?.ToLowerInvariant() is { } region)
+            {
+                if (region is not ("us-south" or "eu-de" or "eu-gb" or "jp-tok" or "au-syd" or "ca-tor"))
+                    throw new ProviderRequestException("Select a supported watsonx Region.");
+                client.BaseAddress = new Uri($"https://{region}.ml.cloud.ibm.com/");
+                return;
+            }
             var endpoint = sp.GetRequiredService<IConfiguration>()["Providers:watsonx:Endpoint"]?.Trim();
             if (!Uri.TryCreate(endpoint, UriKind.Absolute, out var uri) || uri.Scheme != Uri.UriSchemeHttps
                 || uri.UserInfo.Length > 0 || uri.Query.Length > 0 || uri.Fragment.Length > 0)
