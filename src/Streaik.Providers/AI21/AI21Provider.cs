@@ -27,7 +27,7 @@ internal sealed partial class AI21Provider(IHttpClientFactory clients, IProvider
     {
         await Task.CompletedTask;
         if (string.IsNullOrWhiteSpace(ConfiguredApiKey())) yield break;
-        foreach (var model in new[] { "jamba-large", "jamba-mini" })
+        foreach (var model in new[] { "jamba-large", "jamba-mini", "jamba-large-1.7", "jamba-mini-2" })
         {
             ct.ThrowIfCancellationRequested();
             yield return new() { Id = model, Name = model, Type = "language", OwnedBy = "AI21", ContextWindow = 256000, MaxTokens = 4096, Pricing = JambaPricing(model) };
@@ -70,8 +70,11 @@ internal sealed partial class AI21Provider(IHttpClientFactory clients, IProvider
 
     private static ModelPricing? JambaPricing(string model) => model.ToLowerInvariant() switch
     {
-        "jamba-large" or "ai21/jamba-large" => new() { Input = .000002m, Output = .000008m },
-        "jamba-mini" or "ai21/jamba-mini" => new() { Input = .0000002m, Output = .0000004m }, _ => null
+        "jamba-large" or "jamba-large-1.7" or "jamba-large-1.7-2025-07" or "ai21/jamba-large" or "ai21/jamba-large-1.7"
+            or "ai21/jamba-large-1.7-2025-07" => new() { Input = .000002m, Output = .000008m },
+        "jamba-mini" or "jamba-mini-2" or "jamba-mini-2-2026-01" or "ai21/jamba-mini" or "ai21/jamba-mini-2"
+            or "ai21/jamba-mini-2-2026-01" => new() { Input = .0000002m, Output = .0000004m },
+        _ => null
     };
 
     private static string TextContent(JsonElement content)
