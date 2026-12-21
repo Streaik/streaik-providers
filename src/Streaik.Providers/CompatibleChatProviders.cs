@@ -13,6 +13,12 @@ namespace Streaik.Providers;
 
 public static class CompatibleChatProviderRegistration
 {
+    public static IServiceCollection AddLexiCo(this IServiceCollection services)
+        => Add<LexiCo>(services, "lexico", "https://api.lexisaas.com/v1/");
+
+    public static IServiceCollection AddMia21(this IServiceCollection services)
+        => Add<Mia21>(services, "mia21", "https://api.mia21.com/v1/");
+
     public static IServiceCollection AddDeepSeek(this IServiceCollection services)
         => Add<DeepSeek>(services, "deepseek", "https://api.deepseek.com/", "anthropic-version", "anthropic-beta");
 
@@ -343,6 +349,40 @@ public static class CompatibleChatProviderRegistration
         : CompatibleChatEmbeddingProvider(clients, credentials, "apiyi", "");
     private sealed class AiApiWorld(IHttpClientFactory clients, IProviderCredentials credentials)
         : CompatibleChatEmbeddingProvider(clients, credentials, "aiapiworld", "");
+    private sealed class LexiCo(IHttpClientFactory clients, IProviderCredentials credentials)
+        : CompatibleChatProvider(clients, credentials, "lexico"), INativeChatOptionsProvider
+    {
+        public bool UsesScopedChatOptions => true;
+        protected override bool AcceptChatOptionEnvelopes => true;
+        protected override string ReadModelType(JsonElement model) => base.ReadModelType(model) ?? "language";
+    }
+
+    private sealed class Mia21(IHttpClientFactory clients, IProviderCredentials credentials)
+        : CompatibleChatProvider(clients, credentials, "mia21"), INativeChatOptionsProvider
+    {
+        public bool UsesScopedChatOptions => true;
+        protected override bool AcceptChatOptionEnvelopes => true;
+        protected override string ReadModelType(JsonElement model) => base.ReadModelType(model) ?? "language";
+        protected override Action<HttpRequestHeaders> ChatAuth() => KeyHeader(ApiKey());
+
+        protected override async Task<JsonElement> FetchModelsAsync(string key, CancellationToken ct)
+        {
+            using var client = CreateClient();
+            return await NativeHttp.GetAsync<JsonElement>(client, CompatiblePath("models"), KeyHeader(key), ct);
+        }
+
+        protected override void PrepareCompatibleRequest(ChatCompletionOptions request)
+        {
+            base.PrepareCompatibleRequest(request);
+            foreach (var message in request.Messages)
+                if (message.Content is { Kind: ChatMessageContentKind.Parts, Parts: { } parts }
+                    && parts.All(part => part is ChatMessageTextPart { AdditionalProperties: null or { Count: 0 } }))
+                    message.Content = ChatMessageContentExtensions.ToText(message.Content)!;
+        }
+
+        private static Action<HttpRequestHeaders> KeyHeader(string key) => headers => headers.Add("X-API-Key", key);
+    }
+
     private sealed class AndyAPI(IHttpClientFactory clients, IProviderCredentials credentials)
         : CompatibleChatProvider(clients, credentials, "andyapi"), INativeChatOptionsProvider
     {
