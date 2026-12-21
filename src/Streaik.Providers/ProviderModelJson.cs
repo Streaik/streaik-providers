@@ -18,6 +18,18 @@ internal static class ProviderModelJson
         => MediaHttp.Property(model, name) is { ValueKind: JsonValueKind.Number } value && value.TryGetInt32(out var number)
             ? number : null;
 
+    // Fallback for catalogs that don't report output modality on every model.
+    internal static bool IsCommonVideoSlug(string model)
+    {
+        var slug = model[(model.LastIndexOf('/') + 1)..].ToLowerInvariant();
+        return slug.StartsWith("kling", StringComparison.Ordinal) || slug.StartsWith("sora", StringComparison.Ordinal)
+            || slug.StartsWith("veo-", StringComparison.Ordinal) || slug.StartsWith("veo3", StringComparison.Ordinal)
+            || slug.StartsWith("seedance", StringComparison.Ordinal) || slug.StartsWith("wan-", StringComparison.Ordinal)
+            || slug.StartsWith("wan2", StringComparison.Ordinal) || slug.StartsWith("wan3", StringComparison.Ordinal)
+            || slug.StartsWith("hailuo", StringComparison.Ordinal) || slug.StartsWith("pixverse", StringComparison.Ordinal)
+            || slug.StartsWith("runway", StringComparison.Ordinal) || slug.Contains("-video", StringComparison.Ordinal);
+    }
+
     private static long? ReadTimestamp(JsonElement value) => value.ValueKind switch
     {
         JsonValueKind.Number when value.TryGetInt64(out var seconds) => seconds,
