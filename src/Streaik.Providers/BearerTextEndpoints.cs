@@ -11,7 +11,7 @@ internal class BearerTextEndpoints(IHttpClientFactory clients, IProviderCredenti
     string prefix = "", string? defaultAnthropicVersion = null, string messagesPath = "messages", string responsesPath = "responses",
     bool messagesApiKeyHeader = false, bool providerOptionsEnvelope = false, bool legacyMetadata = false,
     string? messagesClient = null, bool messagesApiKeyOnly = false, bool fixedAnthropicVersion = false,
-    Action<string, Dictionary<string, JsonElement>>? prepare = null)
+    Action<string, Dictionary<string, JsonElement>>? prepare = null, IReadOnlySet<string>? scopedMessageOverrides = null)
     : IResponsesProvider, IMessagesProvider, INativeChatOptionsProvider
 {
     public Task<ResponseResult> CreateResponseAsync(ResponseRequest request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
@@ -46,7 +46,8 @@ internal class BearerTextEndpoints(IHttpClientFactory clients, IProviderCredenti
 
     private Dictionary<string, JsonElement> Payload<T>(string path, T request, JsonSerializerOptions json, bool stream)
     {
-        var payload = NativeOptionsPayload.Build(request, id, json, stream, mediaOptions: providerOptionsEnvelope, legacyMetadata: legacyMetadata);
+        var payload = NativeOptionsPayload.Build(request, id, json, stream, mediaOptions: providerOptionsEnvelope, legacyMetadata: legacyMetadata,
+            scopedOverrides: path == messagesPath ? scopedMessageOverrides : null);
         prepare?.Invoke(path, payload);
         return payload;
     }
