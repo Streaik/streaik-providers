@@ -42,6 +42,18 @@ internal static class AgentWireMetadata
         Output = failed ? null : output, Error = failed ? output : null, Status = failed ? "failed" : "completed"
     };
 
+    internal static JsonElement InlineFile(string provider, string data, string mime, JsonElement details)
+    {
+        var uri = $"streaik://{provider}/artifact/{Guid.NewGuid():N}";
+        object item = mime switch
+        {
+            "image/png" or "image/jpeg" or "image/gif" or "image/webp" => new { type = "image", data, mimeType = mime },
+            _ when mime.StartsWith("audio/", StringComparison.Ordinal) => new { type = "audio", data, mimeType = mime },
+            _ => new { type = "resource", resource = new { uri, mimeType = mime, blob = data } }
+        };
+        return JsonSerializer.SerializeToElement(new { content = new[] { item }, structuredContent = details }, Json);
+    }
+
     // Keep unknown fields and their JSON types, but do not return provider credentials or environment secrets.
     internal static JsonElement Safe(JsonElement value) => value.ValueKind switch
     {
