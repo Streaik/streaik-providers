@@ -26,7 +26,8 @@ public static class CloudflareServiceCollectionExtensions
 }
 
 internal sealed partial class CloudflareProvider(IHttpClientFactory clients, IProviderCredentials credentials)
-    : CompatibleChatEmbeddingProvider(clients, credentials, Id, ""), IResponsesProvider, IRerankingProvider, IDecisionsProvider
+    : CompatibleChatEmbeddingProvider(clients, credentials, Id, ""), IResponsesProvider, IRerankingProvider, IDecisionsProvider,
+        IImageModelRoutingProvider
 {
     internal const string Id = "cloudflare";
     private static readonly HashSet<string> GptOssResponseModels = new(StringComparer.OrdinalIgnoreCase)
@@ -48,6 +49,8 @@ internal sealed partial class CloudflareProvider(IHttpClientFactory clients, IPr
                 model.Type = "embedding";
             else if (model.Type == "model" && leaf.StartsWith("clef", StringComparison.OrdinalIgnoreCase))
                 model.Type = "decision";
+            else if (model.Type == "model" && IsImageModel(model.Id))
+                model.Type = "image";
             yield return model;
         }
     }
