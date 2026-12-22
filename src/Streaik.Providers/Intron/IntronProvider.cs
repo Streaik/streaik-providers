@@ -24,7 +24,7 @@ public static class IntronRegistration
 }
 
 internal sealed partial class IntronProvider(IHttpClientFactory clients, IProviderCredentials credentials)
-    : IModelListingProvider, ISpeechProvider, ITranscriptionProvider, IStreamingTranscriptionProvider, IChatAudioRoutingProvider
+    : IModelListingProvider, ISpeechProvider, IStreamingSpeechProvider, ITranscriptionProvider, IStreamingTranscriptionProvider, IChatAudioRoutingProvider
 {
     internal const string Id = "intron", Assets = "intron-assets";
     private const string VoicePrefix = "tts/voice/";
@@ -103,9 +103,14 @@ internal sealed partial class IntronProvider(IHttpClientFactory clients, IProvid
         content.Headers.ContentType = new(mime is "application/octet-stream" or "application/ogg" ? fallback : mime);
         var safe = SafeResult(result.Final, key, asset);
         var admission = result.Initial is { } initial ? (JsonElement?)SafeResult(initial, key, asset) : null;
-        return new SpeechProviderResponse(content, Metadata(Id, new { audioFormat = format, job = safe, admission, headers = result.Headers }))
+        return new SpeechProviderResponse(content, Metadata(Id, new { audioFormat = format, voice_language = language, voice_accent = accent,
+            voice_gender = gender, job = safe, admission, headers = result.Headers }))
         { ResponseHeaders = result.Headers, ResponseBody = safe };
     }
+
+    // The gateway frames completed audio for SSE; generation still uses Intron's synchronous HTTP API.
+    public Task<HttpResponseMessage> SpeakStreamingAsync(AudioSpeechRequest request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
+        => SpeakAsync(request, headers, ct);
 
     public async Task<TranscriptionResponse> TranscribeAsync(string model, Stream audio, string mediaType, string fileName,
         string? language, IReadOnlyDictionary<string, JsonElement>? options, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
@@ -118,6 +123,7 @@ internal sealed partial class IntronProvider(IHttpClientFactory clients, IProvid
         var filename = Field(fields, "audio_file_name") ?? fileName;
         Set(fields, "audio_file_name", filename);
         var query = Field(fields, "get_structured_post_processing") is "t" or "true" or "TRUE" ? "?get_structured_post_processing=t" : "";
+        fields.Remove("get_structured_post_processing");
         if (audio.CanSeek && audio.Length == audio.Position) throw new ProviderRequestException("Intron requires a nonempty audio file.", 422);
         using var form = new MultipartFormDataContent();
         AddFile(form, "audio_file_blob", audio, mediaType, fileName);
@@ -133,7 +139,8 @@ internal sealed partial class IntronProvider(IHttpClientFactory clients, IProvid
         var result = await CompleteAsync(client, submit, key, speech: false, query, ct);
         var raw = SafeResult(result.Final, key);
         var data = Data(raw);
-        var transcript = String(data, "audio_transcript") ?? throw new JsonException("Intron did not return a transcript.");
+        var transcript = String(data, "audio_transcript") ?? String(data, "transcript_answer")
+            ?? throw new JsonException("Intron did not return a transcript.");
         var metadata = HttpFileTranscription.Metadata(Id, raw, result.Headers);
         if (result.Initial is { } initial)
         {
