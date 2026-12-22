@@ -559,7 +559,7 @@ The table below shows which endpoints each provider implements (✅), not yet im
 | PublicAI | ✅ | ✅ | ✅ | ✅ | ➖ | ➖ | ➖ | ❌ | ➖ | ➖ | ➖ |
 | Qiniu | ✅ | ✅ | ✅ | ✅ | ➖ | ➖ | ➖ | ➖ | ✅ | ➖ | ➖ |
 | Quantanova | ✅ | ✅ | ✅ | ✅ | ➖ | ➖ | ➖ | ➖ | ➖ | ➖ | ➖ |
-| [QuiverAI](#quiverai) | ✅ | 🟡 | ✅ | 🟡 | ✅ | ➖ | ➖ | ➖ | ➖ | ➖ | ➖ |
+| QuiverAI | ✅ | 🟡 | ✅ | 🟡 | ✅ | ➖ | ➖ | ➖ | ➖ | ➖ | ➖ |
 | Radiance | ✅ | ✅ | ✅ | ✅ | ➖ | ➖ | ➖ | ➖ | ➖ | ➖ | ➖ |
 | Radient | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ➖ | ➖ | ➖ | ➖ |
 | Railwail | ✅ | ✅ | ✅ | ✅ | ❌ | ➖ | ➖ | ➖ | ➖ | ➖ | ➖ |
