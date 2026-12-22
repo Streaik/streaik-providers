@@ -6,10 +6,13 @@ public static class MorphProviderRegistration
 {
     public static IServiceCollection AddMorph(this IServiceCollection services)
     {
-        ProviderServiceCollectionExtensions.AddClient(services, "morph", "https://api.morphllm.com/v1/");
-        return services.AddProvider<MorphProvider>("morph");
+        ProviderServiceCollectionExtensions.AddClient(services, MorphProvider.Id, "https://api.morphllm.com/v1/");
+        return services.AddProvider<MorphProvider>(MorphProvider.Id);
     }
 }
 
-internal sealed class MorphProvider(IHttpClientFactory clients, IProviderCredentials credentials)
-    : CompatibleChatProvider(clients, credentials, "morph"), INativeChatOptionsProvider;
+internal sealed partial class MorphProvider(IHttpClientFactory clients, IProviderCredentials credentials)
+    : CompatibleChatProvider(clients, credentials, Id), INativeChatOptionsProvider
+{
+    internal const string Id = "morph";
+}
