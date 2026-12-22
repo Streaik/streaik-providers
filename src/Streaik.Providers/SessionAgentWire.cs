@@ -60,6 +60,7 @@ internal abstract class SessionAgentWire(string provider, string name, string se
     protected string? ConfiguredKey() => credentials.GetApiKey(provider);
     protected string Key() => RequiredKey(credentials, provider);
     protected virtual bool IsSessionModel(string model) => model == AgentModel;
+    protected virtual bool IsValidReference(SessionAgentReference reference) => Identifier(reference.Session);
     protected virtual bool SupportsClientTools => false;
     protected Dictionary<string, JsonElement> Options(ResponseRequest request) => AgentWireMetadata.ScopedOptions(request, provider, NoReservedOptions);
 
@@ -104,7 +105,7 @@ internal abstract class SessionAgentWire(string provider, string name, string se
     protected SessionAgentReference ReadReference(string token, string model)
     {
         var reference = Receipts().Read(provider, token);
-        if (reference.Model != model || !Identifier(reference.Session)) throw InvalidReceipt();
+        if (reference.Model != model || !IsValidReference(reference)) throw InvalidReceipt();
         return reference;
     }
 
