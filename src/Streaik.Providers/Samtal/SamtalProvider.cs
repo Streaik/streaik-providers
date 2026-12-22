@@ -18,7 +18,7 @@ public static class SamtalRegistration
 }
 
 internal sealed class SamtalProvider(IHttpClientFactory clients, IProviderCredentials credentials)
-    : CompatibleChatProvider(clients, credentials, Id), INativeChatOptionsProvider, IStreamingSpeechProvider, IChatAudioRoutingProvider
+    : CompatibleChatProvider(clients, credentials, Id), INativeChatOptionsProvider, IEmbeddingMetadataProvider, IStreamingSpeechProvider, IChatAudioRoutingProvider
 {
     internal const string Id = "samtal";
     private const string DefaultModel = "spectra-v1";
@@ -92,6 +92,21 @@ internal sealed class SamtalProvider(IHttpClientFactory clients, IProviderCreden
 
     public Task<HttpResponseMessage> SpeakStreamingAsync(AudioSpeechRequest request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
         => SpeakAsync(request, headers, true, ct);
+
+    public async Task<OpenAIEmbeddingResponse> EmbedAsync(OpenAIEmbeddingRequest request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
+        => (await EmbedWithMetadataAsync(request, headers, ct)).Result;
+
+    public async Task<(OpenAIEmbeddingResponse Result, JsonElement Body, Dictionary<string, string?> Headers)> EmbedWithMetadataAsync(
+        OpenAIEmbeddingRequest request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
+    {
+        using var client = CreateClient();
+        var (body, upstream) = await NativeHttp.PostJsonAsync(client, "embeddings",
+            NativeOptionsPayload.Build(request, Id, Json), ChatAuth(), headers, Json, ct);
+        if (Property(body, "data").ValueKind != JsonValueKind.Array) throw new JsonException("Missing Samtal embeddings.");
+        var result = body.Deserialize<OpenAIEmbeddingResponse>(Json) ?? throw new JsonException("Missing Samtal embedding response.");
+        result.Model = String(body, "model") ?? request.Model;
+        return (result, body, NativeHttp.SafeResponseMetadataHeaders(upstream));
+    }
 
     private static readonly HashSet<string> SpeechOverrides = new(StringComparer.Ordinal) { "speed" };
 
