@@ -88,9 +88,12 @@ internal sealed partial class ILMUProvider(IHttpClientFactory clients, IProvider
             return new RerankingRanking { Index = index.Value, RelevanceScore = (float)score.Value };
         }).OrderByDescending(row => row.RelevanceScore).Take(request.TopN ?? int.MaxValue).ToArray();
         var safe = SafeResult(body, key);
+        var responseHeaders = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (name, value) in NativeHttp.SafeResponseMetadataHeaders(upstream))
+            if (value is not null) responseHeaders.Add(name, value);
         return new() { Ranking = ranking, ProviderMetadata = Metadata(Id, safe), Response = new() { Id = String(safe, "id"),
             ModelId = String(safe, "model") ?? request.Model, Body = safe, Timestamp = DateTime.UtcNow,
-            Headers = NativeHttp.SafeResponseMetadataHeaders(upstream) } };
+            Headers = responseHeaders } };
     }
 
     private static double? Number(JsonElement value, string name) => Property(value, name) switch

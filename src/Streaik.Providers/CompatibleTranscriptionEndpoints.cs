@@ -139,7 +139,8 @@ internal sealed class CompatibleTranscriptionEndpoints(IHttpClientFactory client
             if (request.IncludeRawChunks == true) yield return new TranscriptionRawPart { RawValue = metadata };
             if (text.Length > 0) yield return new TranscriptionDeltaPart { Delta = text };
             yield return new TranscriptionFinishPart { Text = text, ProviderMetadata = NativeMediaOptions.Metadata(id, metadata),
-                Segments = prepareFields is null ? null : Array(Property(body, "segments")).Select(part => new TranscriptionSegment
+                // Preserve segments: null on the wire when segment extraction is not configured.
+                Segments = prepareFields is null ? null! : Array(Property(body, "segments")).Select(part => new TranscriptionSegment
                 { Text = String(part, "text") ?? "", StartSecond = Number(part, "start") ?? 0, EndSecond = Number(part, "end") ?? 0 }).ToArray() };
             yield break;
         }

@@ -95,9 +95,12 @@ public sealed partial class OpenAIProvider(IHttpClientFactory clients, IProvider
             {
                 if (string.Equals(model.Type?.Trim(), "decision", StringComparison.OrdinalIgnoreCase))
                     hasLunaDecision = true;
-                else
-                    lunaDecision ??= new Model { Id = luna, Type = "decision", Name = model.Name, OwnedBy = model.OwnedBy,
+                else if (lunaDecision is null)
+                {
+                    lunaDecision = new Model { Id = luna, Type = "decision", OwnedBy = model.OwnedBy,
                         Created = model.Created, ContextWindow = model.ContextWindow };
+                    if (model.Name is { } name) lunaDecision.Name = name;
+                }
             }
 
             yield return model;

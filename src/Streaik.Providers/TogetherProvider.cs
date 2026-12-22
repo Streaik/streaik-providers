@@ -125,10 +125,10 @@ internal sealed partial class TogetherProvider(IHttpClientFactory clients, IProv
 
     private static readonly IReadOnlyDictionary<string, ModelPricing> EmptyRates = new Dictionary<string, ModelPricing>();
 
-    public Task<ResponseResult> CreateResponseAsync(ResponseRequest request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
+    public new Task<ResponseResult> CreateResponseAsync(ResponseRequest request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
         => responses.CreateResponseAsync(request, headers, ct);
 
-    public IAsyncEnumerable<ResponseStreamPart> StreamResponseAsync(ResponseRequest request,
+    public new IAsyncEnumerable<ResponseStreamPart> StreamResponseAsync(ResponseRequest request,
         IReadOnlyDictionary<string, string> headers, CancellationToken ct)
         => responses.StreamResponseAsync(request, headers, ct);
 

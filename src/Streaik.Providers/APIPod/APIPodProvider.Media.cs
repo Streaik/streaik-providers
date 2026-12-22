@@ -135,7 +135,7 @@ internal sealed partial class APIPodProvider : IImageModelRoutingProvider, IStre
             {
                 ModelId = request.Model,
                 Timestamp = DateTime.UtcNow,
-                Headers = upstream.Where(pair => pair.Value is not null).ToDictionary(pair => pair.Key, pair => pair.Value!, StringComparer.OrdinalIgnoreCase)
+                Headers = upstream
             }
         };
     }
@@ -174,7 +174,7 @@ internal sealed partial class APIPodProvider : IImageModelRoutingProvider, IStre
         return new VideoOperationCompletedResult { Videos = videos, ProviderMetadata = metadata, Response = response };
     }
 
-    private async Task<(JsonElement Body, Dictionary<string, string?> Headers)> SubmitTaskAsync(string path, Dictionary<string, JsonElement> payload,
+    private async Task<(JsonElement Body, Dictionary<string, string> Headers)> SubmitTaskAsync(string path, Dictionary<string, JsonElement> payload,
         IReadOnlyDictionary<string, string> headers, CancellationToken ct)
     {
         using var client = CreateClient();
@@ -185,7 +185,7 @@ internal sealed partial class APIPodProvider : IImageModelRoutingProvider, IStre
         return (body, NativeHttp.SafeResponseMetadataHeaders(upstream));
     }
 
-    private async Task<(JsonElement Body, Dictionary<string, string?> Headers)> ReadTaskAsync(string path,
+    private async Task<(JsonElement Body, Dictionary<string, string> Headers)> ReadTaskAsync(string path,
         IReadOnlyDictionary<string, string> headers, CancellationToken ct)
     {
         using var client = CreateClient();
@@ -194,7 +194,7 @@ internal sealed partial class APIPodProvider : IImageModelRoutingProvider, IStre
         return (body, NativeHttp.SafeResponseMetadataHeaders(upstream));
     }
 
-    private async Task<(JsonElement Body, Dictionary<string, string?> Headers)> PollTaskAsync(string path,
+    private async Task<(JsonElement Body, Dictionary<string, string> Headers)> PollTaskAsync(string path,
         IReadOnlyDictionary<string, string> headers, CancellationToken ct)
     {
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);

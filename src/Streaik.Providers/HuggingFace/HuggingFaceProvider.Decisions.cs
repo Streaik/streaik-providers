@@ -105,7 +105,7 @@ internal sealed partial class HuggingFaceProvider : IDecisionsProvider
         Dictionary<string, JsonElement> payload, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
     {
         using var client = CreateClient();
-        var key = RequiredKey(credentials, Id);
+        var key = ApiKey();
         var (raw, upstream) = await NativeHttp.PostJsonAsync(client, "v1/systemone", payload, ChatAuth(), headers, Json, ct);
         var answersNode = Streaik.Providers.Decisions.DecisionResults.Property(raw, "answers");
         if (answersNode.ValueKind != JsonValueKind.Object || answersNode.EnumerateObject().Count() != questions.Count

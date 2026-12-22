@@ -29,10 +29,10 @@ internal sealed class FriendliProvider(IHttpClientFactory clients, IProviderCred
     private readonly CompatibleTranscriptionEndpoints _audio = new(clients, credentials, Id, "audio/transcriptions",
         includeResponseMetadata: true, batchResponseFormat: null, encodeNestedMultipart: true);
 
-    public Task<ResponseResult> CreateResponseAsync(ResponseRequest request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
+    public new Task<ResponseResult> CreateResponseAsync(ResponseRequest request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
         => _text.CreateResponseAsync(request, headers, ct);
 
-    public IAsyncEnumerable<ResponseStreamPart> StreamResponseAsync(ResponseRequest request, IReadOnlyDictionary<string, string> headers,
+    public new IAsyncEnumerable<ResponseStreamPart> StreamResponseAsync(ResponseRequest request, IReadOnlyDictionary<string, string> headers,
         CancellationToken ct) => _text.StreamResponseAsync(request, headers, ct);
 
     public override IAsyncEnumerable<Model> ListModelsAsync(CancellationToken ct)
