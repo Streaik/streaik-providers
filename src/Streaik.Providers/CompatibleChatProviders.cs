@@ -658,7 +658,7 @@ internal abstract class CompatibleChatProvider(IHttpClientFactory clients, IProv
             var type = spaceXsi && live ? "audio" : ReadModelType(item);
             yield return new Model { Id = model, Name = String(item, "display_name") ?? String(item, "name") ?? model,
                 Type = type ?? (live ? "audio" : "model"), OwnedBy = spaceXsi ? id : String(item, "owned_by") ?? String(item, "organization") ?? id,
-                Description = String(item, "description"), Created = ProviderModelJson.ReadCreated(item),
+                Description = ReadModelDescription(item), Created = ProviderModelJson.ReadCreated(item),
                 Tags = live ? ["realtime"] : null,
                 MaxTokens = ReadMaxTokens(item),
                 ContextWindow = ReadContextWindow(item),
@@ -678,6 +678,7 @@ internal abstract class CompatibleChatProvider(IHttpClientFactory clients, IProv
     }
 
     protected virtual ModelPricing? Pricing(JsonElement model) => null;
+    protected virtual string? ReadModelDescription(JsonElement model) => String(model, "description");
     protected virtual string? ReadModelType(JsonElement model) => String(model, "type");
     protected virtual int? ReadContextWindow(JsonElement model)
     {

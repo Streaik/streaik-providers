@@ -92,7 +92,7 @@ internal static class NativeHttp
     }
 
     internal static async IAsyncEnumerable<(string? Event, string? Id, string Data)> ReadSseFramesAsync(HttpResponseMessage response,
-        [EnumeratorCancellation] CancellationToken ct, bool dispatchTrailingFrame = true)
+        [EnumeratorCancellation] CancellationToken ct, bool dispatchTrailingFrame = true, Action<string>? observeComment = null)
     {
         if (response.Content.Headers.ContentType?.MediaType != "text/event-stream")
             throw new HttpRequestException("Expected an upstream event stream.");
@@ -111,6 +111,7 @@ internal static class NativeHttp
                 if ((size += line.Length) > 16 * 1024 * 1024) throw new IOException("Upstream event exceeds the size limit.");
                 data.Add(line[5..].TrimStart(' '));
             }
+            else if (line.StartsWith(':')) observeComment?.Invoke(line[1..].TrimStart());
             else if (line.Length == 0)
             {
                 if (data.Count > 0) yield return (name, id, string.Join('\n', data));
