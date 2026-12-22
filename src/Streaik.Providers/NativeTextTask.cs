@@ -28,6 +28,15 @@ internal static class NativeTextTask
         => new() { ["providerMetadata"] = JsonSerializer.SerializeToElement(new Dictionary<string, object> { [provider] = raw }, Json) };
 
     internal static ChatCompletionUpdate Completed(ChatCompletion result)
-        => new() { Id = result.Id, Model = result.Model, Created = result.Created, Usage = result.Usage, AdditionalProperties = result.AdditionalProperties,
-            Choices = [new() { Index = 0, FinishReason = "stop", Delta = new() { Role = "assistant", Content = result.Choices.Single().Message.Content } }] };
+    {
+        var message = result.Choices.Single().Message;
+        var fields = message.AdditionalProperties;
+        if (message.Annotations is { } annotations)
+        {
+            fields = fields is null ? [] : new(fields);
+            fields["annotations"] = JsonSerializer.SerializeToElement(annotations, Json);
+        }
+        return new() { Id = result.Id, Model = result.Model, Created = result.Created, Usage = result.Usage, AdditionalProperties = result.AdditionalProperties,
+            Choices = [new() { Index = 0, FinishReason = "stop", Delta = new() { Role = "assistant", Content = message.Content, AdditionalProperties = fields } }] };
+    }
 }
