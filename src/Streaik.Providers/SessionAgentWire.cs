@@ -1,5 +1,6 @@
 using System.Runtime.CompilerServices;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using Microsoft.Extensions.DependencyInjection;
 using Streaik.OpenAI.Models;
 using Streaik.Responses;
@@ -9,7 +10,8 @@ using static Streaik.Providers.MediaHttp;
 namespace Streaik.Providers;
 
 internal sealed record SessionAgentReference(string Item, string Model, string Session, string? Cursor, bool Active,
-    Dictionary<string, string>? Approvals = null, string? Run = null, string[]? TemporaryFiles = null);
+    Dictionary<string, string>? Approvals = null, string? Run = null, string[]? TemporaryFiles = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] JsonElement? State = null);
 
 internal interface ISessionAgentReceipts
 {
@@ -58,6 +60,7 @@ internal abstract class SessionAgentWire(string provider, string name, string se
     protected string? ConfiguredKey() => credentials.GetApiKey(provider);
     protected string Key() => RequiredKey(credentials, provider);
     protected virtual bool IsSessionModel(string model) => model == AgentModel;
+    protected virtual bool SupportsClientTools => false;
     protected Dictionary<string, JsonElement> Options(ResponseRequest request) => AgentWireMetadata.ScopedOptions(request, provider, NoReservedOptions);
 
     protected (SessionAgentReference? Previous, string? Text, ResponseMcpApprovalResponseItem[] Replies) ReadInput(ResponseRequest request)
@@ -74,7 +77,7 @@ internal abstract class SessionAgentWire(string provider, string name, string se
     {
         if (request.Model is not { } model || !IsSessionModel(model)) throw new ProviderRequestException($"Select a {name} model from discovery.", 422);
         var choice = request.ToolChoice is JsonElement { ValueKind: JsonValueKind.String } value ? value.GetString() : request.ToolChoice as string;
-        if (request.Tools?.Any() == true || request.ToolChoice is not null && choice is not ("none" or "auto"))
+        if (!SupportsClientTools && (request.Tools?.Any() == true || request.ToolChoice is not null && choice is not ("none" or "auto")))
             throw new ProviderRequestException($"{name} executes its configured tools, not client tools.", 422);
         Receipts().EnsureAvailable(provider);
         var items = request.Input?.Items ?? [];
@@ -106,10 +109,11 @@ internal abstract class SessionAgentWire(string provider, string name, string se
     }
 
     protected (ResponseMcpCallItem Item, string Token) Receipt(string session, string? cursor, bool active,
-        Dictionary<string, string>? approvals = null, string? run = null, string model = AgentModel, string[]? temporaryFiles = null)
+        Dictionary<string, string>? approvals = null, string? run = null, string model = AgentModel, string[]? temporaryFiles = null,
+        JsonElement? state = null)
     {
         var id = receiptPrefix + Guid.NewGuid().ToString("N");
-        var token = Receipts().Write(provider, new(id, model, session, cursor, active, approvals, run, temporaryFiles));
+        var token = Receipts().Write(provider, new(id, model, session, cursor, active, approvals, run, temporaryFiles, state));
         return (AgentWireMetadata.Activity(provider, id, sessionTool, Element(new { session_id = session, receipt = token })), token);
     }
 
