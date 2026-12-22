@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using System.Buffers.Text;
 using System.Net.Http.Headers;
 using System.Runtime.CompilerServices;
@@ -21,7 +22,7 @@ public static class BytezRegistration
 
 internal sealed class BytezProvider(IHttpClientFactory clients, IProviderCredentials credentials)
     : CompatibleChatProvider(clients, credentials, Id, "openai/v1/"), INativeChatOptionsProvider,
-      IImageProvider, IStreamingImagesProvider, ISpeechProvider, IVideoProvider
+      IImageProvider, IStreamingImagesProvider, ISpeechProvider, IVideoProvider, IEmbeddingMetadataProvider
 {
     internal const string Id = "bytez";
     internal const string Assets = "bytez-assets";
@@ -35,6 +36,8 @@ internal sealed class BytezProvider(IHttpClientFactory clients, IProviderCredent
         { "n", "size", "seed", "aspect_ratio", "aspectRatio", "files", "image", "images", "mask", "partial_images", "response_format" };
     private static readonly HashSet<string> SpeechFields = new(InferenceFields, StringComparer.OrdinalIgnoreCase)
         { "voice", "instructions", "speed", "language", "response_format", "stream_format" };
+    private static readonly HashSet<string> EmbeddingFields = new(StringComparer.OrdinalIgnoreCase)
+        { "model", "text", "input", "encoding_format", "user", "dimensions", "params", "normalize", "truncate" };
 
     public override IAsyncEnumerable<Model> ListModelsAsync(CancellationToken ct)
         => StaticModelListing.ListAsync(Id, ConfiguredApiKey(), ct);
@@ -79,6 +82,59 @@ internal sealed class BytezProvider(IHttpClientFactory clients, IProviderCredent
         var audio = new ByteArrayContent(Convert.FromBase64String(data));
         audio.Headers.ContentType = new(mime);
         return new SpeechProviderResponse(audio, Metadata(raw));
+    }
+
+    public async Task<OpenAIEmbeddingResponse> EmbedAsync(OpenAIEmbeddingRequest request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
+        => (await EmbedWithMetadataAsync(request, headers, ct)).Result;
+
+    public async Task<(OpenAIEmbeddingResponse Result, JsonElement Body, Dictionary<string, string?> Headers)> EmbedWithMetadataAsync(
+        OpenAIEmbeddingRequest request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
+    {
+        if (request.Dimensions is not null || request.User is not null)
+            throw new ProviderRequestException("Bytez embeddings do not support dimensions or user.");
+        var encoding = request.EncodingFormat?.ToLowerInvariant();
+        if (encoding is not (null or "float" or "base64"))
+            throw new ProviderRequestException("Bytez embeddings support float or base64 encoding only.");
+        var inputs = request.Input.ValueKind switch
+        {
+            JsonValueKind.String => [request.Input.GetString()!],
+            JsonValueKind.Array => request.Input.EnumerateArray().Select(item => item.ValueKind == JsonValueKind.String ? item.GetString()!
+                : throw new ProviderRequestException("Bytez embeddings require string inputs.")).ToArray(),
+            _ => throw new ProviderRequestException("Bytez embeddings require string inputs.")
+        };
+        if (inputs.Length == 0 || inputs.Any(string.IsNullOrWhiteSpace))
+            throw new ProviderRequestException("Bytez embeddings require at least one non-empty input string.");
+        if (string.IsNullOrEmpty(request.Model) || request.Model.Split('/').Any(segment => segment is "" or "." or ".."
+            || segment.Any(c => !char.IsAsciiLetterOrDigit(c) && c is not ('.' or '_' or '-'))))
+            throw new ProviderRequestException("Invalid Bytez model ID.");
+
+        var options = NativeMediaOptions.Read(Id, request.AdditionalProperties, EmbeddingFields);
+        using var client = CreateClient();
+        var bodies = new JsonElement[inputs.Length];
+        Dictionary<string, string?> responseHeaders = [];
+        var data = new OpenAIEmbeddingData[inputs.Length];
+        for (var i = 0; i < inputs.Length; i++)
+        {
+            var payload = new Dictionary<string, JsonElement>(options, StringComparer.OrdinalIgnoreCase);
+            NativeMediaOptions.Set(payload, "text", inputs[i]);
+            var (body, upstream) = await NativeHttp.PostJsonAsync(client, request.Model, payload, ChatAuth(), headers, Json, ct);
+            if (Property(body, "error").ValueKind is not (JsonValueKind.Undefined or JsonValueKind.Null))
+                throw new ProviderRequestException(String(body, "error") ?? "Bytez returned an embeddings error.");
+            var vector = Property(body, "output");
+            bodies[i] = body;
+            responseHeaders = upstream;
+            data[i] = new() { Index = i, Embedding = EmbeddingVector(vector, encoding == "base64") };
+        }
+
+        var metadataBody = bodies.Length == 1
+            ? bodies[0]
+            : JsonSerializer.SerializeToElement(new Dictionary<string, object?>
+            {
+                ["model"] = request.Model,
+                ["results"] = bodies
+            }, Json);
+        return (new() { Model = request.Model, Data = data, Usage = new() { PromptTokens = 0, TotalTokens = 0 } },
+            metadataBody, NativeHttp.SafeResponseMetadataHeaders(responseHeaders));
     }
 
     public async Task<VideoOperationStartResult> StartVideoAsync(VideoRequest request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
@@ -155,5 +211,20 @@ internal sealed class BytezProvider(IHttpClientFactory clients, IProviderCredent
 
     private static Dictionary<string, JsonElement> Metadata<T>(T raw) => NativeMediaOptions.Metadata(Id, raw);
     private static object Unsupported(string feature) => new { type = "unsupported", feature };
+    private static JsonElement EmbeddingVector(JsonElement value, bool base64)
+    {
+        if (value.ValueKind != JsonValueKind.Array || value.GetArrayLength() == 0)
+            throw new JsonException("Bytez did not return an embedding vector.");
+        var bytes = base64 ? new byte[checked(value.GetArrayLength() * sizeof(float))] : null;
+        var offset = 0;
+        foreach (var item in value.EnumerateArray())
+        {
+            if (item.ValueKind != JsonValueKind.Number || !item.TryGetSingle(out var number) || !float.IsFinite(number))
+                throw new JsonException("Bytez returned an invalid embedding value.");
+            if (bytes is not null) BinaryPrimitives.WriteSingleLittleEndian(bytes.AsSpan(offset, sizeof(float)), number);
+            offset += sizeof(float);
+        }
+        return bytes is null ? value : JsonSerializer.SerializeToElement(Convert.ToBase64String(bytes));
+    }
     private sealed record VideoAsset(string Url, string Model);
 }
