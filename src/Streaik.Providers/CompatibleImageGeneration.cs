@@ -82,14 +82,15 @@ internal static class CompatibleImageGeneration
 
     internal static async Task<OpenAIImagesResponse> GenerateInlineByDefaultAsync(HttpClient client, HttpClient delivery, string provider, string key,
         OpenAIImageGenerationRequest request, IReadOnlyDictionary<string, string> headers, CancellationToken ct, string fallbackFormat = "png",
-        IReadOnlySet<string>? scopedOverrides = null, string path = "images/generations")
+        IReadOnlySet<string>? scopedOverrides = null, string path = "images/generations", bool requestDefaultFormat = true)
     {
         var payload = NativeOptionsPayload.Build(request, provider, Json, mediaOptions: true, legacyMetadata: true,
             scopedOverrides: scopedOverrides ?? ImageOptionOverrides);
         foreach (var field in payload.Keys.Where(name => name.Equals("partial_images", StringComparison.OrdinalIgnoreCase)
             || name.Equals("stream", StringComparison.OrdinalIgnoreCase)).ToArray()) payload.Remove(field);
         var explicitUrl = request.ResponseFormat == "url" && request.Stream != true;
-        NativeMediaOptions.Set(payload, "response_format", explicitUrl ? "url" : "b64_json");
+        if (requestDefaultFormat || request.ResponseFormat is not null)
+            NativeMediaOptions.Set(payload, "response_format", explicitUrl ? "url" : "b64_json");
         using var response = await SendAsync(client, HttpMethod.Post, path, JsonContent.Create(payload, options: Json),
             "Bearer", key, headers, ct);
         var body = NativeMediaOptions.SafeResult(await NativeHttp.ReadAsync<JsonElement>(response, Json, ct), key);
