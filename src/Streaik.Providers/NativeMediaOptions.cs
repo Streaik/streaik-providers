@@ -95,7 +95,7 @@ internal static class NativeMediaOptions
                 foreach (var (name, value) in obj.ToArray())
                 {
                     var canonical = name.Replace("-", "", StringComparison.Ordinal).Replace("_", "", StringComparison.Ordinal).ToLowerInvariant();
-                    if (canonical is "authorization" or "apikey" or "xapikey" or "accesstoken" or "clientsecret" or "setcookie" or "signedurl"
+                    if (canonical is "authorization" or "apikey" or "xapikey" or "accesstoken" or "clientsecret" or "webhooksecret" or "setcookie" or "signedurl"
                         || ProviderErrorText.IsCredentialHeader(name)) obj.Remove(name);
                     else
                     {
