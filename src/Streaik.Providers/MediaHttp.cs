@@ -37,6 +37,9 @@ internal static class MediaHttp
     public static IEnumerable<JsonElement> Array(JsonElement value) => value.ValueKind == JsonValueKind.Array ? value.EnumerateArray() : [];
 
     public static async Task<string> BoundedBase64Async(Stream input, int limit, CancellationToken ct)
+        => Convert.ToBase64String((await BoundedBytesAsync(input, limit, ct)).AsSpan());
+
+    internal static async Task<ArraySegment<byte>> BoundedBytesAsync(Stream input, int limit, CancellationToken ct)
     {
         using var buffer = new MemoryStream();
         var chunk = new byte[32 * 1024];
@@ -46,7 +49,7 @@ internal static class MediaHttp
             buffer.Write(chunk, 0, count);
         }
         if (buffer.Length == 0) throw new JsonException("Missing media content.");
-        return Convert.ToBase64String(buffer.GetBuffer(), 0, (int)buffer.Length);
+        return new(buffer.GetBuffer(), 0, (int)buffer.Length);
     }
 
     public static MultipartFormDataContent ImageMultipart(OpenAIImageEditRequest request, bool inlineReferences, string imageField, string maskField)

@@ -59,6 +59,9 @@ internal static class NativeMediaOptions
         payload[name] = JsonSerializer.SerializeToElement(value, Json);
     }
 
+    internal static string? StringOption(IReadOnlyDictionary<string, JsonElement> options, string name)
+        => options.GetValueOrDefault(name) is { ValueKind: JsonValueKind.String } value ? value.GetString() : null;
+
     internal static Dictionary<string, JsonElement> Metadata<T>(string id, T value)
         => new() { [id] = JsonSerializer.SerializeToElement(value, Json) };
 
