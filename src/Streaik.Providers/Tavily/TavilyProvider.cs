@@ -29,6 +29,8 @@ internal sealed partial class TavilyProvider(IHttpClientFactory clients, IProvid
     internal const string Id = "tavily";
     private static readonly (string Id, string Name)[] Models =
     [ ("auto", "Tavily Research Auto"), ("mini", "Tavily Research Mini"), ("pro", "Tavily Research Pro"),
+      ("search", "Tavily Search"),
+      ("map", "Tavily Map"),
       ("crawl", "Tavily Crawl"), ("extract", "Tavily Extract") ];
     private static readonly Dictionary<string, string> EmptyHeaders = [];
     private static readonly HashSet<string> Controls = new(StringComparer.OrdinalIgnoreCase)
@@ -79,12 +81,24 @@ internal sealed partial class TavilyProvider(IHttpClientFactory clients, IProvid
     private Call Prepare(ResponseRequest request, bool streaming)
     {
         var model = request.Model?.ToLowerInvariant();
-        if (model is not ("auto" or "mini" or "pro" or "crawl" or "extract"))
-            throw new ProviderRequestException("Select a Tavily Research, Crawl, or Extract model.", 422);
+        if (model is not ("auto" or "mini" or "pro" or "search" or "map" or "crawl" or "extract"))
+            throw new ProviderRequestException("Select a Tavily Research, Search, Map, Crawl, or Extract model.", 422);
         WebTaskInput.RejectTools(request, "Tavily");
         var key = RequiredKey(credentials, Id);
         var options = Read(Id, request.AdditionalProperties, Controls, legacyMetadata: true);
         var user = request.Input?.Items?.OfType<ResponseInputMessage>().LastOrDefault(message => message.Role == ResponseRole.User);
+        if (model is "map")
+        {
+            var urls = Urls(Take(options, "url")).Concat(Urls(Take(options, "urls")))
+                .Concat(WebTaskInput.FileUrls(user)).Distinct(StringComparer.Ordinal).ToArray();
+            if (urls.Length != 1)
+                throw new ProviderRequestException("Tavily Map requires exactly one HTTP(S) URL.", 422);
+            Set(options, "url", urls[0]);
+            var prompt = request.Input?.Text ?? WebTaskInput.Text(user);
+            if (!Has(options, "instructions") && !string.IsNullOrWhiteSpace(prompt)) Set(options, "instructions", prompt);
+            return new(model, model, key, options, null);
+        }
+
         if (model is "crawl" or "extract")
         {
             var urls = Urls(Take(options, "url")).Concat(Urls(Take(options, "urls")))
@@ -98,6 +112,17 @@ internal sealed partial class TavilyProvider(IHttpClientFactory clients, IProvid
             var field = model == "crawl" ? "instructions" : "query";
             var prompt = request.Input?.Text ?? WebTaskInput.Text(user);
             if (!Has(options, field) && !string.IsNullOrWhiteSpace(prompt)) Set(options, field, prompt);
+            return new(model, model, key, options, null);
+        }
+
+        if (model is "search")
+        {
+            var query = Take(options, "query");
+            if (query.ValueKind is JsonValueKind.Undefined or JsonValueKind.Null)
+                query = JsonSerializer.SerializeToElement(request.Input?.Text ?? WebTaskInput.Text(user) ?? request.Instructions ?? "");
+            if (query.ValueKind != JsonValueKind.String || string.IsNullOrWhiteSpace(query.GetString()))
+                throw new ProviderRequestException("Tavily Search requires non-empty text input.", 422);
+            Set(options, "query", query);
             return new(model, model, key, options, null);
         }
 
@@ -124,13 +149,14 @@ internal sealed partial class TavilyProvider(IHttpClientFactory clients, IProvid
         var id = String(raw, "request_id");
         if (call.Path != "research")
         {
-            var pages = Array(Property(raw, "results")).ToArray();
-            var sections = pages.Select(page => $"## {String(page, "url")}\n\n{String(page, "raw_content")}")
-                .Concat(Array(Property(raw, "failed_results")).Select(failure =>
-                    $"## Extraction failed: {String(failure, "url")}\n\n{String(failure, "error") ?? SafeResult(failure, call.Key).GetRawText()}"));
             var safe = SafeResult(raw, call.Key);
-            return new(safe, String(safe, "request_id"), AgentWireMetadata.VisibleText(string.Join("\n\n", sections), call.Key, final: true),
-                Array(Property(safe, "results")).ToArray());
+            var (text, sources) = call.Path switch
+            {
+                "map" => MapOutput(safe),
+                "search" => SearchOutput(safe),
+                _ => CrawlExtractOutput(safe, call.Key)
+            };
+            return new(safe, String(safe, "request_id"), AgentWireMetadata.VisibleText(text, call.Key, final: true), sources);
         }
 
         if (!NativeVideoMedia.ValidId(id)) throw new JsonException("Tavily did not return a valid research request ID.");
@@ -202,7 +228,7 @@ internal sealed partial class TavilyProvider(IHttpClientFactory clients, IProvid
         ? value.Deserialize<ResponseUsage>(ResponseJson.Default) : null;
 
     private static object[] Citations(IEnumerable<JsonElement> sources, int end) => sources
-        .Select(source => (Url: WebTaskInput.HttpUrl(String(source, "url")), Source: source))
+        .Select(source => (Url: SourceUrl(source), Source: source))
         .Where(source => source.Url is not null).DistinctBy(source => source.Url, StringComparer.Ordinal)
         .Select(source => (object)new { type = "url_citation", url = source.Url, title = String(source.Source, "title") ?? source.Url,
             start_index = 0, end_index = end, raw = source.Source }).ToArray();
@@ -216,6 +242,47 @@ internal sealed partial class TavilyProvider(IHttpClientFactory clients, IProvid
         source.CancelAfter(TimeSpan.FromMinutes(10));
         return source;
     }
+
+    private static (string Text, JsonElement[] Sources) CrawlExtractOutput(JsonElement safe, string key)
+    {
+        var pages = Array(Property(safe, "results")).ToArray();
+        var sections = pages.Select(page => $"## {String(page, "url")}\n\n{String(page, "raw_content")}")
+            .Concat(Array(Property(safe, "failed_results")).Select(failure =>
+                $"## Extraction failed: {String(failure, "url")}\n\n{String(failure, "error") ?? SafeResult(failure, key).GetRawText()}"));
+        return (string.Join("\n\n", sections), pages);
+    }
+
+    private static (string Text, JsonElement[] Sources) SearchOutput(JsonElement safe)
+    {
+        var results = Array(Property(safe, "results")).ToArray();
+        var sections = new List<string>();
+        if (String(safe, "answer") is { Length: > 0 } answer) sections.Add(answer);
+        sections.AddRange(results.Select(result =>
+        {
+            var url = String(result, "url");
+            var title = String(result, "title") ?? url;
+            var content = String(result, "content") ?? String(result, "raw_content");
+            var text = string.IsNullOrWhiteSpace(content) ? "" : "\n\n" + content;
+            return $"## [{title}]({url}){text}";
+        }));
+        return (string.Join("\n\n", sections), results);
+    }
+
+    private static (string Text, JsonElement[] Sources) MapOutput(JsonElement safe)
+    {
+        var urls = Array(Property(safe, "results")).Where(item => item.ValueKind == JsonValueKind.String).Select(item => item.GetString())
+            .Where(item => !string.IsNullOrWhiteSpace(item)).ToArray();
+        var heading = String(safe, "base_url");
+        var body = urls.Length > 0 ? string.Join('\n', urls.Select(url => $"- {url}")) : "(no URLs found)";
+        return ($"## {heading}\n\n{body}", Array(Property(safe, "results")).ToArray());
+    }
+
+    private static string? SourceUrl(JsonElement source) => source.ValueKind switch
+    {
+        JsonValueKind.String => WebTaskInput.HttpUrl(source.GetString()),
+        JsonValueKind.Object => WebTaskInput.HttpUrl(String(source, "url")),
+        _ => null
+    };
 
     private sealed record Call(string Model, string Path, string Key, Dictionary<string, JsonElement> Options, bool? IncludeUsage);
     private sealed record Report(JsonElement Raw, string? RequestId, string Text, JsonElement[] Sources, string? Error = null);
