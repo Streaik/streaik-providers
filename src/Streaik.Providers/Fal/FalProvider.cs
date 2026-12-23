@@ -28,9 +28,9 @@ internal sealed class FalProvider(IHttpClientFactory clients, IProviderCredentia
 
     public override async IAsyncEnumerable<Model> ListModelsAsync([EnumeratorCancellation] CancellationToken ct)
     {
-        if (ConfiguredApiKey() is not { Length: > 0 } key || string.IsNullOrWhiteSpace(key)) yield break;
+        var key = ConfiguredApiKey();
         using var client = CreateClient(Catalog);
-        var auth = Key(key);
+        var auth = string.IsNullOrWhiteSpace(key) ? static _ => { } : Key(key);
         var cursors = new HashSet<string>(StringComparer.Ordinal);
         var ids = new HashSet<string>(StringComparer.Ordinal);
         var path = "models";
