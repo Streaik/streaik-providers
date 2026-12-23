@@ -1,12 +1,14 @@
 using System.Runtime.CompilerServices;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using Microsoft.AspNetCore.Http;
 using Streaik.OpenAI.Models;
 using Streaik.Vercel.Models;
+using static Streaik.Providers.MediaHttp;
 
 namespace Streaik.Providers;
 
-internal sealed partial class MorphProvider : ITranscriptionProvider, IStreamingTranscriptionProvider, INativeAudioTranscriptionProvider, IChatAudioRoutingProvider
+internal sealed partial class MorphProvider : ITranscriptionProvider, IStreamingTranscriptionProvider, INativeAudioTranscriptionProvider, IChatAudioRoutingProvider, IOpenAIRealtimeProvider
 {
     private const string Transcribe = "morph-transcribe";
     private const string TranscribeLive = "morph-transcribe-live";
@@ -16,6 +18,18 @@ internal sealed partial class MorphProvider : ITranscriptionProvider, IStreaming
         path: "audio/transcriptions", includeResponseMetadata: true, translationPath: "audio/translations", translationSupportsStreaming: true);
 
     public bool IsSpeechModel(string model) => false;
+
+    public async Task<JsonElement> CreateClientSecretAsync(JsonObject request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
+    {
+        var session = request["session"] as JsonObject;
+        var input = ((session?["audio"] as JsonObject)?["input"] as JsonObject)?["transcription"] as JsonObject;
+        if (session?["type"] is not JsonValue type || !type.TryGetValue<string>(out var kind) || kind != "transcription"
+            || input?["model"] is not JsonValue value || !value.TryGetValue<string>(out var model) || model is not (Transcribe or TranscribeLive))
+            throw new ProviderRequestException("Morph client secrets require a morph-transcribe or morph-transcribe-live transcription session.", 400);
+
+        using var client = CreateClient();
+        return await NativeHttp.PostAsync<JsonObject, JsonElement>(client, "realtime/client_secrets", request, Bearer(ApiKey()), headers, Json, ct);
+    }
 
     public bool IsTranscriptionModel(string model)
         => model.Equals(Transcribe, StringComparison.OrdinalIgnoreCase)
@@ -50,7 +64,10 @@ internal sealed partial class MorphProvider : ITranscriptionProvider, IStreaming
         {
             if (model.Id.Equals(Transcribe, StringComparison.OrdinalIgnoreCase)
                 || model.Id.Equals(TranscribeLive, StringComparison.OrdinalIgnoreCase))
+            {
                 model.Type = "transcription";
+                model.Tags = ["realtime"];
+            }
             yield return model;
             if (!translated && model.Id.Equals(Transcribe, StringComparison.OrdinalIgnoreCase))
             {
