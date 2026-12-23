@@ -11,21 +11,29 @@ internal sealed partial class CheaperInferenceProvider
 {
     private const int VideoLimit = 64 * 1024 * 1024;
     private static readonly HashSet<string> VideoFields = new(StringComparer.OrdinalIgnoreCase)
-        { "model", "prompt", "image", "input_references", "inputReferences", "frame_images", "frameImages" };
+        { "model", "prompt", "image", "inputReferences", "frame_images", "frameImages", "generate_audio" };
 
     public async Task<VideoOperationStartResult> StartVideoAsync(VideoRequest request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
     {
         var payload = NativeMediaOptions.ReadScoped(Id, request.ProviderOptions, VideoFields);
         NativeMediaOptions.Set(payload, "model", request.Model);
         NativeMediaOptions.Set(payload, "prompt", request.Prompt);
-        Set("n", request.N); Set("duration", request.Duration); Set("resolution", request.Resolution);
-        Set("aspect_ratio", request.AspectRatio); Set("seed", request.Seed); Set("fps", request.Fps); Set("generate_audio", request.GenerateAudio);
+        Set("n", request.N); Set("resolution", request.Resolution);
+        Set("aspect_ratio", request.AspectRatio); Set("seed", request.Seed); Set("fps", request.Fps); Set("audio", request.GenerateAudio);
+        if (request.Duration is { } duration)
+        {
+            payload.Remove("duration");
+            Set("duration_seconds", duration);
+        }
+        if (request.Image is { } image) Set("image_url", Reference(image));
+        if (request.InputReferences?.Select(Reference).ToArray() is { Length: > 0 } references) Set("input_references", references);
 
         var warnings = new List<object>();
-        if (request.Image is not null || request.InputReferences?.Any() == true || request.FrameImages?.Any() == true)
-            warnings.Add(new { type = "unsupported", feature = "input references", details = "Cheaper Inference supports text-to-video only." });
+        if (request.FrameImages?.Any() == true)
+            warnings.Add(new { type = "unsupported", feature = "frameImages", details = "Cheaper Inference accepts image and input references, not named frames." });
 
         using var client = CreateClient();
+        client.Timeout = TimeSpan.FromSeconds(810);
         var key = ApiKey();
         var (body, upstream) = await NativeHttp.PostJsonAsync(client, "videos/generations", payload, Bearer(key), headers, Json, ct);
         var outputs = new List<CheaperInferenceVideos.Asset>();
@@ -33,7 +41,7 @@ internal sealed partial class CheaperInferenceProvider
         foreach (var output in Array(Property(body, "videos")))
         {
             var value = output.ValueKind == JsonValueKind.String ? output.GetString()
-                : First(output, "b64_json", "base64", "base64_data", "data", "url", "video_url");
+                : First(output, "b64_video", "b64_json", "base64", "base64_data", "data", "url", "video_url");
             if (string.IsNullOrWhiteSpace(value)) continue;
             var mime = First(output, "media_type", "mime_type");
             if (mime?.StartsWith("video/", StringComparison.OrdinalIgnoreCase) != true)
@@ -47,7 +55,7 @@ internal sealed partial class CheaperInferenceProvider
         }
         if (outputs.Count == 0) throw new IOException("Cheaper Inference returned no videos.");
 
-        var metadata = RawMetadata(body, key, "videos", "b64_json", "base64", "base64_data", "data", "url", "video_url");
+        var metadata = RawMetadata(body, key, "videos", "b64_video", "b64_json", "base64", "base64_data", "data", "url", "video_url");
         var response = new HeaderResponseData { ModelId = request.Model, Timestamp = Timestamp(body).UtcDateTime,
             Headers = NativeHttp.SafeResponseMetadataHeaders(upstream).Where(header => header.Value is not null)
                 .ToDictionary(header => header.Key, header => header.Value!, StringComparer.OrdinalIgnoreCase) };
@@ -56,6 +64,7 @@ internal sealed partial class CheaperInferenceProvider
         return new() { Operation = operation, ProviderMetadata = metadata, Response = job.CreateResponse(), Warnings = warnings };
 
         void Set<T>(string field, T value) { if (value is not null) NativeMediaOptions.Set(payload, field, value); }
+        static string Reference(VideoFile file) => file is VideoFileUrl url ? url.Url : $"data:{file.MediaType};base64,{file.Data}";
     }
 
     public async Task<VideoOperationStatusResult> GetVideoAsync(string operation, IReadOnlyDictionary<string, string> headers, CancellationToken ct)

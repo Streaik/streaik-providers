@@ -16,7 +16,8 @@ internal sealed class CompatibleTranscriptionEndpoints(IHttpClientFactory client
     bool encodeNestedMultipart = false, bool translationSupportsStreaming = false, string? booleanQueryField = null, bool acceptPlainText = false,
     bool legacyMetadata = false, Func<JsonElement, string?>? detectedLanguage = null, bool? bracketBatchArrays = null,
     bool acceptSubtitles = false, Func<JsonElement, string?>? transcriptText = null,
-    Action<Dictionary<string, JsonElement>>? prepareFields = null, bool allowFileUrl = false)
+    Action<Dictionary<string, JsonElement>>? prepareFields = null, bool allowFileUrl = false,
+    Func<HttpResponseMessage, decimal?>? billedCost = null)
 {
     private const int MaxAudioBytes = 25 * 1024 * 1024;
     private static readonly HashSet<string> Controls = new(StringComparer.OrdinalIgnoreCase) { "model", "file", "stream" };
@@ -95,7 +96,7 @@ internal sealed class CompatibleTranscriptionEndpoints(IHttpClientFactory client
             Segments = Array(Property(body, "segments")).Select(part => new TranscriptionSegment { Text = String(part, "text") ?? "",
                 StartSecond = Number(part, "start") ?? (acceptPlainText ? Number(part, "start_second") ?? Number(part, "startSecond") : null) ?? 0,
                 EndSecond = Number(part, "end") ?? (acceptPlainText ? Number(part, "end_second") ?? Number(part, "endSecond") : null) ?? 0 }).ToArray(),
-            ProviderMetadata = NativeMediaOptions.Metadata(id, metadata) };
+            ProviderMetadata = ReportedProviderCost.Attach(NativeMediaOptions.Metadata(id, metadata), billedCost?.Invoke(response)) };
         if (includeResponseMetadata)
             result.Response = new() { ModelId = model, Body = metadata, Timestamp = DateTime.UtcNow, Headers = NativeHttp.SafeResponseMetadataHeaders(response) };
         return result;

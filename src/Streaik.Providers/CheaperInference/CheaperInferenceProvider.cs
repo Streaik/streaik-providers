@@ -1,6 +1,5 @@
 using System.Buffers.Text;
 using System.Net.Http.Json;
-using System.Runtime.CompilerServices;
 using System.Text.Json;
 using Microsoft.Extensions.DependencyInjection;
 using Streaik.OpenAI.Models;
@@ -19,63 +18,25 @@ public static class CheaperInferenceRegistration
         });
         PublicMediaDelivery.AddClient(services, CheaperInferenceProvider.Assets);
         services.AddSingleton<CheaperInferenceVideos>();
-        return services.AddProvider<CheaperInferenceProvider>(CheaperInferenceProvider.Id, "anthropic-version", "anthropic-beta");
+        return services.AddProvider<CheaperInferenceProvider>(CheaperInferenceProvider.Id, "anthropic-version", "anthropic-beta",
+            "x-ci-techniques", "x-ci-prompt-cache", "x-ci-prompt-cache-scope", "x-ci-prompt-cache-session", "x-ci-model-lock", "x-ci-stream-receipt");
     }
 }
 
 internal sealed partial class CheaperInferenceProvider(IHttpClientFactory clients, IProviderCredentials credentials, CheaperInferenceVideos videos)
-    : CompatibleTextProvider(clients, credentials, Id, "messages"), IImageModelRoutingProvider, IStreamingImagesProvider, IVideoProvider
+    : CompatibleChatEmbeddingProvider(clients, credentials, Id, ""), IResponsesProvider, IMessagesProvider,
+      IImageModelRoutingProvider, IStreamingImagesProvider, IVideoProvider
 {
     internal const string Id = "cheaperinference";
     internal const string Assets = "cheaperinference-assets";
     private const int ImageLimit = 25 * 1024 * 1024;
     private static readonly HashSet<string> ImageFields = new(StringComparer.OrdinalIgnoreCase)
-        { "model", "prompt", "stream", "partial_images", "response_format", "images", "image", "image[]", "mask", "mask[]", "input_references" };
-
-    public override async IAsyncEnumerable<Model> ListModelsAsync([EnumeratorCancellation] CancellationToken ct)
-    {
-        if (ConfiguredApiKey() is not { Length: > 0 } key || string.IsNullOrWhiteSpace(key)) yield break;
-        var result = await FetchModelsAsync(key, ct);
-        foreach (var item in Array(Property(result, "data")))
-        {
-            if (String(item, "id") is not { Length: > 0 } model || Property(item, "active").ValueKind == JsonValueKind.False) continue;
-            var capabilities = Property(item, "capabilities");
-            var endpoint = String(item, "endpoint");
-            var type = String(item, "type")?.Trim().ToLowerInvariant() switch
-            {
-                "video" => "video",
-                "image" => "image",
-                "text" or "language" or "chat" => "language",
-                "speech" or "transcription" => "audio",
-                "embedding" => "embedding",
-                "reranking" => "reranking",
-                _ when Enabled(Property(capabilities, "video")) || endpoint?.Contains("/videos/", StringComparison.OrdinalIgnoreCase) == true => "video",
-                _ when Enabled(Property(capabilities, "image_generation")) || Enabled(Property(capabilities, "image_edit"))
-                    || endpoint?.Contains("/images/", StringComparison.OrdinalIgnoreCase) == true => "image",
-                _ when LooksLikeImage(model) => "image",
-                _ => "language"
-            };
-            var tags = capabilities.ValueKind == JsonValueKind.Object
-                ? capabilities.EnumerateObject().Where(field => Enabled(field.Value)).Select(field => field.Name).ToList() : [];
-            if (!string.IsNullOrWhiteSpace(endpoint)) tags.Add(endpoint);
-            yield return new() { Id = model, Name = String(item, "display_name") ?? String(item, "name") ?? model, Type = type,
-                OwnedBy = String(item, "owned_by") ?? Id, ContextWindow = Int(item, "context_length"), MaxTokens = Int(item, "max_output_tokens"),
-                Description = String(item, "description"), Created = ProviderModelJson.ReadCreated(item), Tags = tags.Count > 0 ? tags : null };
-        }
-    }
-
-    public Task<bool> IsImageModelAsync(string model, CancellationToken ct) => Task.FromResult(LooksLikeImage(model));
-
-    private static bool LooksLikeImage(string model) => model.Contains("-image", StringComparison.OrdinalIgnoreCase)
-        || model.StartsWith("flux", StringComparison.OrdinalIgnoreCase) || model.StartsWith("dall-e", StringComparison.OrdinalIgnoreCase);
-
-    private static bool Enabled(JsonElement value) => value.ValueKind == JsonValueKind.True
-        || value.ValueKind == JsonValueKind.String && bool.TryParse(value.GetString(), out var enabled) && enabled;
+        { "model", "prompt", "stream", "partial_images", "images", "image", "image[]", "mask", "mask[]" };
 
     public async Task<OpenAIImagesResponse> GenerateImageAsync(OpenAIImageGenerationRequest request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
     {
         var payload = ImageOptions(request, request.AdditionalProperties, request.Model, request.Prompt);
-        NativeMediaOptions.Set(payload, "response_format", "b64_json");
+        payload.TryAdd("response_format", JsonSerializer.SerializeToElement("b64_json"));
         var key = ApiKey();
         using var client = CreateClient();
         var (body, _) = await NativeHttp.PostJsonAsync(client, "images/generations", payload, Bearer(key), headers, Json, ct);
@@ -87,7 +48,9 @@ internal sealed partial class CheaperInferenceProvider(IHttpClientFactory client
         var payload = ImageOptions(request, request.AdditionalProperties, request.Model, request.Prompt);
         var references = (request.Images ?? []).Select(image => ImageReference(image.ImageUrl)).ToArray();
         var mask = request.Mask is null ? null : ImageReference(request.Mask.ImageUrl);
-        if (references.Length == 0 && request.ImageFiles is not { Length: > 0 }) throw new ProviderRequestException("An edit requires at least one image.");
+        if (references.Length == 0 && request.ImageFiles is not { Length: > 0 }
+            && payload.GetValueOrDefault("input_references") is not { ValueKind: JsonValueKind.Array })
+            throw new ProviderRequestException("An edit requires at least one image.");
         var multipart = request.ImageFiles is { Length: > 0 } || request.MaskFile is not null
             || references.Length > 0 && references.All(IsInline) && (mask is null || IsInline(mask));
         var key = ApiKey();
@@ -95,6 +58,8 @@ internal sealed partial class CheaperInferenceProvider(IHttpClientFactory client
         JsonElement body;
         if (multipart)
         {
+            payload.Remove("input_references");
+            payload.Remove("mask_reference");
             using var form = new MultipartFormDataContent();
             AddFields(form, ToObject(payload));
             foreach (var file in request.ImageFiles ?? []) AddFile(form, "image", file);
@@ -105,8 +70,8 @@ internal sealed partial class CheaperInferenceProvider(IHttpClientFactory client
         }
         else
         {
-            NativeMediaOptions.Set(payload, "input_references", references);
-            if (mask is not null) NativeMediaOptions.Set(payload, "mask", mask);
+            if (references.Length > 0) NativeMediaOptions.Set(payload, "input_references", references);
+            if (mask is not null) NativeMediaOptions.Set(payload, "mask_reference", mask);
             using var content = JsonContent.Create(payload, options: Json);
             body = await JsonAsync<JsonElement>(client, HttpMethod.Post, "images/edits", content, "Bearer", key, headers, ct);
         }
@@ -194,7 +159,8 @@ internal sealed partial class CheaperInferenceProvider(IHttpClientFactory client
                     foreach (var asset in assets) item.Remove(asset);
                 else items[index] = null;
             }
-        return NativeMediaOptions.Metadata(Id, NativeMediaOptions.SafeResult(JsonSerializer.SerializeToElement(raw, Json), key));
+        return ReportedProviderCost.Attach(NativeMediaOptions.Metadata(Id,
+            NativeMediaOptions.SafeResult(JsonSerializer.SerializeToElement(raw, Json), key)), BilledCost(body))!;
     }
 
     private static int? Int(JsonElement value, string field) => Property(value, field) is { ValueKind: JsonValueKind.Number } number
