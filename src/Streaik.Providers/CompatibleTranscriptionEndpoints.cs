@@ -17,7 +17,8 @@ internal sealed class CompatibleTranscriptionEndpoints(IHttpClientFactory client
     bool legacyMetadata = false, Func<JsonElement, string?>? detectedLanguage = null, bool? bracketBatchArrays = null,
     bool acceptSubtitles = false, Func<JsonElement, string?>? transcriptText = null,
     Action<Dictionary<string, JsonElement>>? prepareFields = null, bool allowFileUrl = false,
-    Func<HttpResponseMessage, decimal?>? billedCost = null)
+    Func<HttpResponseMessage, decimal?>? billedCost = null, Func<HttpResponseMessage, Dictionary<string, string>>? responseHeaders = null,
+    Func<HttpResponseMessage, double?>? audioSeconds = null)
 {
     private const int MaxAudioBytes = 25 * 1024 * 1024;
     private static readonly HashSet<string> Controls = new(StringComparer.OrdinalIgnoreCase) { "model", "file", "stream" };
@@ -92,13 +93,13 @@ internal sealed class CompatibleTranscriptionEndpoints(IHttpClientFactory client
             : await NativeHttp.ReadAsync<JsonElement>(response, Json, ct);
         var metadata = SafeMetadata(body);
         var result = new TranscriptionResponse { Text = plain && body.ValueKind == JsonValueKind.String ? body.GetString()! : TranscriptText(body),
-            Language = String(body, "language") ?? detectedLanguage?.Invoke(body), DurationInSeconds = Number(body, "duration"),
+            Language = String(body, "language") ?? detectedLanguage?.Invoke(body), DurationInSeconds = Number(body, "duration") ?? audioSeconds?.Invoke(response),
             Segments = Array(Property(body, "segments")).Select(part => new TranscriptionSegment { Text = String(part, "text") ?? "",
                 StartSecond = Number(part, "start") ?? (acceptPlainText ? Number(part, "start_second") ?? Number(part, "startSecond") : null) ?? 0,
                 EndSecond = Number(part, "end") ?? (acceptPlainText ? Number(part, "end_second") ?? Number(part, "endSecond") : null) ?? 0 }).ToArray(),
-            ProviderMetadata = ReportedProviderCost.Attach(NativeMediaOptions.Metadata(id, metadata), billedCost?.Invoke(response)) };
+            ProviderMetadata = Metadata(response, metadata) };
         if (includeResponseMetadata)
-            result.Response = new() { ModelId = model, Body = metadata, Timestamp = DateTime.UtcNow, Headers = NativeHttp.SafeResponseMetadataHeaders(response) };
+            result.Response = new() { ModelId = model, Body = metadata, Timestamp = DateTime.UtcNow, Headers = Headers(response) };
         return result;
     }
 
@@ -109,7 +110,8 @@ internal sealed class CompatibleTranscriptionEndpoints(IHttpClientFactory client
         {
             "wav" or "audio/wav" => ("wav", "audio/wav"), "mp3" or "audio/mpeg" => ("mp3", "audio/mpeg"),
             "webm" or "audio/webm" => ("webm", "audio/webm"), "flac" or "audio/flac" => ("flac", "audio/flac"),
-            "mp4" or "m4a" or "audio/mp4" => ("m4a", "audio/mp4"), "ogg" or "audio/ogg" => ("ogg", "audio/ogg"),
+            "mp4" or "m4a" or "audio/mp4" or "audio/x-m4a" or "video/mp4" => ("m4a", "audio/mp4"), "ogg" or "audio/ogg" => ("ogg", "audio/ogg"),
+            "opus" or "audio/opus" => ("opus", "audio/opus"),
             _ => throw new ProviderRequestException("Unsupported transcription audio format.", 415)
         };
         if (request.Audio.Length > ((MaxAudioBytes + 2) / 3) * 4)
@@ -129,7 +131,7 @@ internal sealed class CompatibleTranscriptionEndpoints(IHttpClientFactory client
         using var response = await SendAsync(endpoint, form, headers, ct);
         yield return new TranscriptionStreamStartPart();
         yield return new TranscriptionResponseMetadataPart { Timestamp = DateTime.UtcNow, ModelId = request.Model,
-            Headers = includeResponseMetadata ? NativeHttp.SafeResponseMetadataHeaders(response) : null };
+            Headers = includeResponseMetadata ? Headers(response) : null };
         if (emulate)
         {
             var plain = acceptSubtitles && IsTextFormat(fields);
@@ -148,15 +150,17 @@ internal sealed class CompatibleTranscriptionEndpoints(IHttpClientFactory client
         await foreach (var part in NativeHttp.ReadSseAsync<JsonElement>(response, Json, part => String(part, "type") is "transcript.text.done" or "error", ct))
         {
             var type = String(part, "type");
-            var metadata = request.IncludeRawChunks == true || includeResponseMetadata && type == "transcript.text.done" ? SafeMetadata(part) : part;
+            var metadata = request.IncludeRawChunks == true || responseHeaders is not null || includeResponseMetadata && type == "transcript.text.done" ? SafeMetadata(part) : part;
             if (request.IncludeRawChunks == true) yield return new TranscriptionRawPart { RawValue = metadata };
             switch (type)
             {
-                case "transcript.text.delta": yield return new TranscriptionDeltaPart { Delta = String(part, "delta") ?? "" }; break;
+                case "transcript.text.delta": yield return new TranscriptionDeltaPart { Delta = String(metadata, "delta") ?? "",
+                    ProviderMetadata = responseHeaders is null ? null : NativeMediaOptions.Metadata(id, metadata) }; break;
                 case "transcript.text.done":
-                    yield return new TranscriptionFinishPart { Text = TranscriptText(part),
+                    yield return new TranscriptionFinishPart { Text = TranscriptText(metadata),
                         Language = detectedLanguage?.Invoke(part),
-                        ProviderMetadata = includeResponseMetadata ? NativeMediaOptions.Metadata(id, metadata) : null,
+                        DurationInSeconds = audioSeconds is null ? null : Number(part, "duration") ?? audioSeconds(response),
+                        ProviderMetadata = includeResponseMetadata || billedCost is not null ? Metadata(response, metadata) : null,
                         Usage = includeResponseMetadata && Property(metadata, "usage") is { ValueKind: JsonValueKind.Object } usage
                             ? usage.EnumerateObject().ToDictionary(property => property.Name, property => property.Value) : null };
                     yield break;
@@ -168,6 +172,13 @@ internal sealed class CompatibleTranscriptionEndpoints(IHttpClientFactory client
 
     private JsonElement SafeMetadata(JsonElement body)
         => sanitizeResponseMetadata ? NativeMediaOptions.SafeResult(body, RequiredKey(credentials, id)) : body;
+
+    private Dictionary<string, string> Headers(HttpResponseMessage response)
+        => responseHeaders?.Invoke(response) ?? NativeHttp.SafeResponseMetadataHeaders(response);
+
+    private Dictionary<string, JsonElement>? Metadata(HttpResponseMessage response, JsonElement body)
+        => ReportedProviderCost.Attach(NativeMediaOptions.Metadata(id, responseHeaders is null ? body
+            : JsonSerializer.SerializeToElement(new { headers = Headers(response), raw = body }, Json)), billedCost?.Invoke(response));
 
     private bool HasFileUrl(Dictionary<string, JsonElement> fields)
     {
