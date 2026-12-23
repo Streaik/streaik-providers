@@ -2,6 +2,8 @@ using System.Runtime.CompilerServices;
 using System.Text.Json;
 using Microsoft.Extensions.DependencyInjection;
 using Streaik.OpenAI.Models;
+using Streaik.OpenAI.Models.Decisions;
+using Streaik.Providers.Decisions;
 using Streaik.Vercel.Models;
 using static Streaik.Providers.MediaHttp;
 
@@ -18,7 +20,7 @@ public static class JinaRegistration
 }
 
 internal sealed class JinaProvider(IHttpClientFactory clients, IProviderCredentials credentials)
-    : CompatibleChatProvider(clients, credentials, Id), INativeChatOptionsProvider, IEmbeddingMetadataProvider, IRerankingProvider
+    : CompatibleChatProvider(clients, credentials, Id), INativeChatOptionsProvider, IEmbeddingMetadataProvider, IRerankingProvider, IDecisionsProvider
 {
     internal const string Id = "jina";
     internal const string SearchClient = "jina-search";
@@ -163,6 +165,18 @@ internal sealed class JinaProvider(IHttpClientFactory clients, IProviderCredenti
         };
     }
 
+    public async Task<OpenAIDecisionResponse> DecideAsync(OpenAIDecisionRequest request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
+    {
+        using var client = CreateClient(SearchClient);
+        return await KeyedDecisions.SendSystemOneAsync(client, Id, ApiKey(), request, headers, ct);
+    }
+
+    public async Task<DecisionResponse> DecideAsync(DecisionRequest request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
+    {
+        using var client = CreateClient(SearchClient);
+        return await KeyedDecisions.SendAsync(client, Id, ApiKey(), request, headers, ct);
+    }
+
     private static IEnumerable<JsonElement> Items(JsonElement body, string name) => Property(body, name) is { ValueKind: JsonValueKind.Array } items
         ? items.EnumerateArray() : throw new JsonException($"Jina did not return a '{name}' array.");
 
@@ -172,6 +186,7 @@ internal sealed class JinaProvider(IHttpClientFactory clients, IProviderCredenti
     private static IEnumerable<Model> LegacyModels()
     {
         yield return new() { Id = "jina-deepsearch-v1", Name = "jina-deepsearch-v1", OwnedBy = "Jina", Type = "model", Created = 1740787200 };
+        yield return new() { Id = "jina-decision-v1", Name = "jina-decision-v1", OwnedBy = "Jina", Type = "decision" };
         foreach (var id in new[] { "jina-ocr-v1", "jina-reranker-v3.5", "jina-reranker-v3", "jina-reranker-m0", "jina-colbert-v2",
             "jina-reranker-v2-base-multilingual", "jina-reranker-v1-tiny-en", "jina-reranker-v1-turbo-en", "jina-reranker-v1-base-en", "jina-colbert-v1-en",
             "jina-embeddings-v3", "jina-embeddings-v4", "jina-clip-v2", "jina-code-embeddings-0.5b", "jina-code-embeddings-1.5b",
@@ -200,6 +215,7 @@ internal sealed class JinaProvider(IHttpClientFactory clients, IProviderCredenti
 
     private static IEnumerable<string> ModelTypes(string id)
     {
+        if (id.StartsWith("jina-decision", StringComparison.OrdinalIgnoreCase)) return ["decision"];
         if (id.StartsWith("jina-reranker", StringComparison.OrdinalIgnoreCase) || id.StartsWith("jina-colbert", StringComparison.OrdinalIgnoreCase))
             return ["reranking"];
         if (id.Contains("embedding", StringComparison.OrdinalIgnoreCase) || id.StartsWith("jina-clip", StringComparison.OrdinalIgnoreCase))
