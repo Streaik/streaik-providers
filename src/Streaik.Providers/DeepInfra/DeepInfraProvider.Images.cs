@@ -1,7 +1,5 @@
-using System.Net.Http.Json;
 using System.Runtime.CompilerServices;
 using System.Text.Json;
-using System.Text.Json.Nodes;
 using Streaik.OpenAI.Models;
 using static Streaik.Providers.MediaHttp;
 

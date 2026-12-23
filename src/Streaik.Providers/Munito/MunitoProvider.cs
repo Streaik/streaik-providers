@@ -6,7 +6,6 @@ using Streaik.Messages;
 using Streaik.OpenAI.Models;
 using Streaik.Responses;
 using Streaik.Responses.Streaming;
-using static Streaik.Providers.MediaHttp;
 
 namespace Streaik.Providers.Munito;
 

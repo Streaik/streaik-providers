@@ -6,7 +6,6 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Streaik.OpenAI.Models;
-using Streaik.Vercel.Models;
 using static Streaik.Providers.MediaHttp;
 
 namespace Streaik.Providers;

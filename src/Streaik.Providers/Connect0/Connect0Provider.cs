@@ -1,12 +1,10 @@
 using System.Net;
-using System.Net.Http.Json;
 using System.Runtime.CompilerServices;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using Microsoft.Extensions.DependencyInjection;
 using Streaik.OpenAI.Models;
 using Streaik.Responses;
-using Streaik.Responses.Streaming;
 using static Streaik.Providers.MediaHttp;
 
 namespace Streaik.Providers;

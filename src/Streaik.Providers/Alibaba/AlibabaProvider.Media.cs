@@ -3,7 +3,6 @@ using System.Text.Json;
 using Streaik.OpenAI.Models;
 using Streaik.Vercel.Models;
 using static Streaik.Providers.MediaHttp;
-using static Streaik.Providers.NativeHttp;
 
 namespace Streaik.Providers.Alibaba;
 

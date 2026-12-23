@@ -4,7 +4,6 @@ using System.Text.Json;
 using Microsoft.Extensions.DependencyInjection;
 using Streaik.Responses;
 using Streaik.Responses.Streaming;
-using static Streaik.Providers.MediaHttp;
 
 namespace Streaik.Providers;
 

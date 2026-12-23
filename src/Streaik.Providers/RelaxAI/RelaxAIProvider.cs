@@ -4,7 +4,6 @@ using System.Text.Json.Nodes;
 using Microsoft.Extensions.DependencyInjection;
 using Streaik.ChatCompletions.Models;
 using Streaik.OpenAI.Models;
-using Streaik.Vercel.Models;
 using static Streaik.Providers.MediaHttp;
 
 namespace Streaik.Providers.RelaxAI;

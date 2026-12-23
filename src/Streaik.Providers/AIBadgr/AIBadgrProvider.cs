@@ -1,9 +1,7 @@
 using System.Runtime.CompilerServices;
-using System.Text.Json;
 using Microsoft.Extensions.DependencyInjection;
 using Streaik.Messages;
 using Streaik.OpenAI.Models;
-using static Streaik.Providers.MediaHttp;
 
 namespace Streaik.Providers;
 

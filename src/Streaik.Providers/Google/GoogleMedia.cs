@@ -1,8 +1,6 @@
-using System.Net.Http.Json;
 using System.Net.Http.Headers;
 using System.Text.Json;
 using System.Text.Json.Nodes;
-using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Logging;
 using Streaik.OpenAI.Models;
 using Streaik.Vercel.Models;

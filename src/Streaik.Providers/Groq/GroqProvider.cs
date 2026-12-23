@@ -1,5 +1,4 @@
 using System.Runtime.CompilerServices;
-using System.Net.Http.Json;
 using System.Text.Json;
 using Streaik.ChatCompletions.Models;
 using Microsoft.AspNetCore.Http;

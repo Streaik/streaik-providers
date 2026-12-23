@@ -1,8 +1,6 @@
 using System.Net.Http.Headers;
-using System.Net.Http.Json;
 using System.Text.Json;
 using Streaik.OpenAI.Models;
-using static Streaik.Providers.MediaHttp;
 
 namespace Streaik.Providers;
 

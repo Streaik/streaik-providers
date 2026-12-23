@@ -1,4 +1,3 @@
-using System.Net.Http.Json;
 using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
 using System.Text;
@@ -7,7 +6,6 @@ using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.DependencyInjection;
 using Streaik.OpenAI.Models;
 using Streaik.Responses;
-using Streaik.Responses.Streaming;
 using static Streaik.Providers.MediaHttp;
 
 namespace Streaik.Providers;
