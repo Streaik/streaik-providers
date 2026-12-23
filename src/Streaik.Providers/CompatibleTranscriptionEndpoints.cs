@@ -18,7 +18,8 @@ internal sealed class CompatibleTranscriptionEndpoints(IHttpClientFactory client
     bool acceptSubtitles = false, Func<JsonElement, string?>? transcriptText = null,
     Action<Dictionary<string, JsonElement>>? prepareFields = null, bool allowFileUrl = false,
     Func<HttpResponseMessage, decimal?>? billedCost = null, Func<HttpResponseMessage, Dictionary<string, string>>? responseHeaders = null,
-    Func<HttpResponseMessage, double?>? audioSeconds = null)
+    Func<HttpResponseMessage, double?>? audioSeconds = null, Func<JsonElement, IEnumerable<JsonElement>>? transcriptSegments = null,
+    bool preserveJsonMultipart = false)
 {
     private const int MaxAudioBytes = 25 * 1024 * 1024;
     private static readonly HashSet<string> Controls = new(StringComparer.OrdinalIgnoreCase) { "model", "file", "stream" };
@@ -94,7 +95,7 @@ internal sealed class CompatibleTranscriptionEndpoints(IHttpClientFactory client
         var metadata = SafeMetadata(body);
         var result = new TranscriptionResponse { Text = plain && body.ValueKind == JsonValueKind.String ? body.GetString()! : TranscriptText(body),
             Language = String(body, "language") ?? detectedLanguage?.Invoke(body), DurationInSeconds = Number(body, "duration") ?? audioSeconds?.Invoke(response),
-            Segments = Array(Property(body, "segments")).Select(part => new TranscriptionSegment { Text = String(part, "text") ?? "",
+            Segments = (transcriptSegments?.Invoke(body) ?? Array(Property(body, "segments"))).Select(part => new TranscriptionSegment { Text = String(part, "text") ?? "",
                 StartSecond = Number(part, "start") ?? (acceptPlainText ? Number(part, "start_second") ?? Number(part, "startSecond") : null) ?? 0,
                 EndSecond = Number(part, "end") ?? (acceptPlainText ? Number(part, "end_second") ?? Number(part, "endSecond") : null) ?? 0 }).ToArray(),
             ProviderMetadata = Metadata(response, metadata) };
@@ -223,8 +224,8 @@ internal sealed class CompatibleTranscriptionEndpoints(IHttpClientFactory client
             if (defaultFormat is not null) fields.TryAdd("response_format", JsonSerializer.SerializeToElement(defaultFormat));
             foreach (var (name, value) in fields)
             {
-                if (value.ValueKind is JsonValueKind.Null or JsonValueKind.Undefined) continue;
-                if (value.ValueKind == JsonValueKind.Array && (bracketArrays || name is "timestamp_granularities" or "timestamp_granularities[]"))
+                if (value.ValueKind == JsonValueKind.Undefined || !preserveJsonMultipart && value.ValueKind == JsonValueKind.Null) continue;
+                if (value.ValueKind == JsonValueKind.Array && (!preserveJsonMultipart && bracketArrays || name is "timestamp_granularities" or "timestamp_granularities[]"))
                 {
                     var field = bracketArrays && !name.EndsWith("[]", StringComparison.Ordinal) ? name + "[]" : name;
                     foreach (var item in value.EnumerateArray()) Add(field, item);
