@@ -23,11 +23,12 @@ internal sealed class IdeogramProvider(IHttpClientFactory clients, IProviderCred
     internal const string Id = "ideogram";
     internal const string AssetClient = "ideogram-assets";
     private const int MediaLimit = 25 * 1024 * 1024;
-    private const string V3 = "ideogram-v3", V4 = "ideogram-v4", V45 = "ideogram-v4.5";
+    private const int PreciseEditMediaLimit = 50 * 1024 * 1024;
+    private const string V3 = "ideogram-v3", V4 = "ideogram-v4", V45 = "ideogram-v4.5", V46 = "ideogram-v4.6";
     private const string Transparent = V3 + "/generate-transparent", Reframe = V3 + "/reframe", Replace = V3 + "/replace-background", Upscale = "upscale";
     private static readonly (string Id, string Name)[] Models =
     [
-        (V45, "Ideogram 4.5"), (V4, "Ideogram 4.0"), (V3, "Ideogram 3.0"), (Transparent, "Ideogram 3.0 Generate (Transparent Background)"),
+        (V46, "Ideogram 4.6"), (V45, "Ideogram 4.5"), (V4, "Ideogram 4.0"), (V3, "Ideogram 3.0"), (Transparent, "Ideogram 3.0 Generate (Transparent Background)"),
         (Reframe, "Ideogram 3.0 Reframe"), (Replace, "Ideogram 3.0 Replace Background"), (Upscale, "Upscale")
     ];
     private static readonly string[] ReferenceFields = ["style_reference_images", "character_reference_images", "character_reference_images_mask"];
@@ -64,6 +65,9 @@ internal sealed class IdeogramProvider(IHttpClientFactory clients, IProviderCred
         var count = uploads.Length + references.Length;
         var endpoint = (model, count > 0, mask) switch
         {
+            (V46, false, false) => "v2/image/generate/ideogram-4-6",
+            (V46, true, false) => "v2/image/remix/ideogram-4-6",
+            (V46, true, true) => "v2/image/precise-edit/ideogram-4-6",
             (V45, false, false) => "v2/image/generate/ideogram-4-5",
             (V45, true, false) => "v2/image/remix/ideogram-4-5",
             (V45, true, true) => "v2/image/precise-edit/ideogram-4-5",
@@ -74,9 +78,10 @@ internal sealed class IdeogramProvider(IHttpClientFactory clients, IProviderCred
             (V4, true, false) => "v1/ideogram-v4/remix",
             (Transparent, false, false) or (Reframe or Replace, true, _) => "v1/" + model,
             (Upscale, true, _) => Upscale,
-            (V4, true, true) => throw new ProviderRequestException("Ideogram 4.0 does not provide a masked edit endpoint; use Ideogram 3.0."),
+            (V4, true, true) => throw new ProviderRequestException("Ideogram 4.0 does not provide a masked edit endpoint; use Ideogram 3.0, 4.5, or 4.6."),
             _ => throw new ProviderRequestException("The Ideogram model does not support the supplied inputs.")
         };
+        var mediaLimit = endpoint == "v2/image/precise-edit/ideogram-4-6" ? PreciseEditMediaLimit : MediaLimit;
         var key = RequiredKey(credentials, Id);
         var fields = Options(extensions);
         var warnings = new List<object>();
@@ -88,7 +93,7 @@ internal sealed class IdeogramProvider(IHttpClientFactory clients, IProviderCred
 
         if (n is { } requestedCount && fields["num_images"] is null) fields["num_images"] = requestedCount;
         if (style is not null && fields["style_type"] is null) fields["style_type"] = style;
-        if (model == V45)
+        if (model is V45 or V46)
         {
             if (size is not (null or "auto" or "") && fields["size"] is null) fields["size"] = size;
             if (fields["size"] is null && fields.Remove("resolution", out var reso)) fields["size"] = reso;
@@ -98,16 +103,16 @@ internal sealed class IdeogramProvider(IHttpClientFactory clients, IProviderCred
             fields["aspect_ratio"] = ratioText.Replace(':', 'x');
 
         var v3Edit = endpoint == "v1/edit";
-        var preciseEdit45 = endpoint == "v2/image/precise-edit/ideogram-4-5";
-        if (mask && model == V4) Ignore("mask", "Ideogram 4.0 does not provide a masked edit endpoint; use Ideogram 3.0 or 4.5.");
-        else if (mask && !v3Edit && !preciseEdit45) Ignore("mask", "The mask is not sent to the selected Ideogram endpoint.");
-        if (model != V45 && !v3Edit && count > 1) Ignore("files", "This Ideogram operation accepts one input image; used the first.");
-        if (model == V45)
+        var preciseEdit = endpoint.StartsWith("v2/image/precise-edit/", StringComparison.Ordinal);
+        if (mask && model == V4) Ignore("mask", "Ideogram 4.0 does not provide a masked edit endpoint; use Ideogram 3.0, 4.5, or 4.6.");
+        else if (mask && !v3Edit && !preciseEdit) Ignore("mask", "The mask is not sent to the selected Ideogram endpoint.");
+        if (model is not (V45 or V46) && !v3Edit && count > 1) Ignore("files", "This Ideogram operation accepts one input image; used the first.");
+        if (model is V45 or V46)
         {
-            if (count > 5) throw new ProviderRequestException("Ideogram 4.5 supports at most 5 input images.");
-            if (mask && count > 4) throw new ProviderRequestException("Masked Ideogram 4.5 edits support at most 4 input images.");
-            Drop("style_type", "Ideogram 4.5 does not use style_type.");
-            Drop("resolution", "Ideogram 4.5 uses size.");
+            if (count > 5) throw new ProviderRequestException($"{(model == V46 ? "Ideogram 4.6" : "Ideogram 4.5")} supports at most 5 input images.");
+            if (mask && count > 4) throw new ProviderRequestException($"Masked {(model == V46 ? "Ideogram 4.6" : "Ideogram 4.5")} edits support at most 4 input images.");
+            Drop("style_type", $"{(model == V46 ? "Ideogram 4.6" : "Ideogram 4.5")} does not use style_type.");
+            Drop("resolution", $"{(model == V46 ? "Ideogram 4.6" : "Ideogram 4.5")} uses size.");
             if (fields["json_prompt"] is not null)
             {
                 fields["prompt"] = fields["json_prompt"] is JsonValue value && value.TryGetValue<string>(out var text) ? text : fields["json_prompt"];
@@ -177,32 +182,36 @@ internal sealed class IdeogramProvider(IHttpClientFactory clients, IProviderCred
         if (count > 0)
         {
             var sourceField = model == Upscale ? "image_file" : v3Edit ? "images" : "image";
-            var referenceField = model == V45 ? "reference_images" : sourceField;
+            var referenceField = model is V45 or V46 ? "reference_images" : sourceField;
             foreach (var upload in uploads.Take(v3Edit ? uploads.Length : 1))
             {
-                if (upload.Length is <= 0 or > MediaLimit) throw new ProviderRequestException("Invalid Ideogram image upload size.");
+                if (upload.Length is <= 0 || upload.Length > mediaLimit) throw new ProviderRequestException("Invalid Ideogram image upload size.");
                 AddFile(form, sourceField, upload);
             }
-            if (model == V45)
+            if (model is V45 or V46)
                 foreach (var upload in uploads.Skip(1))
                 {
-                    if (upload.Length is <= 0 or > MediaLimit) throw new ProviderRequestException("Invalid Ideogram image upload size.");
+                    if (upload.Length is <= 0 || upload.Length > mediaLimit) throw new ProviderRequestException("Invalid Ideogram image upload size.");
                     AddFile(form, referenceField, upload);
                 }
-            var maxInlineReferences = model == V45 ? Math.Max(0, (mask ? 4 : 5) - uploads.Length) : uploads.Length == 0 ? 1 : 0;
+            var maxInlineReferences = model is V45 or V46 ? Math.Max(0, (mask ? 4 : 5) - uploads.Length) : uploads.Length == 0 ? 1 : 0;
             var inline = references.Take(v3Edit ? references.Length : maxInlineReferences).ToArray();
             for (var index = 0; index < inline.Length; index++)
             {
                 var reference = inline[index];
                 if (reference.FileId is not null) throw new ProviderRequestException("Ideogram requires uploaded or inline image data, not a file ID.");
-                var field = model == V45 && !v3Edit && uploads.Length == 0 && index == 0 ? sourceField : referenceField;
-                AddInline(form, field, reference.ImageUrl);
+                var field = model is V45 or V46 && !v3Edit && uploads.Length == 0 && index == 0 ? sourceField : referenceField;
+                AddInline(form, field, reference.ImageUrl, mediaLimit);
             }
-            if ((v3Edit || preciseEdit45) && maskUpload is { } file) AddFile(form, "mask", file);
-            else if ((v3Edit || preciseEdit45) && maskReference is { } inlineItem)
+            if ((v3Edit || preciseEdit) && maskUpload is { } file)
+            {
+                if (file.Length is <= 0 || file.Length > mediaLimit) throw new ProviderRequestException("Invalid Ideogram image upload size.");
+                AddFile(form, "mask", file);
+            }
+            else if ((v3Edit || preciseEdit) && maskReference is { } inlineItem)
             {
                 if (inlineItem.FileId is not null) throw new ProviderRequestException("Ideogram requires uploaded or inline mask image data, not a file ID.");
-                AddInline(form, "mask", inlineItem.ImageUrl);
+                AddInline(form, "mask", inlineItem.ImageUrl, mediaLimit);
             }
         }
 
@@ -257,12 +266,12 @@ internal sealed class IdeogramProvider(IHttpClientFactory clients, IProviderCred
     {
         if (value is not JsonValue item || !item.TryGetValue<string>(out var image))
             throw new ProviderRequestException("Ideogram reference images must be base64 strings.");
-        AddInline(form, field, image.StartsWith("data:", StringComparison.Ordinal) ? image : "data:image/png;base64," + image);
+        AddInline(form, field, image.StartsWith("data:", StringComparison.Ordinal) ? image : "data:image/png;base64," + image, MediaLimit);
     }
 
-    private static void AddInline(MultipartFormDataContent form, string field, string? value)
+    private static void AddInline(MultipartFormDataContent form, string field, string? value, int mediaLimit)
     {
-        if (value?.Length > ((MediaLimit + 2) / 3) * 4 + 64) throw new ProviderRequestException("Ideogram image exceeds the inline size limit.", 413);
+        if (value?.Length > ((mediaLimit + 2) / 3) * 4 + 64) throw new ProviderRequestException("Ideogram image exceeds the inline size limit.", 413);
         AddDataImage(form, field, value);
     }
 
