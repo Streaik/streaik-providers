@@ -1,11 +1,22 @@
 using System.Runtime.CompilerServices;
 using System.Text.Json;
 using Streaik.Vercel.Models;
+using static Streaik.Providers.MediaHttp;
 
 namespace Streaik.Providers;
 
 internal static class HttpFileTranscription
 {
+    internal static double? Number(JsonElement item, string name) => Property(item, name) is { ValueKind: JsonValueKind.Number } number
+        && number.TryGetDouble(out var value) && double.IsFinite(value) ? value : null;
+
+    internal static IEnumerable<TranscriptionSegment> Timings(JsonElement raw, string array, string text)
+    {
+        foreach (var item in Array(Property(raw, array)))
+            if (String(item, text) is { } value && Number(item, "start") is { } start && Number(item, "end") is { } end)
+                yield return new() { Text = value, StartSecond = start, EndSecond = end };
+    }
+
     internal static Dictionary<string, JsonElement> Metadata(string id, JsonElement body, Dictionary<string, string> headers, string? transactionId = null)
     {
         var metadata = body.EnumerateObject().ToDictionary(field => field.Name, field => field.Value);
