@@ -64,6 +64,7 @@ internal abstract class SessionAgentWire(string provider, string name, string se
     protected virtual bool CanResumeModel(SessionAgentReference reference, string model) => reference.Model == model;
     protected virtual bool IsValidReference(SessionAgentReference reference) => Identifier(reference.Session);
     protected virtual bool SupportsClientTools => false;
+    protected virtual bool RevealSessionId => true;
     protected Dictionary<string, JsonElement> Options(ResponseRequest request) => AgentWireMetadata.ScopedOptions(request, provider, NoReservedOptions);
 
     protected (SessionAgentReference? Previous, string? Text, ResponseMcpApprovalResponseItem[] Replies) ReadInput(ResponseRequest request)
@@ -93,7 +94,7 @@ internal abstract class SessionAgentWire(string provider, string name, string se
             if (item.Name != sessionTool || item.Status != "completed" || item.Output is not { } output
                 || String(output, "receipt") is not { } token) throw InvalidReceipt();
             previous = ReadReference(token, model);
-            if (previous.Item != id || String(output, "session_id") != previous.Session) throw InvalidReceipt();
+            if (previous.Item != id || RevealSessionId && String(output, "session_id") != previous.Session) throw InvalidReceipt();
             position = i;
             break;
         }
@@ -117,7 +118,8 @@ internal abstract class SessionAgentWire(string provider, string name, string se
     {
         var id = receiptPrefix + Guid.NewGuid().ToString("N");
         var token = Receipts().Write(provider, new(id, model, session, cursor, active, approvals, run, temporaryFiles, state));
-        return (AgentWireMetadata.Activity(provider, id, sessionTool, Element(new { session_id = session, receipt = token })), token);
+        return (AgentWireMetadata.Activity(provider, id, sessionTool, RevealSessionId
+            ? Element(new { session_id = session, receipt = token }) : Element(new { receipt = token })), token);
     }
 
     private ISessionAgentReceipts Receipts() => protection ?? throw new ProviderRequestException($"Protected {name} session receipts are not configured.", 501);

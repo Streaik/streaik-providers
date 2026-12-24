@@ -9,7 +9,8 @@ namespace Streaik.Providers;
 
 internal abstract class CompatibleGatewayAudio(IHttpClientFactory clients, IProviderCredentials credentials, string id,
     string? transcriptFormat = null, Action<Dictionary<string, JsonElement>>? transcriptFields = null,
-    Func<JsonElement, IEnumerable<JsonElement>>? transcriptSegments = null, Func<JsonElement, string?>? transcriptText = null)
+    Func<JsonElement, IEnumerable<JsonElement>>? transcriptSegments = null, Func<JsonElement, string?>? transcriptText = null,
+    Func<HttpResponseMessage, decimal?>? transcriptCost = null)
     : CompatibleChatEmbeddingProvider(clients, credentials, id, ""),
     ISpeechProvider, ITranscriptionProvider, INativeAudioTranscriptionProvider, INativeChatOptionsProvider
 {
@@ -18,7 +19,7 @@ internal abstract class CompatibleGatewayAudio(IHttpClientFactory clients, IProv
     protected CompatibleTranscriptionEndpoints Transcriptions { get; } = new(clients, credentials, id, path: "audio/transcriptions",
         includeResponseMetadata: true, batchResponseFormat: transcriptFormat, acceptPlainText: true, acceptSubtitles: true,
         sanitizeResponseMetadata: true, legacyMetadata: true, prepareFields: transcriptFields, transcriptSegments: transcriptSegments,
-        transcriptText: transcriptText, preserveJsonMultipart: true);
+        transcriptText: transcriptText, preserveJsonMultipart: true, billedCost: transcriptCost);
 
     protected override Dictionary<string, JsonElement> ChatPayload(ChatCompletionOptions request, bool stream)
         => NativeOptionsPayload.Build(request, ProviderId, Json, stream, mediaOptions: true, legacyMetadata: true);
