@@ -90,6 +90,12 @@ public static class ProviderServiceCollectionExtensions
     private sealed class ConfigurationProviderCredentials(IConfiguration configuration) : IProviderCredentials
     {
         public string? GetApiKey(string providerId) => configuration[$"Providers:{providerId}:ApiKey"]
-            ?? configuration[$"{providerId.ToUpperInvariant()}_API_KEY"];
+            ?? configuration[$"{providerId.ToUpperInvariant()}_API_KEY"]
+            ?? (providerId switch
+            {
+                "broadrouter" => configuration["BROADNET_API_KEY"],
+                "audiopodai" => configuration["AUDIOPOD_API_KEY"],
+                _ => null
+            });
     }
 }

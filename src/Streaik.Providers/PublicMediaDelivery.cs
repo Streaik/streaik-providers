@@ -12,6 +12,12 @@ internal static class PublicMediaDelivery
 
     internal static async Task<(string Data, string Mime)> DownloadAsync(HttpClient client, string url, string fallback, int limit, CancellationToken ct)
     {
+        var (bytes, mime) = await DownloadBytesAsync(client, url, fallback, limit, ct);
+        return (Convert.ToBase64String(bytes.AsSpan()), mime);
+    }
+
+    internal static async Task<(ArraySegment<byte> Data, string Mime)> DownloadBytesAsync(HttpClient client, string url, string fallback, int limit, CancellationToken ct)
+    {
         using var request = new HttpRequestMessage(HttpMethod.Get, RequirePublicHttpsUri(url));
         using var result = await NativeHttp.SendAsync(client, request, ct);
         var mime = result.Content.Headers.ContentType?.MediaType;
@@ -20,7 +26,7 @@ internal static class PublicMediaDelivery
             throw new IOException("Unexpected provider asset type.");
         if (result.Content.Headers.ContentLength > limit) throw new ProviderRequestException("Media exceeds the gateway's inline size limit.", 413);
         await using var stream = await result.Content.ReadAsStreamAsync(ct);
-        return (await BoundedBase64Async(stream, limit, ct), mime.ToLowerInvariant());
+        return (await BoundedBytesAsync(stream, limit, ct), mime.ToLowerInvariant());
     }
 
     internal static Uri RequirePublicHttpsUri(string? url)

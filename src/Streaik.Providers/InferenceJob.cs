@@ -29,11 +29,17 @@ internal static class InferenceJob
         var job = await NativeHttp.ReadAsync<JsonElement>(accepted, Json, ct);
         var id = String(job, "id");
         if (!NativeVideoMedia.ValidId(id)) throw new JsonException($"Invalid {provider} job ID.");
+        return await WaitAsync(client, accepted, provider, key, headers, path(Uri.EscapeDataString(id!)), completed, interval, ct);
+    }
+
+    internal static async Task<Snapshot> WaitAsync(HttpClient client, HttpResponseMessage accepted, string provider,
+        string key, IReadOnlyDictionary<string, string> headers, string route, string completed, TimeSpan interval, CancellationToken ct,
+        string? apiKeyHeader = null, bool requireStatus = false)
+    {
         using var budget = CancellationTokenSource.CreateLinkedTokenSource(ct);
         budget.CancelAfter(WaitLimit);
         var token = budget.Token;
         var retry = accepted.Headers.RetryAfter;
-        var route = path(Uri.EscapeDataString(id!));
         try
         {
             while (true)
@@ -41,7 +47,8 @@ internal static class InferenceJob
                 var delay = retry?.Delta ?? retry?.Date - DateTimeOffset.UtcNow ?? interval;
                 await Task.Delay(delay < MinimumDelay ? MinimumDelay : delay > WaitLimit ? WaitLimit : delay, token);
                 using var request = new HttpRequestMessage(HttpMethod.Get, route);
-                request.Headers.Authorization = new("Bearer", key);
+                if (apiKeyHeader is null) request.Headers.Authorization = new("Bearer", key);
+                else request.Headers.Add(apiKeyHeader, key);
                 NativeHttp.ApplyHeaders(request, headers);
                 using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, token);
                 retry = response.Headers.RetryAfter;
@@ -50,8 +57,9 @@ internal static class InferenceJob
                 if (response.StatusCode == HttpStatusCode.Accepted) continue;
                 var result = await ReadAsync(response, token);
                 var status = String(result.Body, "status");
-                if (status is null || status == completed) return result;
-                if (status is "queued" or "running" or "processing") continue;
+                if (requireStatus) status = status?.ToLowerInvariant();
+                if (status == completed || !requireStatus && status is null) return result;
+                if (status is "queued" or "running" or "processing" || requireStatus && status == "pending") continue;
                 if (status is "failed" or "cancelled" or "canceled")
                     throw new ProviderRequestException(NativeVideoMedia.Failure(result.Body, key, $"{provider} inference failed."), 502);
                 throw new JsonException($"Unexpected {provider} job status.");
