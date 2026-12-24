@@ -48,10 +48,11 @@ internal sealed partial class GoogleGeminiProvider
         if (usage.ValueKind == JsonValueKind.Object) native["usage"] = usage;
         if (annotations.Length != 0) native["annotations"] = JsonSerializer.SerializeToElement(annotations);
         if (parts.Length != 0 && annotations.Length != 0) native["content"] = JsonSerializer.SerializeToElement(parts);
+        var cost = BatchTranscriptionCost(model, usage, String(result, "service_tier") ?? (body["service_tier"] as JsonValue)?.ToString());
+        NativeUsageObserver?.Invoke(usage, cost, null);
         return new() { Text = text, Language = words.Select(word => String(word, "language_code")).FirstOrDefault(code => code is not null) ?? language,
             Segments = segments, Response = new() { Timestamp = DateTime.UtcNow, Headers = responseHeaders, Body = result },
-            ProviderMetadata = ReportedProviderCost.Attach(native.Count == 0 ? null : new() { ["google"] = JsonSerializer.SerializeToElement(native) },
-                BatchTranscriptionCost(model, usage, String(result, "service_tier") ?? (body["service_tier"] as JsonValue)?.ToString())) };
+            ProviderMetadata = ReportedProviderCost.Attach(native.Count == 0 ? null : new() { ["google"] = JsonSerializer.SerializeToElement(native) }, cost) };
     }
 
     private static double? Seconds(JsonElement value, string name) => String(value, name) is { } raw && raw.EndsWith('s')

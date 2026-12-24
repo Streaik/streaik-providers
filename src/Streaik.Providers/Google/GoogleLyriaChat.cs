@@ -9,7 +9,16 @@ internal sealed partial class GoogleGeminiProvider
     internal const int LyriaAudioLimit = 64 * 1024 * 1024;
     internal const int LyriaSignatureLimit = 8 * 1024 * 1024;
 
-    internal sealed record LyriaSong(IReadOnlyList<string> Text, JsonElement AudioPart, int InputTokens, int OutputTokens);
+    // Full-song generations (including Lyria 4 edits) are billed per successful request, not per token.
+    private const decimal Lyria4RequestCost = 0.10m;
+    private static decimal? LyriaRequestCost(string model) => model switch
+    {
+        GoogleModelIds.Lyria4 => Lyria4RequestCost,
+        GoogleModelIds.Lyria35 => 0.08m,
+        _ => null
+    };
+
+    internal sealed record LyriaSong(IReadOnlyList<string> Text, JsonElement AudioPart, int? InputTokens, int? OutputTokens, decimal Cost);
 
     internal async Task<LyriaSong> GenerateLyriaChatAsync(IReadOnlyList<JsonElement> parts, bool wav, CancellationToken ct)
     {
@@ -38,9 +47,10 @@ internal sealed partial class GoogleGeminiProvider
         if (String(audio, "thoughtSignature") is not { Length: > 0 and <= LyriaSignatureLimit })
             throw new JsonException("Google did not return a valid Lyria 4 audio signature.");
         var usage = Property(result, "usageMetadata");
-        return new(text, audio, Count("promptTokenCount"), Count("candidatesTokenCount"));
+        NativeUsageObserver?.Invoke(usage, Lyria4RequestCost, null);
+        return new(text, audio, Count("promptTokenCount"), Count("candidatesTokenCount"), Lyria4RequestCost);
 
-        int Count(string name) => Property(usage, name) is { ValueKind: JsonValueKind.Number } value && value.TryGetInt32(out var count) ? count : 0;
+        int? Count(string name) => Property(usage, name) is { ValueKind: JsonValueKind.Number } value && value.TryGetInt32(out var count) ? count : null;
     }
 
     private async Task<(JsonElement Body, Dictionary<string, string> Headers)> PostLyria4JsonAsync<T>(string path, T body, CancellationToken ct, bool revision = false)

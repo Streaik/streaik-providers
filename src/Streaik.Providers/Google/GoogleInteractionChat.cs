@@ -12,6 +12,9 @@ namespace Streaik.Providers;
 
 internal sealed partial class GoogleGeminiProvider : IChatBridgeProvider
 {
+    // The provider is request-scoped. The gateway can observe native accounting without adding fields to client protocols.
+    internal Action<JsonElement, decimal?, string?>? NativeUsageObserver { get; set; }
+
     public IChatCompletionsProvider ChatBridge => new InteractionBridge(this);
 
     internal IChatCompletionsProvider InteractionChat(JsonElement? options, IReadOnlyList<InteractionMcpServerTool>? mcp = null, bool replayMedia = false)
@@ -54,8 +57,10 @@ internal sealed partial class GoogleGeminiProvider : IChatBridgeProvider
             var extras = body.Store == false && media is null ? CaptureInteractionReplay(request.Model, steps) : null;
             if (ChatImages(steps, result) is { } images) (extras ??= [])["images"] = images;
             if (media is { } files) (extras ??= [])[InteractionMediaKey] = files;
+            var nativeUsage = Property(result, "usage");
+            NativeUsageObserver?.Invoke(nativeUsage, null, null);
             return new ChatCompletion { Id = "chatcmpl-" + Guid.NewGuid().ToString("N"), Model = request.Model,
-                Created = DateTimeOffset.UtcNow.ToUnixTimeSeconds(), Usage = ParseInteractionUsage(Property(result, "usage")),
+                Created = DateTimeOffset.UtcNow.ToUnixTimeSeconds(), Usage = ParseInteractionUsage(nativeUsage),
                 Choices = [new() { Index = 0, FinishReason = FinishReason(result, calls.Length), Message = new()
                     { Content = ChatText(result), ToolCalls = calls.Length > 0 ? calls : null,
                         AdditionalProperties = extras } }] };
@@ -74,6 +79,7 @@ internal sealed partial class GoogleGeminiProvider : IChatBridgeProvider
         var result = default(JsonElement);
         var accumulated = new StringBuilder();
         var streamSteps = new InteractionChatSteps();
+        var nativeUsageFromStream = default(JsonElement);
         ChatCompletionUsage? usageFromStream = null;
         try
         {
@@ -96,8 +102,14 @@ internal sealed partial class GoogleGeminiProvider : IChatBridgeProvider
                             id ??= String(interaction, "id");
                         }
                         // total_usage is cumulative, and can arrive on events without a step index.
-                        if (includeUsage)
-                            usageFromStream = ParseInteractionUsage(Property(Property(item, "metadata"), "total_usage")) ?? usageFromStream;
+                        if (Property(Property(item, "metadata"), "total_usage") is { ValueKind: JsonValueKind.Object } cumulative)
+                        {
+                            var parsed = includeUsage || NativeUsageObserver is not null ? ParseInteractionUsage(cumulative) : null;
+                            if (parsed is not null || usageFromStream is null &&
+                                (cumulative.EnumerateObject().Any() || nativeUsageFromStream.ValueKind == JsonValueKind.Undefined))
+                                nativeUsageFromStream = cumulative;
+                            usageFromStream = parsed ?? usageFromStream;
+                        }
                         streamSteps.Observe(item, type);
                         if (replayMedia && type is ("step.start" or "step.delta" or "step.stop") && streamSteps.HostedStep(item) is { } activity)
                             yield return Activity(activity, type == "step.stop");
@@ -139,10 +151,14 @@ internal sealed partial class GoogleGeminiProvider : IChatBridgeProvider
                     Choices = [new() { Index = 0, Delta = new() { Role = "assistant", ToolCalls = [new()
                         { Index = i, Id = call.Id, Type = "function", Function = new() { Name = call.Function.Name, Arguments = call.Function.Arguments } }] } }] };
             }
+            var nativeUsage = Property(result, "usage");
+            if (NativeUsageObserver is { } observe)
+                observe(nativeUsage.ValueKind == JsonValueKind.Object && (nativeUsage.EnumerateObject().Any() || nativeUsageFromStream.ValueKind == JsonValueKind.Undefined)
+                    ? nativeUsage : nativeUsageFromStream, null, null);
             yield return new ChatCompletionUpdate { Id = completionId, Created = created, Model = request.Model,
                 Choices = [new() { Index = 0, Delta = new(), FinishReason = FinishReason(result, calls.Count) }],
                 AdditionalProperties = replay ?? (body.Store == false && images is null && media is null ? CaptureInteractionReplay(request.Model, steps) : null) };
-            if (includeUsage && (ParseInteractionUsage(Property(result, "usage")) ?? usageFromStream) is { } usage)
+            if (includeUsage && (ParseInteractionUsage(nativeUsage) ?? usageFromStream) is { } usage)
                 yield return new ChatCompletionUpdate { Id = completionId, Created = created, Model = request.Model, Usage = usage };
         }
         finally { if (body.Store == true) await CleanUpAgentRunAsync(id); }

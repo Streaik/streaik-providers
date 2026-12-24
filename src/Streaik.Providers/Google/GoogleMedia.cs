@@ -74,9 +74,11 @@ internal sealed partial class GoogleGeminiProvider : IEmbeddingsProvider, IImage
         response.EnsureSuccessStatusCode();
         var result = await NativeHttp.ReadAsync<JsonElement>(response, Json, ct);
         var images = OutputParts(result).Where(x => String(x, "type") == "image").ToArray();
-        return ImageResult(images.Select(x => String(x, "data")),
+        var output = ImageResult(images.Select(x => String(x, "data")),
             images.Select(x => String(x, "mime_type")).FirstOrDefault() ?? format["mime_type"]!.ToString(),
             result, NativeHttp.SafeResponseMetadataHeaders(response));
+        NativeUsageObserver?.Invoke(Property(result, "usage"), null, null);
+        return output;
     }
 
     private async Task LogGeminiImageRejectionAsync(HttpResponseMessage response, string model, string key, CancellationToken ct)
@@ -175,6 +177,8 @@ internal sealed partial class GoogleGeminiProvider : IEmbeddingsProvider, IImage
         else if (format == "wav") body["response_format"] = new JsonObject { ["type"] = "audio", ["mime_type"] = "audio/wav" };
         var (result, responseHeaders) = model == GoogleModelIds.Lyria4 ? await PostLyria4JsonAsync(InteractionsPath, body, ct, revision: true)
             : await PostGoogleMediaAsync(InteractionsPath, body, ct, revision: true);
+        if (String(result, "status") is not (null or "completed") || Property(result, "error").ValueKind == JsonValueKind.Object)
+            throw InteractionFailed();
         var audio = OutputParts(result).LastOrDefault(part => String(part, "type") == "audio" && String(part, "data") is { Length: > 0 });
         var data = String(audio, "data") ?? throw new JsonException("Google did not return Lyria audio.");
         var limit = model == GoogleModelIds.Lyria4 ? LyriaAudioLimit : InlineLimit;
@@ -189,11 +193,11 @@ internal sealed partial class GoogleGeminiProvider : IEmbeddingsProvider, IImage
                 ? "audio/wav" : "audio/mpeg",
             _ => throw new JsonException("Google returned an unsupported Lyria audio format.")
         };
-        return SpeechResult(bytes, mime, body, result, responseHeaders);
+        return SpeechResult(bytes, mime, body, result, responseHeaders, LyriaRequestCost(model));
     }
 
-    private static SpeechProviderResponse SpeechResult(byte[] audio, string mime, JsonObject request, JsonElement result,
-        Dictionary<string, string> headers)
+    private SpeechProviderResponse SpeechResult(byte[] audio, string mime, JsonObject request, JsonElement result,
+        Dictionary<string, string> headers, decimal? cost = null)
     {
         var content = new ByteArrayContent(audio);
         content.Headers.ContentType = MediaTypeHeaderValue.TryParse(mime, out var type) ? type : new("audio/L16");
@@ -201,7 +205,8 @@ internal sealed partial class GoogleGeminiProvider : IEmbeddingsProvider, IImage
             .ToDictionary(field => field.Name, field => field.Value);
         if (Property(result, "service_tier").ValueKind is JsonValueKind.Null or JsonValueKind.Undefined && request["service_tier"] is JsonValue tier)
             metadata["service_tier"] = JsonSerializer.SerializeToElement(tier, Json);
-        return new(content, metadata.Count == 0 ? null : new() { ["google"] = JsonSerializer.SerializeToElement(metadata, Json) })
+        NativeUsageObserver?.Invoke(Property(result, "usage"), cost, null);
+        return new(content, ReportedProviderCost.Attach(metadata.Count == 0 ? null : new() { ["google"] = JsonSerializer.SerializeToElement(metadata, Json) }, cost))
         { RequestBody = request, ResponseBody = WithoutGoogleMedia(result), ResponseHeaders = headers };
     }
 
@@ -254,9 +259,12 @@ internal sealed partial class GoogleGeminiProvider : IEmbeddingsProvider, IImage
             ["data"] = await BoundedBase64Async(audio, InlineLimit, ct) });
         body["store"] = false;
         var (result, responseHeaders) = await PostGoogleMediaAsync(InteractionsPath, body, ct, revision: true);
-        return new() { Text = InteractionText(result), Language = language,
+        var text = InteractionText(result);
+        var usage = Property(result, "usage");
+        NativeUsageObserver?.Invoke(usage, null, null);
+        return new() { Text = text, Language = language,
             Response = new() { Timestamp = DateTime.UtcNow, Headers = responseHeaders, Body = result },
-            ProviderMetadata = Property(result, "usage").ValueKind == JsonValueKind.Object ? new() { ["google"] = Property(result, "usage") } : null };
+            ProviderMetadata = usage.ValueKind == JsonValueKind.Object ? new() { ["google"] = usage } : null };
     }
 
     private async Task<(JsonElement Body, Dictionary<string, string> Headers)> PostGoogleMediaAsync<T>(string path, T body,

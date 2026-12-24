@@ -122,8 +122,10 @@ internal sealed partial class GoogleGeminiProvider
                 (inline, mime) = await DownloadGoogleVideoAsync(client, key, uri, InlineLimit / data.Length, ct);
             if (inline is not null) videos.Add(new() { Type = "base64", Data = inline, MediaType = mime });
         }
-        return videos.Count == 0 ? Failure(model) : new VideoOperationCompletedResult { Videos = videos,
-            Response = VideoResponse(model) };
+        if (videos.Count == 0) return Failure(model);
+        if (operation.StartsWith("omni_", StringComparison.Ordinal))
+            NativeUsageObserver?.Invoke(Property(status, "usage"), null, model);
+        return new VideoOperationCompletedResult { Videos = videos, Response = VideoResponse(model) };
     }
 
     private static string VeoOperationPath(string name)
