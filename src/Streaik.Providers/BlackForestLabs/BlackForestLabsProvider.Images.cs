@@ -59,6 +59,7 @@ internal sealed partial class BlackForestLabsProvider
         var flux31 = model == Flux31Image;
         var flux3 = flux31 || model is "flux-3-image" or "flux-3-image-klein";
         var tool = model.StartsWith("flux-tools/", StringComparison.Ordinal);
+        var vto = model == FluxVtoV2;
         var erase = model == "flux-tools/erase-v1";
         var outpaint = model == "flux-tools/outpainting-v1";
 
@@ -73,9 +74,20 @@ internal sealed partial class BlackForestLabsProvider
             if (payload["webhook_url"] is not null) throw new ProviderRequestException("This FLUX 3.1 route polls for results and does not support webhook delivery.");
             if (payload.Remove("seed")) warnings.Add(Warning("seed"));
         }
-        if (mask is not null && !erase && !flux31) warnings.Add(Warning("mask"));
+        if (vto && mask is not null) warnings.Add(Warning("mask"));
+        else if (mask is not null && !erase && !flux31) warnings.Add(Warning("mask"));
 
-        if (!tool || outpaint)
+        if (vto)
+        {
+            if (string.IsNullOrWhiteSpace(prompt)) throw new ProviderRequestException("'prompt' is required.");
+            payload["prompt"] = prompt;
+            if (!HasText(payload["person"]) && images.Count > 0) payload["person"] = images[0];
+            if (!HasText(payload["garment"]) && images.Count > 1) payload["garment"] = images[1];
+            if (!HasText(payload["person"]) || !HasText(payload["garment"]))
+                throw new ProviderRequestException("FLUX VTO requires both person and garment images.");
+            if (images.Count > 2) warnings.Add(Warning("files", "Only the first two images are used (person and garment)."));
+        }
+        else if (!tool || outpaint)
         {
             if (!tool && string.IsNullOrWhiteSpace(prompt)) throw new ProviderRequestException("'prompt' is required.");
             if (!string.IsNullOrWhiteSpace(prompt)) payload["prompt"] = prompt;
@@ -179,6 +191,7 @@ internal sealed partial class BlackForestLabsProvider
             && int.TryParse(h, NumberStyles.None, CultureInfo.InvariantCulture, out var height) && height > 0 ? (width, height) : null;
 
     private static string? ReadString(JsonNode? node) => node is JsonValue value && value.TryGetValue<string>(out var text) ? text : null;
+    private static bool HasText(JsonNode? node) => ReadString(node) is { Length: > 0 };
 
     private static IEnumerable<string> ImageSamples(JsonElement media)
     {
