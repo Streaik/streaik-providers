@@ -70,21 +70,39 @@ internal sealed class AgentResponses(string model, string provider, string? resp
         Content = new ResponseMessageContent([new OutputTextPart(text) { Annotations = annotations ?? [] }])
     };
 
-    internal IEnumerable<ResponseStreamPart> StartText(string? itemId = null)
+    internal IEnumerable<ResponseStreamPart> StartText(string? itemId = null, bool refusal = false)
     {
-        var item = Message("", itemId: itemId);
+        var item = refusal ? Refusal("", itemId!) : Message("", itemId: itemId);
         var index = output.Count;
         output.Add(item);
         yield return new ResponseOutputItemAdded { SequenceNumber = sequence++, OutputIndex = index,
             Item = new() { Id = item.Id, Role = "assistant", Type = "message", Status = "in_progress" } };
         yield return new ResponseContentPartAdded { SequenceNumber = sequence++, OutputIndex = index, ItemId = item.Id!, ContentIndex = 0,
-            Part = WirePart("") };
+            Part = refusal ? RefusalPart("") : WirePart("") };
     }
 
     internal ResponseOutputTextDelta TextDelta(int index, string delta, string? itemId = null) => new()
     { SequenceNumber = sequence++, Outputindex = index, ItemId = itemId ?? TextId, ContentIndex = 0, Delta = delta };
 
     internal int NextIndex => output.Count;
+
+    internal static ResponseInputMessage Refusal(string text, string itemId) => new()
+    {
+        Id = itemId, Role = ResponseRole.Assistant, Status = "completed",
+        Content = new ResponseMessageContent([new RefusalContentPart { Refusal = text }])
+    };
+
+    internal ResponseRefusalDelta RefusalDelta(int index, string delta, string itemId) => new()
+    { SequenceNumber = sequence++, OutputIndex = index, ItemId = itemId, ContentIndex = 0, Delta = delta };
+
+    internal IEnumerable<ResponseStreamPart> EndRefusal(int index, string text, string itemId)
+    {
+        var item = Refusal(text, itemId);
+        output[index] = item;
+        yield return new ResponseRefusalDone { SequenceNumber = sequence++, OutputIndex = index, ItemId = itemId, ContentIndex = 0, Refusal = text };
+        yield return new ResponseContentPartDone { SequenceNumber = sequence++, OutputIndex = index, ItemId = itemId, ContentIndex = 0, Part = RefusalPart(text) };
+        yield return new ResponseOutputItemDone { SequenceNumber = sequence++, OutputIndex = index, Item = WireItem(item) };
+    }
 
     internal IEnumerable<ResponseStreamPart> EndText(int index, string text, object[]? annotations = null, string? itemId = null)
     {
@@ -149,11 +167,31 @@ internal sealed class AgentResponses(string model, string provider, string? resp
     internal IEnumerable<ResponseStreamPart> Function(ResponseFunctionCallItem item)
     {
         var index = NextIndex;
-        output.Add(item);
-        yield return new ResponseOutputItemAdded { SequenceNumber = sequence++, OutputIndex = index,
-            Item = WireItem(new ResponseFunctionCallItem { Id = item.Id, CallId = item.CallId, Name = item.Name, Arguments = "", Status = "in_progress" }) };
-        yield return new ResponseOutputItemDone { SequenceNumber = sequence++, OutputIndex = index, Item = WireItem(item) };
+        yield return StartFunction(item);
+        yield return EndFunction(index, item);
     }
+
+    internal ResponseOutputItemAdded StartFunction(ResponseFunctionCallItem item)
+    {
+        var pending = new ResponseFunctionCallItem { Id = item.Id, CallId = item.CallId, Name = item.Name, Arguments = "", Status = "in_progress" };
+        var index = NextIndex;
+        output.Add(pending);
+        return new() { SequenceNumber = sequence++, OutputIndex = index, Item = WireItem(pending) };
+    }
+
+    internal ResponseFunctionCallArgumentsDelta FunctionDelta(int index, string delta, string itemId) => new()
+    { SequenceNumber = sequence++, OutputIndex = index, ItemId = itemId, Delta = delta };
+
+    internal ResponseFunctionCallArgumentsDone FunctionDone(int index, string arguments, string itemId) => new()
+    { SequenceNumber = sequence++, OutputIndex = index, ItemId = itemId, Arguments = arguments };
+
+    internal ResponseOutputItemDone EndFunction(int index, ResponseFunctionCallItem item)
+    {
+        output[index] = item;
+        return new() { SequenceNumber = sequence++, OutputIndex = index, Item = WireItem(item) };
+    }
+
+    internal void DiscardLast() => output.RemoveAt(output.Count - 1);
 
     internal IEnumerable<ResponseStreamPart> Approval(ResponseMcpApprovalRequestItem item)
     {
@@ -168,5 +206,9 @@ internal sealed class AgentResponses(string model, string provider, string? resp
 
     private static ResponseStreamContentPart WirePart(string text, object[]? annotations = null)
         => JsonSerializer.SerializeToElement<ResponseContentPart>(new OutputTextPart(text) { Annotations = annotations ?? [] }, ResponseJson.Default)
+            .Deserialize<ResponseStreamContentPart>(ResponseJson.Default)!;
+
+    private static ResponseStreamContentPart RefusalPart(string text)
+        => JsonSerializer.SerializeToElement<ResponseContentPart>(new RefusalContentPart { Refusal = text }, ResponseJson.Default)
             .Deserialize<ResponseStreamContentPart>(ResponseJson.Default)!;
 }

@@ -16,6 +16,7 @@ internal sealed record SessionAgentReference(string Item, string Model, string S
 internal interface ISessionAgentReceipts
 {
     void EnsureAvailable(string provider);
+    string CallerScope(string provider);
     string Write(string provider, SessionAgentReference reference);
     SessionAgentReference Read(string provider, string token);
 }
@@ -60,6 +61,7 @@ internal abstract class SessionAgentWire(string provider, string name, string se
     protected string? ConfiguredKey() => credentials.GetApiKey(provider);
     protected string Key() => RequiredKey(credentials, provider);
     protected virtual bool IsSessionModel(string model) => model == AgentModel;
+    protected virtual bool CanResumeModel(SessionAgentReference reference, string model) => reference.Model == model;
     protected virtual bool IsValidReference(SessionAgentReference reference) => Identifier(reference.Session);
     protected virtual bool SupportsClientTools => false;
     protected Dictionary<string, JsonElement> Options(ResponseRequest request) => AgentWireMetadata.ScopedOptions(request, provider, NoReservedOptions);
@@ -105,7 +107,7 @@ internal abstract class SessionAgentWire(string provider, string name, string se
     protected SessionAgentReference ReadReference(string token, string model)
     {
         var reference = Receipts().Read(provider, token);
-        if (reference.Model != model || !IsValidReference(reference)) throw InvalidReceipt();
+        if (!CanResumeModel(reference, model) || !IsValidReference(reference)) throw InvalidReceipt();
         return reference;
     }
 
@@ -119,6 +121,7 @@ internal abstract class SessionAgentWire(string provider, string name, string se
     }
 
     private ISessionAgentReceipts Receipts() => protection ?? throw new ProviderRequestException($"Protected {name} session receipts are not configured.", 501);
+    protected string ReceiptCallerScope() => Receipts().CallerScope(provider);
     private ProviderRequestException InvalidReceipt() => new($"Invalid or unavailable {name} session receipt.", 403);
 
     protected static JsonElement Element<T>(T value) => JsonSerializer.SerializeToElement(value, Json);
