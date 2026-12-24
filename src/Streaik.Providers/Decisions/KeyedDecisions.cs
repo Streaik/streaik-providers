@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using Streaik.OpenAI.Models.Decisions;
 using Streaik.Vercel.Models;
 using static Streaik.Providers.Decisions.DecisionResults;
@@ -9,19 +10,22 @@ namespace Streaik.Providers.Decisions;
 internal static class KeyedDecisions
 {
     internal static async Task<DecisionResponse> SendAsync(HttpClient client, string provider, string key,
-        DecisionRequest request, IReadOnlyDictionary<string, string> headers, CancellationToken ct, bool jev = false, bool greenPT = false)
+        DecisionRequest request, IReadOnlyDictionary<string, string> headers, CancellationToken ct, bool jev = false, bool greenPT = false, bool decisionNode = false)
     {
-        DecisionRequests.Validate(request);
-        if (request.Questions.Count > (greenPT ? 32 : jev ? 64 : 400)) throw new ProviderRequestException("Too many decision questions.");
+        DecisionRequests.Validate(request, requiresInstructions: !decisionNode);
+        if (!decisionNode && request.Questions.Count > (greenPT ? 32 : jev ? 64 : 400)) throw new ProviderRequestException("Too many decision questions.");
         var state = DecisionRequests.State(request);
         if (state.ValueKind is JsonValueKind.Null or JsonValueKind.Undefined) throw new ProviderRequestException("Decision state cannot be null.");
+        if (decisionNode && request.StateFormat == "sdk") state = SystemOneState(state);
         var questions = new Dictionary<string, object>();
         foreach (var (id, question) in request.Questions)
         {
             if ((jev || greenPT) && (id.Length > 128 || id == "__proto__")) throw new ProviderRequestException("Invalid decision question ID.");
-            var instructions = question.Instructions!.Value;
-            if (!jev && !greenPT && instructions.ValueKind != JsonValueKind.String) throw new ProviderRequestException("Keln decision instructions must be text.");
-            var item = new Dictionary<string, object?> { ["type"] = Type(question), ["instructions"] = greenPT ? instructions : Render(question.Instructions) };
+            var instructions = question.Instructions?.Value;
+            if (!jev && !greenPT && !decisionNode && instructions?.ValueKind != JsonValueKind.String) throw new ProviderRequestException("Keln decision instructions must be text.");
+            var item = new Dictionary<string, object?> { ["type"] = Type(question) };
+            if (!decisionNode || instructions is not null)
+                item["instructions"] = greenPT || decisionNode ? instructions : Render(question.Instructions);
             switch (question)
             {
                 case DecisionBooleanQuestion { Criteria: { } criteria }:
@@ -45,7 +49,8 @@ internal static class KeyedDecisions
         var payload = new Dictionary<string, object> { ["model"] = request.Model, ["state"] = state, ["questions"] = questions };
         foreach (var option in DecisionRequests.Options(request, provider))
         {
-            if (!jev || option.Name is not ("provider" or "providers_blocked" or "provider_order" or "si_route" or "user"))
+            if (!(decisionNode && option.Name is "assets" or "images")
+                && (!jev || option.Name is not ("provider" or "providers_blocked" or "provider_order" or "si_route" or "user")))
                 throw new ProviderRequestException($"Unsupported decision option '{option.Name}'.");
             if (option.Name == "user" && option.Value.ValueKind is not (JsonValueKind.String or JsonValueKind.Null))
                 throw new ProviderRequestException("JEV user must be a string or null.");
@@ -53,18 +58,36 @@ internal static class KeyedDecisions
         }
         var wire = JsonSerializer.SerializeToElement(payload, DecisionRequests.Json);
         if (jev) ValidateSize(wire);
-        var (body, upstream) = await NativeHttp.PostJsonAsync(client, greenPT ? "systemone" : "v1/decisions", wire, NativeHttp.Bearer(key), headers, DecisionRequests.Json, ct);
+        var (body, upstream) = await NativeHttp.PostJsonAsync(client, decisionNode ? "v1/systemone" : greenPT ? "systemone" : "v1/decisions",
+            wire, NativeHttp.Bearer(key), headers, DecisionRequests.Json, ct, decisionNode ? DecisionNodeError : null,
+            decisionNode ? DecisionNodeErrorCode : null);
         body = NativeMediaOptions.SafeResult(body, key);
         if (greenPT && String(body, "model") != request.Model) throw new JsonException("Decision response model mismatch.");
         var native = Property(body, "answers");
         if (native.ValueKind != JsonValueKind.Object || native.EnumerateObject().Count() != questions.Count)
             throw new JsonException("The decision response must answer each question exactly once.");
-        var answers = request.Questions.ToDictionary(x => x.Key, x => ReadAnswer(x.Value, Property(native, x.Key), jev, greenPT), StringComparer.Ordinal);
+        var answers = request.Questions.ToDictionary(x => x.Key, x => ReadAnswer(x.Value, Property(native, x.Key), jev, greenPT, decisionNode), StringComparer.Ordinal);
         var usage = Property(body, "usage");
         var output = jev && Property(usage, "output_tokens").ValueKind == JsonValueKind.Undefined ? 0 : Integer(usage, "output_tokens");
+        var responseHeaders = NativeHttp.SafeResponseMetadataHeaders(upstream);
+        if (decisionNode)
+            foreach (var (name, value) in upstream)
+                if (name.ToLowerInvariant() is "x-decisionnode-request-id" or "x-decisionnode-model" or "x-decisionnode-latency-ms"
+                    or "x-decisionnode-image-tokens" or "x-decisionnode-safety" or "server-timing") responseHeaders[name] = value;
         return Sdk(provider, jev ? String(body, "model") ?? request.Model : RequiredModel(body), body,
-            NativeHttp.SafeResponseMetadataHeaders(upstream), answers, Integer(usage, "input_tokens"), output);
+            responseHeaders, answers, Integer(usage, "input_tokens"), output);
     }
+
+    internal static string? DecisionNodeError(JsonElement body)
+    {
+        var detail = Property(body, "detail");
+        var message = ProviderErrorText.FromJson(body);
+        if (message is null && detail.ValueKind == JsonValueKind.Array)
+            message = string.Join("; ", detail.EnumerateArray().Select(issue => String(issue, "msg") ?? String(issue, "type")).OfType<string>());
+        return message;
+    }
+
+    internal static string? DecisionNodeErrorCode(JsonElement body) => ProviderErrorText.ReadString(Property(Property(body, "detail"), "error_type"));
 
     internal static void ValidateSize(JsonElement wire)
     {
@@ -72,7 +95,7 @@ internal static class KeyedDecisions
             throw new ProviderRequestException("SurplusIntelligence decisions are limited to 10 MB.", 413);
     }
 
-    private static DecisionAnswer ReadAnswer(DecisionQuestion question, JsonElement body, bool jev, bool greenPT)
+    private static DecisionAnswer ReadAnswer(DecisionQuestion question, JsonElement body, bool jev, bool greenPT, bool decisionNode)
     {
         var type = String(body, "type");
         if (jev && type == "refusal") return new DecisionRefusalAnswer();
@@ -84,23 +107,24 @@ internal static class KeyedDecisions
                 return new DecisionBooleanAnswer { Probability = Probability(Property(body, "noul")) };
             case DecisionChoiceQuestion choice:
                 var key = String(body, "choice");
-                if (greenPT) _ = Probability(Property(body, "confidence"));
-                var choices = ReadDistribution(probabilities, choice.Criteria.Keys, jev || greenPT);
-                if (key is null || !choice.Criteria.ContainsKey(key) || choices is not null && choices[key] + 1e-6 < choices.Values.Max())
+                if (greenPT || decisionNode) _ = Probability(Property(body, "confidence"));
+                var choices = ReadDistribution(probabilities, choice.Criteria.Keys, jev || greenPT || decisionNode);
+                if (key is null || !choice.Criteria.ContainsKey(key) || !decisionNode && choices is not null && choices[key] + 1e-6 < choices.Values.Max())
                     throw new JsonException("Invalid decision choice.");
                 return new DecisionChoiceAnswer { Choice = key, Probabilities = choices };
             case DecisionScoreQuestion score:
                 var keys = Enumerable.Range(0, score.Criteria.Count()).Select(DecisionRequests.Index).ToArray();
-                if (greenPT)
+                if (greenPT || decisionNode)
                 {
                     _ = Probability(Property(body, "confidence"));
                     var legend = Property(body, "legend");
                     if (legend.ValueKind != JsonValueKind.Object || legend.EnumerateObject().Count() != keys.Length || keys.Any(key => !legend.TryGetProperty(key, out _)))
-                        throw new JsonException("Invalid GreenPT decision score legend.");
+                        throw new JsonException("Invalid System One decision score legend.");
                 }
-                var levels = ReadDistribution(probabilities, keys, jev || greenPT);
+                var levels = ReadDistribution(probabilities, keys, jev || greenPT || decisionNode);
                 var value = Number(Property(body, "score"));
-                if (value < 0 || value > keys.Length - 1 || levels is not null
+                // DecisionNode's reported expected score is computed before rounding the distribution.
+                if (value < 0 || value > keys.Length - 1 || !decisionNode && levels is not null
                     && Math.Abs(value - keys.Select((k, i) => levels[k] * i).Sum()) > (jev ? 0.001 : 1e-6))
                     throw new JsonException("Invalid probability-weighted decision score.");
                 return new DecisionScoreAnswer { Score = value, Probabilities = levels };
@@ -118,15 +142,17 @@ internal static class KeyedDecisions
         ? input.Value.GetString() : input.Value.GetRawText();
 
     internal static async Task<OpenAIDecisionResponse> SendSystemOneAsync(HttpClient client, string provider, string key,
-        OpenAIDecisionRequest request, IReadOnlyDictionary<string, string> headers, CancellationToken ct, bool greenPT = false)
+        OpenAIDecisionRequest request, IReadOnlyDictionary<string, string> headers, CancellationToken ct, bool greenPT = false, bool decisionNode = false)
     {
         DecisionRequests.Validate(request);
-        if (request.SafetyIdentifier is not null || request.AdditionalProperties?.Count > 0
+        if (request.SafetyIdentifier is not null || !decisionNode && request.AdditionalProperties?.Count > 0
             || request.PromptCacheKey is not null || request.PromptCacheOptions is not null)
             throw new ProviderRequestException("System One does not support additional OpenAI decision options.");
-        var mapped = new DecisionRequest { Model = request.Model, State = new(greenPT && request.Input.Text is null
-            ? JsonSerializer.SerializeToElement(new { messages = request.Input }, DecisionRequests.Json)
-            : JsonSerializer.SerializeToElement(request.Input, DecisionRequests.Json)) };
+        var state = greenPT && request.Input.Text is null ? JsonSerializer.SerializeToElement(new { messages = request.Input }, DecisionRequests.Json)
+            : JsonSerializer.SerializeToElement(request.Input, DecisionRequests.Json);
+        var mapped = new DecisionRequest { Model = request.Model, State = new(decisionNode ? SystemOneState(state) : state) };
+        if (decisionNode && request.AdditionalProperties is { Count: > 0 } options)
+            mapped.ProviderOptions = new() { [provider] = JsonSerializer.SerializeToElement(options, DecisionRequests.Json) };
         string QuestionId(int i) => (greenPT ? "question-" : "") + DecisionRequests.Index(i);
         for (var i = 0; i < request.Questions.Count; i++)
         {
@@ -139,11 +165,16 @@ internal static class KeyedDecisions
                 OpenAIDecisionScoreQuestion score => new DecisionScoreQuestion { Criteria = score.Levels.Select(level => Describe(level.Label, level.Description)).ToArray() },
                 _ => throw new ProviderRequestException("Unsupported decision question.")
             };
-            item.Instructions = greenPT ? new DecisionInput(JsonSerializer.SerializeToElement(question.InstructionContent, DecisionRequests.Json)) : new DecisionInput(question.InstructionContent.Text
-                 ?? throw new ProviderRequestException("Keln decision instructions must be text."));
+            if (greenPT || decisionNode)
+            {
+                var instructions = JsonSerializer.SerializeToElement(question.InstructionContent, DecisionRequests.Json);
+                item.Instructions = new DecisionInput(decisionNode ? SystemOneState(instructions) : instructions);
+            }
+            else item.Instructions = new DecisionInput(question.InstructionContent.Text
+                ?? throw new ProviderRequestException("Keln decision instructions must be text."));
             mapped.Questions.Add(QuestionId(i), item);
         }
-        var result = await SendAsync(client, provider, key, mapped, headers, ct, greenPT: greenPT);
+        var result = await SendAsync(client, provider, key, mapped, headers, ct, greenPT: greenPT, decisionNode: decisionNode);
         var body = (JsonElement)result.Response!.Body!;
         var usage = Property(body, "usage").Deserialize<OpenAIDecisionUsage>(DecisionRequests.Json)!;
         usage.TotalTokens = checked(usage.InputTokens + usage.OutputTokens);
@@ -151,30 +182,48 @@ internal static class KeyedDecisions
         {
             Model = RequiredModel(body), Usage = usage,
             Answers = request.Questions.Select((question, i) => OpenAIAnswer(question, result.Answers[QuestionId(i)],
-                greenPT ? Property(Property(body, "answers"), QuestionId(i)) : default)).ToArray(),
-            AdditionalProperties = new() { ["providerMetadata"] = JsonSerializer.SerializeToElement(new Dictionary<string, JsonElement> { [provider] = body }) }
+                greenPT || decisionNode ? Property(Property(body, "answers"), QuestionId(i)) : default, greenPT)).ToArray(),
+            AdditionalProperties = new() { ["providerMetadata"] = JsonSerializer.SerializeToElement(result.ProviderMetadata) }
+        };
+    }
+
+    private static JsonElement SystemOneState(JsonElement state)
+    {
+        if (state.ValueKind != JsonValueKind.Array) return state;
+        // A single user message is the native flat sequence. Keep structured history for multi-item input.
+        if (state.GetArrayLength() == 1 && String(state[0], "role") == "user" && Property(state[0], "content") is
+            { ValueKind: JsonValueKind.Array } parts) state = parts;
+        return JsonSerializer.SerializeToElement(Translate(state), DecisionRequests.Json);
+
+        static JsonNode? Translate(JsonElement value) => value.ValueKind switch
+        {
+            JsonValueKind.Array => new JsonArray(value.EnumerateArray().Select(Translate).ToArray()),
+            JsonValueKind.Object when String(value, "type") == "input_text" => new JsonObject { ["type"] = "text", ["text"] = String(value, "text") },
+            JsonValueKind.Object when String(value, "type") == "input_image" => new JsonObject { ["type"] = "image_url", ["image_url"] = String(value, "image_url") },
+            JsonValueKind.Object => new JsonObject(value.EnumerateObject().Select(field => KeyValuePair.Create(field.Name, Translate(field.Value)))),
+            _ => JsonNode.Parse(value.GetRawText())
         };
     }
 
     private static DecisionInput? Describe(string label, string? description) => new(description is null ? label : $"{label}: {description}");
 
-    private static OpenAIDecisionAnswer OpenAIAnswer(OpenAIDecisionQuestion question, DecisionAnswer answer, JsonElement greenPT)
+    private static OpenAIDecisionAnswer OpenAIAnswer(OpenAIDecisionQuestion question, DecisionAnswer answer, JsonElement native, bool green)
     {
-        var green = greenPT.ValueKind == JsonValueKind.Object;
+        var hasNativeConfidence = native.ValueKind == JsonValueKind.Object;
         var mapped = (question, answer) switch
         {
             (OpenAIDecisionPredicateQuestion, DecisionBooleanAnswer value) => (OpenAIDecisionAnswer)new OpenAIDecisionPredicateAnswer { Probability = value.Probability },
             (OpenAIDecisionChoiceQuestion choice, DecisionChoiceAnswer { Probabilities: { } probabilities } value) => new OpenAIDecisionChoiceAnswer
             {
                 Choice = choice.Choices[int.Parse(green ? value.Choice[7..] : value.Choice, System.Globalization.CultureInfo.InvariantCulture)].Value,
-                Confidence = green ? Probability(Property(greenPT, "confidence")) : probabilities[value.Choice],
+                Confidence = hasNativeConfidence ? Probability(Property(native, "confidence")) : probabilities[value.Choice],
                 Probabilities = choice.Choices.Select((option, i) => new OpenAIDecisionChoiceProbability
                     { Value = option.Value, Probability = probabilities[(green ? "option-" : "") + DecisionRequests.Index(i)] }).ToArray()
             },
             (OpenAIDecisionScoreQuestion score, DecisionScoreAnswer { Probabilities: { } probabilities } value) => new OpenAIDecisionScoreAnswer
             {
                 Score = green ? value.Score / (score.Levels.Count - 1d) : value.Score,
-                Confidence = green ? Probability(Property(greenPT, "confidence")) : probabilities.Values.Max(),
+                Confidence = hasNativeConfidence ? Probability(Property(native, "confidence")) : probabilities.Values.Max(),
                 Probabilities = score.Levels.Select((level, i) => new OpenAIDecisionScoreProbability
                     { Label = level.Label, Value = green ? i / (score.Levels.Count - 1d) : i, Probability = probabilities[DecisionRequests.Index(i)] }).ToArray()
             },

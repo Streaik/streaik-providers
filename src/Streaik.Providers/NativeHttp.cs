@@ -26,10 +26,11 @@ internal static class NativeHttp
     }
 
     internal static async Task<(JsonElement Body, Dictionary<string, string?> Headers)> PostJsonAsync<T>(HttpClient client, string path, T body,
-        Action<HttpRequestHeaders> auth, IReadOnlyDictionary<string, string> headers, JsonSerializerOptions json, CancellationToken ct)
+        Action<HttpRequestHeaders> auth, IReadOnlyDictionary<string, string> headers, JsonSerializerOptions json, CancellationToken ct,
+        Func<JsonElement, string?>? errorText = null, Func<JsonElement, string?>? errorCode = null)
     {
         using var request = Post(path, body, auth, headers, json, "application/json");
-        using var response = await SendAsync(client, request, ct);
+        using var response = await SendAsync(client, request, ct, errorText, errorCode);
         var result = await ReadAsync<JsonElement>(response, json, ct);
         var responseHeaders = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase);
         foreach (var (name, values) in response.Headers.Concat(response.Content.Headers))
@@ -144,31 +145,40 @@ internal static class NativeHttp
     }
 
     internal static async Task<HttpResponseMessage> SendAsync(HttpClient client, HttpRequestMessage request, CancellationToken ct,
-        Func<JsonElement, string?>? errorText = null)
+        Func<JsonElement, string?>? errorText = null, Func<JsonElement, string?>? errorCode = null)
     {
         var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct);
         if (response.IsSuccessStatusCode) return response;
         using (response)
         {
-            await EnsureSuccessAsync(response, request, client.DefaultRequestHeaders, ct, errorText);
+            await EnsureSuccessAsync(response, request, client.DefaultRequestHeaders, ct, errorText, errorCode);
             throw new HttpRequestException("Unexpected upstream response.");
         }
     }
 
     internal static async Task EnsureSuccessAsync(HttpResponseMessage response, HttpRequestMessage request,
-        HttpRequestHeaders defaultHeaders, CancellationToken ct, Func<JsonElement, string?>? errorText = null)
+        HttpRequestHeaders defaultHeaders, CancellationToken ct, Func<JsonElement, string?>? errorText = null, Func<JsonElement, string?>? errorCode = null)
     {
         if (response.IsSuccessStatusCode) return;
-        if ((int)response.StatusCode >= 400 && await ProviderErrorText.ReadAsync(response, ct, errorText) is { } message)
+        string? nativeCode = null;
+        if ((int)response.StatusCode >= 400 && await ProviderErrorText.ReadAsync(response, ct, errorCode is null ? errorText : Extract) is { } message)
         {
             var credentials = request.Headers.Concat(defaultHeaders).Where(header => ProviderErrorText.IsCredentialHeader(header.Key))
                 .SelectMany(header => header.Value).SelectMany(ProviderErrorText.CredentialValues);
             if (ProviderErrorText.Sanitize(message, credentials) is { } diagnostic)
-                throw new UpstreamHttpException(response.StatusCode, diagnostic) { RetryAfter = response.Headers.RetryAfter?.ToString() };
+                throw new UpstreamHttpException(response.StatusCode, diagnostic) { RetryAfter = response.Headers.RetryAfter?.ToString(),
+                    NativeCode = nativeCode is { Length: > 0 and <= 100 } && nativeCode.All(c => char.IsAsciiLetterOrDigit(c) || c is '_' or '-')
+                        && ProviderErrorText.Sanitize(nativeCode, credentials) == nativeCode ? nativeCode : null };
         }
         if (response.Headers.RetryAfter is { } retryAfter && (int)response.StatusCode >= 400)
             throw new UpstreamHttpException(response.StatusCode, "The upstream provider rejected the request.") { RetryAfter = retryAfter.ToString() };
         response.EnsureSuccessStatusCode();
+
+        string? Extract(JsonElement body)
+        {
+            nativeCode = errorCode!(body);
+            return errorText?.Invoke(body) ?? ProviderErrorText.FromJson(body) ?? nativeCode;
+        }
     }
 
     internal static async Task<T> ReadAsync<T>(HttpResponseMessage response, JsonSerializerOptions json, CancellationToken ct)

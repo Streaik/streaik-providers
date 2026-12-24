@@ -34,7 +34,7 @@ internal static class NativeDocumentChat
         return fields;
     }
 
-    private static Document ReadFile(ChatMessageContentPart part, int index, bool allowUrl, bool providerValidatesUrl)
+    internal static Document ReadFile(ChatMessageContentPart part, int index, bool allowUrl, bool providerValidatesUrl = false)
     {
         var (value, filename) = part switch
         {
