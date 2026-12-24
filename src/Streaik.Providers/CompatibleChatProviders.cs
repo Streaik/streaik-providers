@@ -609,6 +609,8 @@ internal abstract class CompatibleChatProvider(IHttpClientFactory clients, IProv
     protected string CompatiblePath(string endpoint) => chatPrefix + endpoint;
     protected virtual string ChatEndpointPath => CompatiblePath("chat/completions");
     protected virtual string ChatEndpointFor(string model) => ChatEndpointPath;
+    protected virtual Task<string> ResolveChatEndpointAsync(ChatCompletionOptions request, CancellationToken ct)
+        => Task.FromResult(ChatEndpointFor(request.Model));
     protected virtual bool HasPublicCatalog => false;
 
     public virtual async Task<ChatCompletion> CompleteChatAsync(ChatCompletionOptions request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
@@ -616,7 +618,8 @@ internal abstract class CompatibleChatProvider(IHttpClientFactory clients, IProv
         var auth = ChatAuth();
         using var client = CreateClient();
         PrepareCompatibleRequest(request);
-        return await NativeHttp.PostAsync<object, ChatCompletion>(client, ChatEndpointFor(request.Model), BuildCompatiblePayload(request, false), auth, headers, Json, ct);
+        var endpoint = await ResolveChatEndpointAsync(request, ct);
+        return await NativeHttp.PostAsync<object, ChatCompletion>(client, endpoint, BuildCompatiblePayload(request, false), auth, headers, Json, ct);
     }
 
     public virtual async IAsyncEnumerable<ChatCompletionUpdate> StreamChatAsync(ChatCompletionOptions request, IReadOnlyDictionary<string, string> headers,
@@ -625,7 +628,8 @@ internal abstract class CompatibleChatProvider(IHttpClientFactory clients, IProv
         var auth = ChatAuth();
         using var client = CreateClient();
         PrepareCompatibleRequest(request);
-        await foreach (var part in NativeHttp.StreamAsync<object, ChatCompletionUpdate>(client, ChatEndpointFor(request.Model), BuildCompatiblePayload(request, true), auth, headers, Json, _ => false, ct))
+        var endpoint = await ResolveChatEndpointAsync(request, ct);
+        await foreach (var part in NativeHttp.StreamAsync<object, ChatCompletionUpdate>(client, endpoint, BuildCompatiblePayload(request, true), auth, headers, Json, _ => false, ct))
             yield return part;
     }
 
