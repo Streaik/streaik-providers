@@ -10,11 +10,11 @@ internal static class NativeDocumentChat
         .LastOrDefault(message => message.Role == "user")?.Content
         ?? throw new ProviderRequestException("A user message is required.", 422);
 
-    internal static Document[] Read(ChatCompletionOptions request, bool allowUrl, bool providerValidatesUrl = false)
+    internal static Document[] Read(ChatCompletionOptions request, bool allowUrl, bool providerValidatesUrl = false, bool required = true)
     {
         var files = (LatestUser(request).Parts ?? []).Where(part => part is ChatMessageFilePart or ChatMessageImagePart)
             .Select((part, index) => ReadFile(part, index, allowUrl, providerValidatesUrl)).ToArray();
-        if (files.Length == 0) throw new ProviderRequestException("OCR requires a document or image in the latest user message.", 422);
+        if (required && files.Length == 0) throw new ProviderRequestException("OCR requires a document or image in the latest user message.", 422);
         return files;
     }
 

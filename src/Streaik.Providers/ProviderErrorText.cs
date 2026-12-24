@@ -21,13 +21,15 @@ internal static partial class ProviderErrorText
 {
     private const int MaxBodyBytes = 16 * 1024;
 
-    internal static async Task<string?> ReadAsync(HttpResponseMessage response, CancellationToken ct, Func<JsonElement, string?>? extract = null)
+    internal static async Task<string?> ReadAsync(HttpResponseMessage response, CancellationToken ct,
+        Func<JsonElement, string?>? extract = null, bool allowPlainText = false)
     {
         var content = response.Content;
         var mediaType = content.Headers.ContentType?.MediaType;
-        if (content.Headers.ContentLength > MaxBodyBytes || mediaType is null
+        var plainText = allowPlainText && string.Equals(mediaType, "text/plain", StringComparison.OrdinalIgnoreCase);
+        if (content.Headers.ContentLength > MaxBodyBytes || !plainText && (mediaType is null
             || !(mediaType.Equals("application/json", StringComparison.OrdinalIgnoreCase)
-                || mediaType.EndsWith("+json", StringComparison.OrdinalIgnoreCase))) return null;
+                || mediaType.EndsWith("+json", StringComparison.OrdinalIgnoreCase)))) return null;
 
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
         deadline.CancelAfter(TimeSpan.FromSeconds(2));
@@ -37,6 +39,7 @@ internal static partial class ProviderErrorText
             var bytes = new byte[MaxBodyBytes + 1];
             var count = await stream.ReadAtLeastAsync(bytes, bytes.Length, throwOnEndOfStream: false, deadline.Token);
             if (count > MaxBodyBytes) return null;
+            if (plainText) return System.Text.Encoding.UTF8.GetString(bytes, 0, count);
             using var document = JsonDocument.Parse(bytes.AsMemory(0, count));
             return extract is null ? FromJson(document.RootElement) : extract(document.RootElement);
         }

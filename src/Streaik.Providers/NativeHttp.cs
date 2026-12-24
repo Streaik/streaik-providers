@@ -145,23 +145,24 @@ internal static class NativeHttp
     }
 
     internal static async Task<HttpResponseMessage> SendAsync(HttpClient client, HttpRequestMessage request, CancellationToken ct,
-        Func<JsonElement, string?>? errorText = null, Func<JsonElement, string?>? errorCode = null)
+        Func<JsonElement, string?>? errorText = null, Func<JsonElement, string?>? errorCode = null, bool allowPlainText = false)
     {
         var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct);
         if (response.IsSuccessStatusCode) return response;
         using (response)
         {
-            await EnsureSuccessAsync(response, request, client.DefaultRequestHeaders, ct, errorText, errorCode);
+            await EnsureSuccessAsync(response, request, client.DefaultRequestHeaders, ct, errorText, errorCode, allowPlainText);
             throw new HttpRequestException("Unexpected upstream response.");
         }
     }
 
     internal static async Task EnsureSuccessAsync(HttpResponseMessage response, HttpRequestMessage request,
-        HttpRequestHeaders defaultHeaders, CancellationToken ct, Func<JsonElement, string?>? errorText = null, Func<JsonElement, string?>? errorCode = null)
+        HttpRequestHeaders defaultHeaders, CancellationToken ct, Func<JsonElement, string?>? errorText = null,
+        Func<JsonElement, string?>? errorCode = null, bool allowPlainText = false)
     {
         if (response.IsSuccessStatusCode) return;
         string? nativeCode = null;
-        if ((int)response.StatusCode >= 400 && await ProviderErrorText.ReadAsync(response, ct, errorCode is null ? errorText : Extract) is { } message)
+        if ((int)response.StatusCode >= 400 && await ProviderErrorText.ReadAsync(response, ct, errorCode is null ? errorText : Extract, allowPlainText) is { } message)
         {
             var credentials = request.Headers.Concat(defaultHeaders).Where(header => ProviderErrorText.IsCredentialHeader(header.Key))
                 .SelectMany(header => header.Value).SelectMany(ProviderErrorText.CredentialValues);
