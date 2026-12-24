@@ -63,7 +63,7 @@ internal static partial class ProviderErrorText
     }
 
     internal static bool IsCredentialHeader(string name) => ResponseErrorDiagnostics.IsCredentialHeader(name)
-        || name.Equals("X-API-Key-ID", StringComparison.OrdinalIgnoreCase);
+        || name.Equals("X-API-Key-ID", StringComparison.OrdinalIgnoreCase) || name.Equals("xi-api-key", StringComparison.OrdinalIgnoreCase);
     internal static IEnumerable<string> CredentialValues(string header) => ResponseErrorDiagnostics.CredentialValues(header);
     internal static string? Sanitize(string? message, IEnumerable<string> credentials) => ResponseErrorDiagnostics.Sanitize(message, credentials);
 }
