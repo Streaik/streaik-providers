@@ -98,12 +98,21 @@ internal sealed class JinaProvider(IHttpClientFactory clients, IProviderCredenti
 
         using var client = CreateClient(SearchClient);
         var (root, responseHeaders) = await NativeHttp.PostJsonAsync(client, "embeddings", payload, Bearer(ApiKey()), headers, Json, ct);
-        var data = Items(root, "data").Select((item, index) => new OpenAIEmbeddingData
+        var data = Items(root, "data").Select((item, index) =>
         {
-            Object = String(item, "object") ?? "embedding",
-            Index = Int(item, "index") ?? index,
-            Embedding = Property(item, "embedding") is { ValueKind: JsonValueKind.Array or JsonValueKind.String } vector
-                ? vector : throw new JsonException("Jina did not return an embedding vector.")
+            var vector = Property(item, "embedding");
+            var multiVector = Property(item, "embeddings");
+            var (value, objectType) = vector is { ValueKind: JsonValueKind.Array or JsonValueKind.String }
+                ? (vector, "embedding")
+                : multiVector is { ValueKind: JsonValueKind.Array or JsonValueKind.String }
+                    ? (multiVector, "embeddings")
+                    : throw new JsonException("Jina did not return an embedding or multi-vector embedding.");
+            return new OpenAIEmbeddingData
+            {
+                Object = String(item, "object") ?? objectType,
+                Index = Int(item, "index") ?? index,
+                Embedding = value
+            };
         }).ToArray();
         var usage = Property(root, "usage");
         var prompt = Int(usage, "prompt_tokens");
