@@ -48,7 +48,7 @@ internal sealed class TwelveLabsProvider(IHttpClientFactory clients, IProviderCr
         {
             if (requestedType.ValueKind != JsonValueKind.String ||
                 requestedType.GetString() is not { } type ||
-                type is not ("text" or "image" or "text_image"))
+                type is not ("text" or "image" or "text_image" or "audio" or "video" or "multi_input"))
                 throw new ProviderRequestException("Unsupported TwelveLabs embedding input_type for this model.");
             inputType = type;
         }
@@ -59,7 +59,7 @@ internal sealed class TwelveLabsProvider(IHttpClientFactory clients, IProviderCr
             ? [request.Input] : Array(request.Input).ToArray();
         if (inputs.Length == 0 || inputs.Any(input =>
             input.ValueKind == JsonValueKind.String ? string.IsNullOrEmpty(input.GetString())
-            : inputType is not ("multi_input" or "image" or "text_image") || input.ValueKind != JsonValueKind.Object))
+            : inputType is not ("multi_input" or "image" or "text_image" or "audio" or "video") || input.ValueKind != JsonValueKind.Object))
             throw new ProviderRequestException("TwelveLabs embeddings require nonempty text or a supported native input object.");
 
         foreach (var field in new[] { "input", "model", "encoding_format", "dimensions", "user", "text", "multi_input", "image", "text_image", "audio", "video" }.Where(field => field != inputType))
@@ -91,7 +91,7 @@ internal sealed class TwelveLabsProvider(IHttpClientFactory clients, IProviderCr
             var fields = new Dictionary<string, JsonElement>(inputFields, StringComparer.Ordinal);
             if (input.ValueKind == JsonValueKind.String)
             {
-                if (inputType == "image") Set(fields, "media_source", new { url = input.GetString() });
+                if (inputType is "image" or "audio" or "video") Set(fields, "media_source", new { url = input.GetString() });
                 else Set(fields, "input_text", input);
             }
             else
