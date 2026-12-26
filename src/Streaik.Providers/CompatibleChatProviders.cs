@@ -104,6 +104,9 @@ public static class CompatibleChatProviderRegistration
     public static IServiceCollection AddCloudRift(this IServiceCollection services)
         => Add<CloudRift>(services, "cloudrift", "https://inference.cloudrift.ai/v1/");
 
+    public static IServiceCollection AddLegionEdge(this IServiceCollection services)
+        => Add<LegionEdge>(services, "legionedge", "https://inference.legionedge.ai/v1/");
+
     public static IServiceCollection AddCrusoe(this IServiceCollection services)
         => Add<Crusoe>(services, "crusoe", "https://api.inference.crusoecloud.com/v1/");
 
@@ -532,6 +535,12 @@ public static class CompatibleChatProviderRegistration
         : CompatibleChatProvider(clients, credentials, "arkroute"), INativeChatOptionsProvider;
     private sealed class CloudRift(IHttpClientFactory clients, IProviderCredentials credentials)
         : CompatibleChatProvider(clients, credentials, "cloudrift"), INativeChatOptionsProvider;
+    private sealed class LegionEdge(IHttpClientFactory clients, IProviderCredentials credentials)
+        : CompatibleChatProvider(clients, credentials, "legionedge"), INativeChatOptionsProvider
+    {
+        protected override string ReadModelType(JsonElement model)
+            => base.ReadModelType(model) is { } type && type != "model" ? type : "language";
+    }
     private sealed class Chutes(IHttpClientFactory clients, IProviderCredentials credentials)
         : CompatibleChatProvider(clients, credentials, "chutes"), INativeChatOptionsProvider;
     private sealed class CheapGrok(IHttpClientFactory clients, IProviderCredentials credentials)
