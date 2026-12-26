@@ -28,9 +28,22 @@ internal sealed partial class FastRouterProvider : IImageProvider, IStreamingIma
         var fields = NativeOptionsPayload.Build(request, Id, Json, mediaOptions: true, legacyMetadata: true);
         fields.Remove("stream_format");
         fields.Remove("stream");
-        if (fields.Remove("response_format", out var codec)) fields["output_audio_codec"] = codec;
-        var format = SpeechWire.Format(fields.TryGetValue("output_audio_codec", out var rawCodec) && rawCodec.ValueKind == JsonValueKind.String
-            ? rawCodec.GetString() : request.ResponseFormat);
+        if (request.Model.StartsWith("sarvam/", StringComparison.Ordinal))
+        {
+            if (fields.Remove("response_format", out var codec)) fields.TryAdd("output_audio_codec", codec);
+            if (fields.Remove("voice", out var voice)) fields.TryAdd("speaker", voice);
+            if (fields.Remove("speed", out var speed)) fields.TryAdd("pace", speed);
+        }
+        else if (request.Model.StartsWith("elevenlabs/", StringComparison.Ordinal) && fields.ContainsKey("output_format"))
+        {
+            // Prefer a model-native codec over the compatibility alias when both were supplied.
+            fields.Remove("response_format");
+        }
+        else if (!request.Model.StartsWith("openai/", StringComparison.Ordinal) && fields.Remove("response_format", out var codec))
+            fields.TryAdd("output_audio_codec", codec);
+        var format = SpeechWire.Format(new[] { "output_audio_codec", "output_format", "response_format" }
+            .Select(name => fields.GetValueOrDefault(name)).FirstOrDefault(value => value.ValueKind == JsonValueKind.String)
+            is { ValueKind: JsonValueKind.String } rawCodec ? rawCodec.GetString()?.Split('_')[0] : "wav");
         var key = ApiKey();
         using var content = JsonContent.Create(fields, options: Json);
         var raw = await SendMediaAsync(HttpMethod.Post, "audio/speech", content, key, headers, ct);
@@ -38,12 +51,14 @@ internal sealed partial class FastRouterProvider : IImageProvider, IStreamingIma
         if (clips.FirstOrDefault() is not { Length: > 0 } clip) throw new JsonException("FastRouter returned no speech audio.");
         _ = InlineLength(clip, AudioLimit);
         var metadata = SafeMediaResult(raw.Body, key, clips);
-        var mime = format switch
+        var bytes = Convert.FromBase64String(clip);
+        var mime = bytes.AsSpan().StartsWith("RIFF"u8) && bytes.Length >= 12 && bytes.AsSpan(8, 4).SequenceEqual("WAVE"u8)
+            ? "audio/wav" : format switch
         {
             "mp3" => "audio/mpeg", "wav" or "wave" => "audio/wav", "aac" => "audio/aac", "opus" => "audio/opus",
             "flac" => "audio/flac", "ogg" => "audio/ogg", "pcm" => "audio/pcm", _ => "application/octet-stream"
         };
-        return new SpeechProviderResponse(new ByteArrayContent(Convert.FromBase64String(clip)) { Headers = { ContentType = new(mime) } },
+        return new SpeechProviderResponse(new ByteArrayContent(bytes) { Headers = { ContentType = new(mime) } },
             Metadata(Id, metadata)) { ResponseBody = metadata, ResponseHeaders = raw.Headers };
     }
 
@@ -201,7 +216,9 @@ internal sealed partial class FastRouterProvider : IImageProvider, IStreamingIma
         using var request = new HttpRequestMessage(method, endpoint) { Content = content };
         request.Headers.Authorization = new("Bearer", key);
         NativeHttp.ApplyHeaders(request, headers);
-        using var response = await NativeHttp.SendAsync(client, request, ct);
+        using var response = await NativeHttp.SendAsync(client, request, ct,
+            errorText: body => String(body, "error") ?? String(Property(body, "error"), "message"),
+            errorCode: body => Scalar(Property(body, "error"), "code"));
         var body = await NativeHttp.ReadAsync<JsonElement>(response, Json, ct);
         if (body.ValueKind != JsonValueKind.Object) throw new JsonException("FastRouter returned no JSON object.");
         return new(body, NativeHttp.SafeResponseMetadataHeaders(response));

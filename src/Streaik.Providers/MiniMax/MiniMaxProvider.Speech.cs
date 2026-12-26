@@ -88,12 +88,14 @@ internal sealed partial class MiniMaxProvider : ISpeechProvider, IStreamingSpeec
     private static (JsonObject Body, string Format) SpeechPayload(AudioSpeechRequest request, Dictionary<string, JsonElement> options,
         bool stream, string? language = null, double? rate = null)
     {
+        if (!IsCurrentSpeechModel(request.Model)) throw new ProviderRequestException("Unsupported MiniMax speech model.");
         if (string.IsNullOrWhiteSpace(request.Input)) throw new ProviderRequestException("Speech input text is required.");
         var payload = ToObject(options);
         var voice = ReadSettings("voice_setting");
         var audio = ReadSettings("audio_setting");
         var format = (request.ResponseFormat ?? String(options.GetValueOrDefault("audio_setting"), "format") ?? "mp3").Trim().ToLowerInvariant();
-        if (format is not ("mp3" or "wav" or "flac" or "pcm")) throw new ProviderRequestException("MiniMax supports mp3, wav, flac, and pcm audio.");
+        if (format is not ("mp3" or "wav" or "flac" or "pcm" or "opus" or "pcmu_raw" or "pcmu_wav"))
+            throw new ProviderRequestException("Unsupported MiniMax speech output format.");
         if (rate is { } hz && (hz <= 0 || hz > int.MaxValue || hz != Math.Truncate(hz)))
             throw new ProviderRequestException("Speech sample rate must be a positive integer.");
         voice["voice_id"] = request.Voice ?? String(options.GetValueOrDefault("voice_setting"), "voice_id") ?? "English_Insightful_Speaker";
@@ -151,5 +153,6 @@ internal sealed partial class MiniMaxProvider : ISpeechProvider, IStreamingSpeec
         catch (FormatException ex) { throw new JsonException("MiniMax returned invalid hex audio.", ex); }
     }
 
-    private static string SpeechMime(string format) => format == "mp3" ? "audio/mpeg" : "audio/" + format;
+    private static string SpeechMime(string format) => format switch
+    { "mp3" => "audio/mpeg", "opus" => "audio/ogg", "pcmu_raw" => "audio/basic", "pcmu_wav" => "audio/wav", _ => "audio/" + format };
 }

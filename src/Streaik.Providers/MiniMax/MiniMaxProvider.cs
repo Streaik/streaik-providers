@@ -23,6 +23,9 @@ internal sealed partial class MiniMaxProvider(IHttpClientFactory clients, IProvi
 {
     internal const string Id = "minimax";
     internal const string Assets = "minimax-assets";
+    private const string AsrModel = "asr-1.0";
+    private static readonly HashSet<string> TextModels = new(StringComparer.OrdinalIgnoreCase)
+        { "MiniMax-M4", "MiniMax-M4-Highspeed", "MiniMax-M3.1-Flash", "DeepSeek-Flash" };
     private readonly BearerTextEndpoints text = new(clients, credentials, Id, defaultAnthropicVersion: "2023-06-01",
         messagesPath: "anthropic/v1/messages", responsesPath: "v1/responses");
 
@@ -40,20 +43,22 @@ internal sealed partial class MiniMaxProvider(IHttpClientFactory clients, IProvi
 
     public override async IAsyncEnumerable<Model> ListModelsAsync([EnumeratorCancellation] CancellationToken ct)
     {
-        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var seen = new HashSet<(string, string)>();
         await foreach (var model in StaticModelListing.ListAsync(Id, ConfiguredApiKey(), ct))
-            if (seen.Add(model.Id)) yield return model;
+            if (model.Type != "language" && seen.Add((model.Id, model.Type))) yield return model;
         await foreach (var model in base.ListModelsAsync(ct))
         {
-            if (!seen.Add(model.Id)) continue;
-            if (model.Type == "model") model.Type = "language";
+            if (!TextModels.Contains(model.Id) || !seen.Add((model.Id, "language"))) continue;
+            model.Type = "language";
+            model.ContextWindow ??= 1_000_000;
             yield return model;
         }
     }
 
     public Task<bool> IsImageModelAsync(string model, CancellationToken ct)
-        => Task.FromResult(model.StartsWith("image-01", StringComparison.OrdinalIgnoreCase));
+        => Task.FromResult(IsH3Image(model));
 
-    public bool IsSpeechModel(string model) => model.StartsWith("speech-", StringComparison.OrdinalIgnoreCase);
-    public bool IsTranscriptionModel(string model) => false;
+    public bool IsSpeechModel(string model) => IsCurrentSpeechModel(model);
+    private static bool IsCurrentSpeechModel(string model) => model is "speech-2.8-hd" or "speech-2.8-turbo";
+    public bool IsTranscriptionModel(string model) => model.Equals(AsrModel, StringComparison.OrdinalIgnoreCase);
 }
