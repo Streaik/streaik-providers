@@ -21,7 +21,7 @@ internal sealed class PineconeProvider(IHttpClientFactory clients, IProviderCred
     : IModelListingProvider, IEmbeddingMetadataProvider, IRerankingProvider
 {
     internal const string Id = "pinecone";
-    private const string ApiVersion = "2025-10";
+    private const string ApiVersion = "2026-10";
 
     public async IAsyncEnumerable<Model> ListModelsAsync([EnumeratorCancellation] CancellationToken ct)
     {
