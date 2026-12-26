@@ -56,6 +56,12 @@ public static class CompatibleChatProviderRegistration
     public static IServiceCollection AddCometAPI(this IServiceCollection services)
         => Add<CometApiProvider>(services, "cometapi", "https://api.cometapi.com/v1/", "anthropic-version", "anthropic-beta");
 
+    public static IServiceCollection AddIndieRouter(this IServiceCollection services)
+        => Add<IndieRouter>(services, "indierouter", "https://api.indierouter.ai/v1/", "anthropic-version", "anthropic-beta");
+
+    public static IServiceCollection AddKeiInference(this IServiceCollection services)
+        => Add<KeiInference>(services, "keiinference", "https://kei.ai.id/v1/");
+
     public static IServiceCollection AddAskCodi(this IServiceCollection services)
         => Add<AskCodi>(services, "askcodi", "https://api.askcodi.com/v1/");
 
@@ -175,6 +181,28 @@ public static class CompatibleChatProviderRegistration
 
     private sealed class DeepSeek(IHttpClientFactory clients, IProviderCredentials credentials)
         : CompatibleTextProvider(clients, credentials, "deepseek", "anthropic/v1/messages");
+
+    private sealed class IndieRouter(IHttpClientFactory clients, IProviderCredentials credentials)
+        : CompatibleTextProvider(clients, credentials, "indierouter", "messages", nativeOptionEnvelopes: true, errorCode: OpenAIErrorCode)
+    {
+        // The default catalog is chat-only; other kinds require an explicit query.
+        protected override string ReadModelType(JsonElement model) => "language";
+        protected override bool AcceptChatOptionEnvelopes => true;
+    }
+
+    private sealed class KeiInference(IHttpClientFactory clients, IProviderCredentials credentials)
+        : CompatibleChatProvider(clients, credentials, "keiinference", errorCode: OpenAIErrorCode), INativeChatOptionsProvider
+    {
+        // Each entry is a key-entitled Chat Completions combo, not a standalone model modality.
+        protected override string ReadModelType(JsonElement model) => "language";
+        protected override bool AcceptChatOptionEnvelopes => true;
+    }
+
+    private static string? OpenAIErrorCode(JsonElement body)
+    {
+        var error = Property(body, "error");
+        return ProviderErrorText.ReadString(Property(error, "code")) ?? ProviderErrorText.ReadString(Property(error, "type"));
+    }
 
     private sealed class Particle(IHttpClientFactory clients, IProviderCredentials credentials)
         : CompatibleChatProvider(clients, credentials, "particle"), INativeChatOptionsProvider
@@ -579,11 +607,11 @@ public static class CompatibleChatProviderRegistration
 }
 
 internal abstract class CompatibleTextProvider(IHttpClientFactory clients, IProviderCredentials credentials, string id, string messagesPath, string prefix = "",
-    bool nativeOptionEnvelopes = false)
-    : CompatibleChatProvider(clients, credentials, id, prefix), IResponsesProvider, IMessagesProvider, INativeChatOptionsProvider
+    bool nativeOptionEnvelopes = false, Func<JsonElement, string?>? errorCode = null)
+    : CompatibleChatProvider(clients, credentials, id, prefix, errorCode), IResponsesProvider, IMessagesProvider, INativeChatOptionsProvider
 {
     private readonly BearerTextEndpoints _text = new(clients, credentials, id, prefix: prefix, defaultAnthropicVersion: "2023-06-01", messagesPath: messagesPath,
-        providerOptionsEnvelope: nativeOptionEnvelopes, legacyMetadata: nativeOptionEnvelopes);
+        providerOptionsEnvelope: nativeOptionEnvelopes, legacyMetadata: nativeOptionEnvelopes, errorCode: errorCode);
 
     public Task<ResponseResult> CreateResponseAsync(ResponseRequest request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
         => _text.CreateResponseAsync(request, headers, ct);
@@ -598,7 +626,8 @@ internal abstract class CompatibleTextProvider(IHttpClientFactory clients, IProv
         => _text.StreamMessageAsync(request, headers, ct);
 }
 
-internal abstract class CompatibleChatProvider(IHttpClientFactory clients, IProviderCredentials credentials, string id, string chatPrefix = "")
+internal abstract class CompatibleChatProvider(IHttpClientFactory clients, IProviderCredentials credentials, string id, string chatPrefix = "",
+    Func<JsonElement, string?>? errorCode = null)
     : IChatCompletionsProvider, IModelListingProvider
 {
     protected HttpClient CreateClient(string? name = null) => clients.CreateClient(name ?? id);
@@ -619,7 +648,8 @@ internal abstract class CompatibleChatProvider(IHttpClientFactory clients, IProv
         using var client = CreateClient();
         PrepareCompatibleRequest(request);
         var endpoint = await ResolveChatEndpointAsync(request, ct);
-        return await NativeHttp.PostAsync<object, ChatCompletion>(client, endpoint, BuildCompatiblePayload(request, false), auth, headers, Json, ct);
+        return await NativeHttp.PostAsync<object, ChatCompletion>(client, endpoint, BuildCompatiblePayload(request, false), auth, headers, Json, ct,
+            errorCode: errorCode);
     }
 
     public virtual async IAsyncEnumerable<ChatCompletionUpdate> StreamChatAsync(ChatCompletionOptions request, IReadOnlyDictionary<string, string> headers,
@@ -629,7 +659,8 @@ internal abstract class CompatibleChatProvider(IHttpClientFactory clients, IProv
         using var client = CreateClient();
         PrepareCompatibleRequest(request);
         var endpoint = await ResolveChatEndpointAsync(request, ct);
-        await foreach (var part in NativeHttp.StreamAsync<object, ChatCompletionUpdate>(client, endpoint, BuildCompatiblePayload(request, true), auth, headers, Json, _ => false, ct))
+        await foreach (var part in NativeHttp.StreamAsync<object, ChatCompletionUpdate>(client, endpoint, BuildCompatiblePayload(request, true), auth, headers, Json, _ => false, ct,
+            errorCode: errorCode))
             yield return part;
     }
 
