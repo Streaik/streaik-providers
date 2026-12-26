@@ -53,7 +53,7 @@ internal sealed partial class ExaProvider
         public object[] Annotations(int length) => ExaProvider.Annotations(citations.Values.Concat(results.Values), length);
         public object Metadata(string model) => new
         {
-            backend = model == "answer" ? "answer" : "search", raw = Raw, results = results.Values, citations = citations.Values,
+            backend = model is "answer" or Contents ? model : "search", raw = Raw, results = results.Values, citations = citations.Values,
             usage = Optional(usage), costDollars = Optional(cost), frames = frames.Count == 0 ? null : frames, frames_truncated = framesTruncated
         };
 
