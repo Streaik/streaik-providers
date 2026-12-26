@@ -1,0 +1,237 @@
+using System.Globalization;
+using System.Net;
+using System.Text;
+using System.Text.Json;
+using Microsoft.Extensions.DependencyInjection;
+using Streaik.Catalog;
+using Streaik.OpenAI.Models;
+using Streaik.OpenAI.Models.Decisions;
+using Streaik.Providers.Decisions;
+using Streaik.Vercel.Models;
+using static Streaik.Providers.Decisions.DecisionResults;
+using static Streaik.Providers.Decisions.DecisionRequests;
+
+namespace Streaik.Providers.DecisionAPI;
+
+public static class DecisionAPIProviderRegistration
+{
+    public static IServiceCollection AddDecisionAPI(this IServiceCollection services)
+    {
+        ProviderServiceCollectionExtensions.AddClient(services, DecisionAPIProvider.Id, "https://decisionapi.org/");
+        return services.AddProvider<DecisionAPIProvider>(DecisionAPIProvider.Id, "Idempotency-Key");
+    }
+}
+
+internal sealed class DecisionAPIProvider(IHttpClientFactory clients, IProviderCredentials credentials) : IModelListingProvider, IDecisionsProvider
+{
+    internal const string Id = "decisionapi";
+    private const string Tev = "togethercomputer/tev1-4b-experimental";
+    private static readonly Lazy<HashSet<string>> Models = new(() => (ProviderCatalog.ReadModels(Id)?.Deserialize<ModelResponse>(Json)
+        ?? throw new InvalidOperationException("Missing Decision API catalog.")).Data.Select(model => model.Id[(Id.Length + 1)..]).ToHashSet(StringComparer.Ordinal));
+
+    public IAsyncEnumerable<Model> ListModelsAsync(CancellationToken ct) => StaticModelListing.ListAsync(Id, credentials.GetApiKey(Id), ct);
+
+    internal static bool IsSpan(string model) => model is "respan/span-01" or "respan/span-01-lite";
+
+    public async Task<DecisionResponse> DecideAsync(DecisionRequest request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
+    {
+        var result = await SendAsync(request, headers, ct);
+        return new() { Answers = result.Answers, Usage = result.Input is null && result.Output is null ? null : new() { InputTokens = result.Input, OutputTokens = result.Output },
+            ProviderMetadata = new() { [Id] = result.Body }, Response = new() { Body = result.Body, ModelId = $"{Id}/{result.Model}",
+                Id = String(Property(result.Body, "data"), "requestId") ?? result.Headers.GetValueOrDefault("x-request-id"),
+                Timestamp = DateTimeOffset.UtcNow, Headers = result.Headers } };
+    }
+
+    public async Task<OpenAIDecisionResponse> DecideAsync(OpenAIDecisionRequest request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
+    {
+        Validate(request);
+        if (request is { SafetyIdentifier: not null } or { PromptCacheKey: not null } or { PromptCacheOptions: not null }
+            || request.AdditionalProperties?.Count > 0) throw new ProviderRequestException("Decision API does not support additional OpenAI decision options.");
+        var input = JsonSerializer.SerializeToElement(request.Input, Json);
+        if (IsSpan(request.Model) && input.ValueKind == JsonValueKind.Array) input = SpanFromOpenAI(input);
+        var mapped = new DecisionRequest { Model = request.Model, State = new(input) };
+        var ids = new List<string>();
+        var reserved = request.Questions.Select(question => question.Name).OfType<string>().Where(ValidId).ToHashSet(StringComparer.Ordinal);
+        var next = 0;
+        foreach (var question in request.Questions)
+        {
+            var id = question.Name;
+            if (id is null || !ValidId(id) || mapped.Questions.ContainsKey(id))
+            {
+                do { id = $"question-{Index(next++)}"; } while (!reserved.Add(id));
+            }
+            ids.Add(id);
+            DecisionQuestion translated = question switch
+            {
+                OpenAIDecisionPredicateQuestion => new DecisionBooleanQuestion(),
+                OpenAIDecisionChoiceQuestion choice => new DecisionChoiceQuestion { Criteria = choice.Choices.Select((item, index) =>
+                    KeyValuePair.Create<string, DecisionInput?>($"option-{Index(index)}", new(Describe(item.Value.Value.ToString(), item.Description)))).ToDictionary() },
+                OpenAIDecisionScoreQuestion score => new DecisionScoreQuestion { Criteria = score.Levels.Select(level =>
+                    (DecisionInput?)new DecisionInput(Describe(level.Label, level.Description))).ToArray() },
+                _ => throw new ProviderRequestException("Unsupported Decision API question.")
+            };
+            translated.Instructions = new DecisionInput(TextContent(JsonSerializer.SerializeToElement(question.InstructionContent, Json)));
+            mapped.Questions.Add(id, translated);
+        }
+        var result = await SendAsync(mapped, headers, ct);
+        var native = Property(Property(Property(result.Body, "data"), "result"), "answers");
+        var usage = Property(Property(Property(result.Body, "data"), "result"), "usage");
+        var nativeUsage = usage.ValueKind == JsonValueKind.Object ? usage.Deserialize<OpenAIDecisionUsage>(Json) : null;
+        if (nativeUsage is not null && !usage.TryGetProperty("total_tokens", out _))
+            nativeUsage.TotalTokens = checked(nativeUsage.InputTokens + nativeUsage.OutputTokens);
+        return new() { Model = result.Model, Usage = nativeUsage!, Answers = request.Questions.Select((question, i) =>
+                OpenAIAnswer(question, result.Answers[ids[i]], Property(native, ids[i]))).ToArray(),
+            AdditionalProperties = NativeTextTask.Metadata(Id, result.Body) };
+    }
+
+    private async Task<Reply> SendAsync(DecisionRequest request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
+    {
+        Validate(request);
+        if (request.Model != "jev-latest" && !Models.Value.Contains(request.Model)) throw new ProviderRequestException("Unknown Decision API model.", 404);
+        if (request.Questions.Count > 8) throw new ProviderRequestException("Decision API accepts at most 8 questions.");
+        if (Options(request, Id).Any()) throw new ProviderRequestException("Decision API does not support additional request options.");
+
+        var state = State(request, allowImages: false);
+        if (request.StateFormat == "sdk") state = JsonSerializer.SerializeToElement(TextContent(Property(state[0], "content")), Json);
+        var span = IsSpan(request.Model);
+        if (state.ValueKind == JsonValueKind.String && string.IsNullOrWhiteSpace(state.GetString()))
+            throw new ProviderRequestException("Decision API requires non-empty text state.");
+        if (span && state.ValueKind != JsonValueKind.String && !ValidSpanConversation(state))
+            throw new ProviderRequestException("Span requires text or a conversation with input messages and an assistant output.");
+
+        var questions = new Dictionary<string, object>(StringComparer.Ordinal);
+        foreach (var (id, question) in request.Questions)
+        {
+            if (!ValidId(id)) throw new ProviderRequestException("Decision API question IDs must start with an ASCII letter and contain at most 64 letters, digits, underscores or hyphens.");
+            if (span && question is not DecisionBooleanQuestion) throw new ProviderRequestException("Span supports Noul questions only.");
+            var instructions = RequireText(question.Instructions, "Decision API instructions");
+            questions.Add(id, question switch
+            {
+                DecisionBooleanQuestion { Criteria: null } => new { type = "noul", instructions },
+                DecisionBooleanQuestion boolean => new { type = "noul", instructions, criteria = Noul(boolean.Criteria!, request.Model == Tev) },
+                DecisionChoiceQuestion choice when choice.Criteria.Count >= 2 && choice.Criteria.Count <= (request.Model == Tev ? 20 : 255)
+                    && choice.Criteria.Keys.All(name => !string.IsNullOrWhiteSpace(name)) => new { type = "choice", instructions,
+                        criteria = choice.Criteria.ToDictionary(item => item.Key, item => item.Value is null ? item.Key : RequireText(item.Value, "Choice descriptions")) },
+                DecisionChoiceQuestion => throw new ProviderRequestException($"Decision API Choice requires 2–{(request.Model == Tev ? 20 : 255)} named options for this model."),
+                DecisionScoreQuestion score when score.Criteria.Count is >= 2 and <= 10 => new { type = "score", instructions,
+                    criteria = score.Criteria.Select(item => RequireText(item, "Score levels")).ToArray() },
+                _ => throw new ProviderRequestException("Decision API Score requires 2–10 ordered strings.")
+            });
+        }
+
+        var payload = JsonSerializer.SerializeToElement(new { model = request.Model, state, questions }, Json);
+        if (Encoding.UTF8.GetByteCount(payload.GetRawText()) > 32 * 1024) throw new ProviderRequestException("Decision API requests are limited to 32 KiB.", 413);
+        var outbound = new Dictionary<string, string>(headers, StringComparer.OrdinalIgnoreCase);
+        if (outbound.TryGetValue("Idempotency-Key", out var idempotency))
+        {
+            if (idempotency.Length is < 8 or > 64 || !idempotency.All(IdCharacter))
+                throw new ProviderRequestException("Decision API Idempotency-Key must contain 8–64 letters, digits, underscores or hyphens.");
+        }
+        else outbound["Idempotency-Key"] = Guid.NewGuid().ToString("N");
+
+        var key = MediaHttp.RequiredKey(credentials, Id);
+        using var client = clients.CreateClient(Id);
+        var (raw, upstream) = await NativeHttp.PostJsonAsync(client, "v1/systemone", payload, NativeHttp.Bearer(key), outbound, Json, ct,
+            errorText: body => String(body, "message"), errorCode: ErrorCode);
+        var safe = NativeMediaOptions.SafeResult(raw, key);
+        var safeHeaders = NativeHttp.SafeResponseMetadataHeaders(upstream).Where(header => header.Value?.Contains(key, StringComparison.Ordinal) != true)
+            .ToDictionary(header => header.Key, header => header.Value, StringComparer.OrdinalIgnoreCase);
+        var code = Property(raw, "code");
+        if (code.ValueKind != JsonValueKind.Number || !code.TryGetInt32(out var status)) throw new JsonException("Decision API returned no status code.");
+        if (status != 0) throw new UpstreamHttpException(HttpStatusCode.BadGateway,
+            ProviderErrorText.Sanitize(String(safe, "message"), [key]) ?? "Decision API rejected the request.")
+            { NativeCode = status.ToString(CultureInfo.InvariantCulture), RetryAfter = safeHeaders.GetValueOrDefault("Retry-After") };
+        var result = Property(Property(safe, "data"), "result");
+        var native = Property(result, "answers");
+        if (native.ValueKind != JsonValueKind.Object || native.EnumerateObject().Count() != questions.Count)
+            throw new JsonException("Decision API must answer each question exactly once.");
+        var answers = request.Questions.ToDictionary(item => item.Key, item => ReadAnswer(item.Value, Property(native, item.Key)), StringComparer.Ordinal);
+        var usage = Property(result, "usage");
+        var input = TokenCount(usage, "input_tokens");
+        var output = TokenCount(usage, "output_tokens");
+        if ((long)(input ?? 0) + (output ?? 0) > int.MaxValue) throw new JsonException("Invalid Decision API token total.");
+        return new(RequiredModel(result), safe, safeHeaders, answers, input, output);
+    }
+
+    private static int? TokenCount(JsonElement usage, string name) => Property(usage, name).ValueKind is JsonValueKind.Undefined or JsonValueKind.Null
+        ? null : Integer(usage, name);
+
+    private static string? ErrorCode(JsonElement raw) => Property(raw, "code") is { ValueKind: JsonValueKind.Number } code
+        && code.TryGetInt32(out var value) ? value.ToString(CultureInfo.InvariantCulture) : String(raw, "code");
+
+    private static Dictionary<string, JsonElement> Noul(DecisionBooleanCriteria criteria, bool requiresText)
+    {
+        var fields = JsonSerializer.SerializeToElement(criteria, Json).EnumerateObject().ToDictionary(p => p.Name, p => p.Value);
+        if (requiresText && fields.Values.Any(value => value.ValueKind != JsonValueKind.String))
+            throw new ProviderRequestException("Tev1 requires text for supplied Noul criteria.");
+        return fields;
+    }
+
+    private static bool ValidId(string id) => id.Length is >= 1 and <= 64 && char.IsAsciiLetter(id[0]) && id.All(IdCharacter);
+    private static bool IdCharacter(char c) => char.IsAsciiLetterOrDigit(c) || c is '_' or '-';
+    private static string Describe(string label, string? description) => string.IsNullOrWhiteSpace(description) ? label : $"{label}: {description}";
+    private static string RequireText(DecisionInput? input, string name) => input?.Value is { ValueKind: JsonValueKind.String } text
+        && !string.IsNullOrWhiteSpace(text.GetString()) ? text.GetString()! : throw new ProviderRequestException($"{name} must be non-empty text.");
+
+    private static string TextContent(JsonElement content)
+    {
+        if (content.ValueKind == JsonValueKind.String) return content.GetString()!;
+        if (content.ValueKind == JsonValueKind.Array && content.EnumerateArray().All(part => String(part, "type") == "input_text" && String(part, "text") is not null))
+            return string.Concat(content.EnumerateArray().Select(part => String(part, "text")));
+        throw new ProviderRequestException("Decision API requires text content in this field.");
+    }
+
+    private static JsonElement SpanFromOpenAI(JsonElement input)
+    {
+        if (input.GetArrayLength() == 1 && String(input[0], "role") == "user")
+            return JsonSerializer.SerializeToElement(TextContent(Property(input[0], "content")), Json);
+        var messages = input.EnumerateArray().Select(item => new { role = String(item, "role"), content = TextContent(Property(item, "content")) }).ToArray();
+        if (messages.Length < 2) throw new ProviderRequestException("Span conversations require input and an assistant output.");
+        return JsonSerializer.SerializeToElement(new { input = messages[..^1], output = messages[^1] }, Json);
+    }
+
+    private static bool ValidSpanConversation(JsonElement state) => state.ValueKind == JsonValueKind.Object && state.EnumerateObject().Count() == 2
+        && Property(state, "input") is { ValueKind: JsonValueKind.Array } input && input.GetArrayLength() > 0
+        && input.EnumerateArray().All(message => Message(message, output: false)) && Message(Property(state, "output"), output: true);
+
+    private static bool Message(JsonElement item, bool output) => item.ValueKind == JsonValueKind.Object && item.EnumerateObject().Count() == 2
+        && !string.IsNullOrWhiteSpace(String(item, "content")) && (output ? String(item, "role") == "assistant"
+            : String(item, "role") is "system" or "user" or "assistant" or "tool");
+
+    private static DecisionAnswer ReadAnswer(DecisionQuestion question, JsonElement answer)
+    {
+        var expected = question is DecisionBooleanQuestion ? "noul" : question.Type;
+        if (String(answer, "type") != expected) throw new JsonException("Decision API answer type does not match the question.");
+        var probabilities = Property(answer, "probabilities");
+        if (question is DecisionBooleanQuestion) return new DecisionBooleanAnswer { Probability = Probability(Property(answer, "noul")) };
+        if (probabilities.ValueKind != JsonValueKind.Object) throw new JsonException("Decision API returned no probability map.");
+        var entries = probabilities.EnumerateObject().Select(pair => (pair.Name, Probability(pair.Value)));
+        if (question is DecisionChoiceQuestion choice && String(answer, "choice") is { } selected && choice.Criteria.ContainsKey(selected))
+            return new DecisionChoiceAnswer { Choice = selected, Probabilities = Distribution(entries, choice.Criteria.Keys) };
+        if (question is DecisionScoreQuestion score && Number(Property(answer, "score")) is var level && level >= 0 && level <= score.Criteria.Count - 1)
+            return new DecisionScoreAnswer { Score = level, Probabilities = Distribution(entries, Enumerable.Range(0, score.Criteria.Count).Select(Index)) };
+        throw new JsonException("Decision API returned an invalid choice or score.");
+    }
+
+    private static OpenAIDecisionAnswer OpenAIAnswer(OpenAIDecisionQuestion question, DecisionAnswer value, JsonElement native)
+    {
+        var confidence = Property(native, "confidence");
+        double Confidence(double fallback) => confidence.ValueKind is JsonValueKind.Undefined or JsonValueKind.Null ? fallback : Probability(confidence);
+        return (question, value) switch
+        {
+            (OpenAIDecisionPredicateQuestion, DecisionBooleanAnswer answer) => new OpenAIDecisionPredicateAnswer { Name = question.Name, Probability = answer.Probability },
+            (OpenAIDecisionChoiceQuestion choice, DecisionChoiceAnswer { Probabilities: { } probabilities } answer) => new OpenAIDecisionChoiceAnswer
+            { Name = question.Name, Choice = choice.Choices[int.Parse(answer.Choice.AsSpan("option-".Length), CultureInfo.InvariantCulture)].Value,
+                Confidence = Confidence(probabilities[answer.Choice]), Probabilities = choice.Choices.Select((item, i) => new OpenAIDecisionChoiceProbability
+                    { Value = item.Value, Probability = probabilities[$"option-{Index(i)}"] }).ToArray() },
+            (OpenAIDecisionScoreQuestion score, DecisionScoreAnswer { Probabilities: { } probabilities } answer) => new OpenAIDecisionScoreAnswer
+            { Name = question.Name, Score = answer.Score, Confidence = Confidence(probabilities.Values.Max()),
+                Probabilities = score.Levels.Select((item, i) => new OpenAIDecisionScoreProbability
+                    { Label = item.Label, Value = i, Probability = probabilities[Index(i)] }).ToArray() },
+            _ => throw new JsonException("Invalid Decision API answer.")
+        };
+    }
+
+    private sealed record Reply(string Model, JsonElement Body, Dictionary<string, string?> Headers,
+        Dictionary<string, DecisionAnswer> Answers, int? Input, int? Output);
+}
