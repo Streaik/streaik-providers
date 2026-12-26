@@ -94,6 +94,7 @@ public static class ProviderServiceCollectionExtensions
             ?? (providerId switch
             {
                 "broadrouter" => configuration["BROADNET_API_KEY"],
+                "decisionsapi" => configuration["DECISIONS_API_KEY"],
                 "audiopodai" => configuration["AUDIOPOD_API_KEY"],
                 _ => null
             });
