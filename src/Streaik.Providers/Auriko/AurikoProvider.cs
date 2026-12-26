@@ -14,7 +14,7 @@ public static class AurikoRegistration
 }
 
 internal sealed class AurikoProvider(IHttpClientFactory clients, IProviderCredentials credentials)
-    : CompatibleChatProvider(clients, credentials, "auriko"), INativeChatOptionsProvider
+    : CompatibleTextProvider(clients, credentials, "auriko", messagesPath: "messages")
 {
     public override async Task<ChatCompletion> CompleteChatAsync(ChatCompletionOptions request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
     {
