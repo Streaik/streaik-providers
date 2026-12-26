@@ -13,12 +13,12 @@ internal static class MediaHttp
         => credentials.GetApiKey(id) is { } key && !string.IsNullOrWhiteSpace(key) ? key : throw new ProviderCredentialException(id);
 
     public static async Task<HttpResponseMessage> SendAsync(HttpClient client, HttpMethod method, string path, HttpContent? content,
-        string scheme, string key, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
+        string scheme, string key, IReadOnlyDictionary<string, string> headers, CancellationToken ct, Func<JsonElement, string?>? errorCode = null)
     {
         using var request = new HttpRequestMessage(method, path) { Content = content };
         request.Headers.Authorization = new(scheme, key);
         NativeHttp.ApplyHeaders(request, headers);
-        return await NativeHttp.SendAsync(client, request, ct);
+        return await NativeHttp.SendAsync(client, request, ct, errorCode: errorCode);
     }
 
     public static async Task<T> JsonAsync<T>(HttpClient client, HttpMethod method, string path, HttpContent? content,

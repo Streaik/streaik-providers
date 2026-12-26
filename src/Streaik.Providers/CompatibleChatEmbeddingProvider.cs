@@ -14,7 +14,7 @@ internal abstract class CompatibleChatEmbeddingProvider(IHttpClientFactory clien
         using var client = CreateClient();
         PrepareCompatibleRequest(request);
         return await NativeHttp.PostAsync<Dictionary<string, JsonElement>, ChatCompletion>(client, CompatiblePath("chat/completions"),
-            ChatPayload(request, false), ChatAuth(), headers, Json, ct);
+            ChatPayload(request, false), ChatAuth(), headers, Json, ct, ObserveTextResponse, NativeErrorCode);
     }
 
     public override async IAsyncEnumerable<ChatCompletionUpdate> StreamChatAsync(ChatCompletionOptions request,
@@ -24,8 +24,11 @@ internal abstract class CompatibleChatEmbeddingProvider(IHttpClientFactory clien
         PrepareCompatibleRequest(request);
         await foreach (var part in NativeHttp.StreamAsync<Dictionary<string, JsonElement>, ChatCompletionUpdate>(client, CompatiblePath("chat/completions"),
             ChatPayload(request, true), ChatAuth(), headers, Json,
-            part => part.AdditionalProperties?.ContainsKey("error") == true, ct)) yield return part;
+            part => part.AdditionalProperties?.ContainsKey("error") == true, ct, observe: ObserveTextResponse, errorCode: NativeErrorCode)) yield return part;
     }
+
+    protected virtual Action<object, HttpResponseMessage>? ObserveTextResponse => null;
+    protected virtual Func<JsonElement, string?>? NativeErrorCode => null;
 
     protected virtual Dictionary<string, JsonElement> ChatPayload(ChatCompletionOptions request, bool stream)
         => NativeOptionsPayload.Build(request, ProviderId, Json, stream);
@@ -49,7 +52,7 @@ internal abstract class CompatibleChatEmbeddingProvider(IHttpClientFactory clien
 
     protected virtual Task<(JsonElement Body, Dictionary<string, string?> Headers)> SendEmbeddingAsync(HttpClient client,
         Dictionary<string, JsonElement> body, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
-        => NativeHttp.PostJsonAsync(client, CompatiblePath("embeddings"), body, ChatAuth(), headers, Json, ct);
+        => NativeHttp.PostJsonAsync(client, CompatiblePath("embeddings"), body, ChatAuth(), headers, Json, ct, errorCode: NativeErrorCode);
 
     protected virtual JsonElement EmbeddingMetadataBody(JsonElement body) => body;
 

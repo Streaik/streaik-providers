@@ -12,7 +12,8 @@ internal class BearerTextEndpoints(IHttpClientFactory clients, IProviderCredenti
     bool messagesApiKeyHeader = false, bool providerOptionsEnvelope = false, bool legacyMetadata = false,
     string? messagesClient = null, bool messagesApiKeyOnly = false, bool fixedAnthropicVersion = false,
     Action<string, Dictionary<string, JsonElement>>? prepare = null, IReadOnlySet<string>? scopedMessageOverrides = null,
-    IReadOnlySet<string>? scopedResponseOverrides = null)
+    IReadOnlySet<string>? scopedResponseOverrides = null, Action<object, HttpResponseMessage>? observe = null,
+    Func<JsonElement, string?>? errorCode = null)
     : IResponsesProvider, IMessagesProvider, INativeChatOptionsProvider
 {
     public Task<ResponseResult> CreateResponseAsync(ResponseRequest request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
@@ -34,7 +35,7 @@ internal class BearerTextEndpoints(IHttpClientFactory clients, IProviderCredenti
     {
         using var client = CreateClient(path == messagesPath ? messagesClient : null);
         return await NativeHttp.PostAsync<Dictionary<string, JsonElement>, TResult>(client, prefix + path,
-            Payload(path, request, json, false), Auth(path, headers), RequestHeaders(path, headers), json, ct);
+            Payload(path, request, json, false), Auth(path, headers), RequestHeaders(path, headers), json, ct, observe, errorCode);
     }
 
     private async IAsyncEnumerable<TEvent> StreamAsync<TRequest, TEvent>(string path, TRequest request,
@@ -42,7 +43,8 @@ internal class BearerTextEndpoints(IHttpClientFactory clients, IProviderCredenti
     {
         using var client = CreateClient(path == messagesPath ? messagesClient : null);
         await foreach (var part in NativeHttp.StreamAsync<Dictionary<string, JsonElement>, TEvent>(client, prefix + path,
-            Payload(path, request, json, true), Auth(path, headers), RequestHeaders(path, headers), json, terminal, ct)) yield return part;
+            Payload(path, request, json, true), Auth(path, headers), RequestHeaders(path, headers), json, terminal, ct,
+            observe: observe, errorCode: errorCode)) yield return part;
     }
 
     private Dictionary<string, JsonElement> Payload<T>(string path, T request, JsonSerializerOptions json, bool stream)

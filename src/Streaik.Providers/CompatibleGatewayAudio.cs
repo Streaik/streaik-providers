@@ -10,7 +10,7 @@ namespace Streaik.Providers;
 internal abstract class CompatibleGatewayAudio(IHttpClientFactory clients, IProviderCredentials credentials, string id,
     string? transcriptFormat = null, Action<Dictionary<string, JsonElement>>? transcriptFields = null,
     Func<JsonElement, IEnumerable<JsonElement>>? transcriptSegments = null, Func<JsonElement, string?>? transcriptText = null,
-    Func<HttpResponseMessage, decimal?>? transcriptCost = null)
+    Func<HttpResponseMessage, decimal?>? transcriptCost = null, Func<JsonElement, string?>? transcriptErrorCode = null)
     : CompatibleChatEmbeddingProvider(clients, credentials, id, ""),
     ISpeechProvider, ITranscriptionProvider, INativeAudioTranscriptionProvider, INativeChatOptionsProvider
 {
@@ -19,7 +19,7 @@ internal abstract class CompatibleGatewayAudio(IHttpClientFactory clients, IProv
     protected CompatibleTranscriptionEndpoints Transcriptions { get; } = new(clients, credentials, id, path: "audio/transcriptions",
         includeResponseMetadata: true, batchResponseFormat: transcriptFormat, acceptPlainText: true, acceptSubtitles: true,
         sanitizeResponseMetadata: true, legacyMetadata: true, prepareFields: transcriptFields, transcriptSegments: transcriptSegments,
-        transcriptText: transcriptText, preserveJsonMultipart: true, billedCost: transcriptCost);
+        transcriptText: transcriptText, preserveJsonMultipart: true, billedCost: transcriptCost, errorCode: transcriptErrorCode);
 
     protected override Dictionary<string, JsonElement> ChatPayload(ChatCompletionOptions request, bool stream)
         => NativeOptionsPayload.Build(request, ProviderId, Json, stream, mediaOptions: true, legacyMetadata: true);
@@ -34,7 +34,7 @@ internal abstract class CompatibleGatewayAudio(IHttpClientFactory clients, IProv
 
     protected virtual void PrepareSpeech(AudioSpeechRequest request, Dictionary<string, JsonElement> body) { }
 
-    public Task<HttpResponseMessage> SpeakAsync(AudioSpeechRequest request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
+    public virtual Task<HttpResponseMessage> SpeakAsync(AudioSpeechRequest request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
         => SendSpeechAsync(request, false, headers, ct);
 
     protected async Task<HttpResponseMessage> SendSpeechAsync(AudioSpeechRequest request, bool nativeStreaming,
@@ -50,7 +50,7 @@ internal abstract class CompatibleGatewayAudio(IHttpClientFactory clients, IProv
         if (nativeStreaming) NativeMediaOptions.Set(body, "streaming", true);
         using var client = CreateClient();
         using var message = NativeHttp.Post("audio/speech", body, Bearer(ApiKey()), headers, Json, "audio/*");
-        return await NativeHttp.SendAsync(client, message, ct);
+        return await NativeHttp.SendAsync(client, message, ct, errorCode: NativeErrorCode);
     }
 
     public Task<TranscriptionResponse> TranscribeAsync(string model, Stream audio, string mediaType, string fileName,

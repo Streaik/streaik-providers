@@ -18,11 +18,14 @@ internal static class NativeHttp
     }
 
     public static async Task<TResult> PostAsync<TRequest, TResult>(HttpClient client, string path, TRequest body,
-        Action<HttpRequestHeaders> auth, IReadOnlyDictionary<string, string> headers, JsonSerializerOptions json, CancellationToken ct)
+        Action<HttpRequestHeaders> auth, IReadOnlyDictionary<string, string> headers, JsonSerializerOptions json, CancellationToken ct,
+        Action<object, HttpResponseMessage>? observe = null, Func<JsonElement, string?>? errorCode = null)
     {
         using var request = Post(path, body, auth, headers, json, "application/json");
-        using var response = await SendAsync(client, request, ct);
-        return await ReadAsync<TResult>(response, json, ct);
+        using var response = await SendAsync(client, request, ct, errorCode: errorCode);
+        var result = await ReadAsync<TResult>(response, json, ct);
+        if (result is not null) observe?.Invoke(result, response);
+        return result;
     }
 
     internal static async Task<(JsonElement Body, Dictionary<string, string?> Headers)> PostJsonAsync<T>(HttpClient client, string path, T body,
@@ -53,11 +56,16 @@ internal static class NativeHttp
 
     public static async IAsyncEnumerable<TEvent> StreamAsync<TRequest, TEvent>(HttpClient client, string path, TRequest body,
         Action<HttpRequestHeaders> auth, IReadOnlyDictionary<string, string> headers, JsonSerializerOptions json,
-        Func<TEvent, bool> terminal, [EnumeratorCancellation] CancellationToken ct, Func<bool>? endOnKeepaliveOrEof = null)
+        Func<TEvent, bool> terminal, [EnumeratorCancellation] CancellationToken ct, Func<bool>? endOnKeepaliveOrEof = null,
+        Action<object, HttpResponseMessage>? observe = null, Func<JsonElement, string?>? errorCode = null)
     {
         using var request = Post(path, body, auth, headers, json, "text/event-stream");
-        using var response = await SendAsync(client, request, ct);
-        await foreach (var part in ReadSseAsync(response, json, terminal, ct, endOnKeepaliveOrEof)) yield return part;
+        using var response = await SendAsync(client, request, ct, errorCode: errorCode);
+        await foreach (var part in ReadSseAsync(response, json, terminal, ct, endOnKeepaliveOrEof))
+        {
+            if (part is not null) observe?.Invoke(part, response);
+            yield return part;
+        }
     }
 
     internal static async IAsyncEnumerable<TEvent> ReadSseAsync<TEvent>(HttpResponseMessage response, JsonSerializerOptions json,

@@ -19,7 +19,7 @@ internal sealed class CompatibleTranscriptionEndpoints(IHttpClientFactory client
     Action<Dictionary<string, JsonElement>>? prepareFields = null, bool allowFileUrl = false,
     Func<HttpResponseMessage, decimal?>? billedCost = null, Func<HttpResponseMessage, Dictionary<string, string>>? responseHeaders = null,
     Func<HttpResponseMessage, double?>? audioSeconds = null, Func<JsonElement, IEnumerable<JsonElement>>? transcriptSegments = null,
-    bool preserveJsonMultipart = false)
+    bool preserveJsonMultipart = false, Func<JsonElement, string?>? errorCode = null)
 {
     private const int MaxAudioBytes = 25 * 1024 * 1024;
     private static readonly HashSet<string> Controls = new(StringComparer.OrdinalIgnoreCase) { "model", "file", "stream" };
@@ -193,7 +193,7 @@ internal sealed class CompatibleTranscriptionEndpoints(IHttpClientFactory client
     private async Task<HttpResponseMessage> SendAsync(string endpoint, MultipartFormDataContent form, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
     {
         using var client = clients.CreateClient(id);
-        return await MediaHttp.SendAsync(client, HttpMethod.Post, endpoint, form, "Bearer", RequiredKey(credentials, id), headers, ct);
+        return await MediaHttp.SendAsync(client, HttpMethod.Post, endpoint, form, "Bearer", RequiredKey(credentials, id), headers, ct, errorCode);
     }
 
     private string ApplyQuery(string endpoint, Dictionary<string, JsonElement> fields, string? queryValue = null)
