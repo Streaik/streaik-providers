@@ -25,11 +25,12 @@ internal sealed partial class BlackForestLabsProvider(IHttpClientFactory clients
     internal const string AssetClient = "blackforestlabs-assets";
     internal const string Flux31Image = "flux-3.1-image";
     internal const string Flux31Video = "flux-3.1-video";
+    internal const string FluxVtoV2 = "flux-tools/vto-v2";
     private const int ImageLimit = 32 * 1024 * 1024;
     private const int VideoLimit = 64 * 1024 * 1024;
     private static readonly string[] ImageModels = [Flux31Image, "flux-3-image", "flux-3-image-klein", "flux-2-max", "flux-2-pro",
         "flux-2-pro-preview", "flux-2-flex", "flux-2-klein-9b", "flux-2-klein-9b-preview", "flux-2-klein-4b",
-        "flux-tools/outpainting-v1", "flux-tools/erase-v1", "flux-tools/deblur-v1"];
+        "flux-tools/outpainting-v1", "flux-tools/erase-v1", "flux-tools/deblur-v1", FluxVtoV2];
     private static readonly string[] VideoModels = [Flux31Video, "flux-3-video", "flux-3-video-draft-enhance", "flux-tools/video-edit-v1", "flux-tools/video-upscale-v1"];
     private static readonly string[] ImageMediaFields = ["sample", "samples", "images", "image", "url", "b64_json", "base64"];
 
