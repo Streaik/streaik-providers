@@ -26,6 +26,7 @@ internal sealed partial class ExaProvider(IHttpClientFactory clients, IProviderC
     internal const string Id = "exa", Assets = "exa-assets";
     private static readonly HashSet<string> SearchTypes = new(StringComparer.Ordinal)
     { "auto", "lite", "neural", "keyword", "hybrid", "fast", "deep-lite", "deep", "deep-reasoning", "instant" };
+    private const string Contents = "contents";
 
     private static readonly HashSet<string> ReservedFields = new(StringComparer.OrdinalIgnoreCase)
     { "model", "stream", "query" };
@@ -52,7 +53,9 @@ internal sealed partial class ExaProvider(IHttpClientFactory clients, IProviderC
         if (model is null or "" or "exa") model = "auto";
         var agent = model == "agent";
         var answer = model == "answer";
-        if (!agent && !answer && !SearchTypes.Contains(model)) throw new ProviderRequestException("Unsupported Exa model.", 422);
+        var contents = model == Contents;
+        if (!agent && !answer && !contents && !SearchTypes.Contains(model))
+            throw new ProviderRequestException("Unsupported Exa model.", 422);
         var (payload, beta) = Prepare(request, model, streaming);
         var key = RequiredKey(credentials, Id);
         using var client = clients.CreateClient(Id);
@@ -70,10 +73,10 @@ internal sealed partial class ExaProvider(IHttpClientFactory clients, IProviderC
         var collected = new SearchResult();
         var textIndex = writer.NextIndex;
         var text = new StringBuilder();
-        using var outbound = NativeHttp.Post(answer ? "answer" : "search", payload, h => h.Add("x-api-key", key),
+        using var outbound = NativeHttp.Post(answer ? "answer" : contents ? Contents : "search", payload, h => h.Add("x-api-key", key),
             new Dictionary<string, string>(), Json, streaming ? "text/event-stream" : "application/json");
         using var response = await NativeHttp.SendAsync(client, outbound, token);
-        if (streaming && response.Content.Headers.ContentType?.MediaType == "text/event-stream")
+        if (!contents && streaming && response.Content.Headers.ContentType?.MediaType == "text/event-stream")
         {
             await foreach (var (name, data) in NativeHttp.ReadNamedSseAsync(response, token))
             {
@@ -128,17 +131,35 @@ internal sealed partial class ExaProvider(IHttpClientFactory clients, IProviderC
     {
         var agent = model == "agent";
         var answer = model == "answer";
+        var contents = model == Contents;
         var choice = request.ToolChoice is JsonElement { ValueKind: JsonValueKind.String } value ? value.GetString() : request.ToolChoice as string;
         if (request.Tools?.Any() == true || request.ToolChoice is not null && choice is not ("none" or "auto"))
             throw new ProviderRequestException("Exa uses its native search and agent capabilities, not client tools.", 422);
         var messages = (request.Input?.Items ?? []).OfType<ResponseInputMessage>().ToArray();
         var query = messages.Where(m => m.Role == ResponseRole.User).Select(Text).LastOrDefault(t => !string.IsNullOrWhiteSpace(t));
         query ??= request.Input?.Text;
-        if (!agent && string.IsNullOrWhiteSpace(query))
+        if (!agent && !contents && string.IsNullOrWhiteSpace(query))
             query = messages.Select(Text).LastOrDefault(t => !string.IsNullOrWhiteSpace(t)) ?? request.Instructions;
-        if (string.IsNullOrWhiteSpace(query)) throw new ProviderRequestException("Exa requires a non-empty text query.", 422);
 
         var payload = Read(Id, request.AdditionalProperties, ReservedFields);
+        if (contents)
+        {
+            var user = messages.LastOrDefault(m => m.Role == ResponseRole.User);
+            var urls = Urls(Remove(payload, "url")).Concat(Urls(Remove(payload, "urls")))
+                .Concat(WebTaskInput.FileUrls(user)).Distinct(StringComparer.Ordinal).ToArray();
+            if (urls.Length > 0) Set(payload, "urls", urls);
+            if (payload.TryGetValue("ids", out var ids))
+            {
+                if (ids.ValueKind != JsonValueKind.Array || ids.GetArrayLength() == 0
+                    || ids.EnumerateArray().Any(id => id.ValueKind != JsonValueKind.String || string.IsNullOrWhiteSpace(id.GetString())))
+                    throw new ProviderRequestException("Exa contents ids must be a non-empty array of strings.", 422);
+            }
+            if (!payload.ContainsKey("urls") && !payload.ContainsKey("ids"))
+                throw new ProviderRequestException("Exa contents requires at least one URL or ID.", 422);
+            return (payload, null);
+        }
+
+        if (string.IsNullOrWhiteSpace(query)) throw new ProviderRequestException("Exa requires a non-empty text query.", 422);
         var schema = request.Text is { } config ? Property(Property(JsonSerializer.SerializeToElement(config, Json), "format"), "schema") : default;
         if (schema.ValueKind == JsonValueKind.Object) Set(payload, "outputSchema", schema);
         Set(payload, "query", query);
@@ -172,6 +193,24 @@ internal sealed partial class ExaProvider(IHttpClientFactory clients, IProviderC
                 InputTextPart input => input.Text, OutputTextPart output => output.Text,
                 _ => throw new ProviderRequestException("Exa accepts only text input.", 422)
             }));
+    }
+
+    private static JsonElement Remove(Dictionary<string, JsonElement> options, string field)
+    {
+        var value = default(JsonElement);
+        foreach (var key in options.Keys.Where(name => name.Equals(field, StringComparison.OrdinalIgnoreCase)).ToArray())
+            options.Remove(key, out value);
+        return value;
+    }
+
+    private static IEnumerable<string> Urls(JsonElement value)
+    {
+        if (value.ValueKind is JsonValueKind.Undefined or JsonValueKind.Null) yield break;
+        foreach (var item in value.ValueKind == JsonValueKind.Array ? value.EnumerateArray().ToArray() : [value])
+        {
+            var url = item.ValueKind == JsonValueKind.String ? item.GetString() : null;
+            yield return WebTaskInput.HttpUrl(url) ?? throw new ProviderRequestException("Exa contents URLs must be HTTP(S) URLs without credentials.", 422);
+        }
     }
 
     private static JsonElement ReadFrame(string data, string key) => SafeObject(JsonSerializer.Deserialize<JsonElement>(data, Json), key);
