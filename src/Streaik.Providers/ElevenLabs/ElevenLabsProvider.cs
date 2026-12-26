@@ -22,14 +22,14 @@ internal sealed partial class ElevenLabsProvider(IHttpClientFactory clients, IPr
       ITranscriptionProvider, INativeAudioTranscriptionProvider, IRealtimeTokenProvider
 {
     private const string Id = "elevenlabs";
-    private const string SoundModel = "eleven_text_to_sound_v2";
+    private const string SoundModel = "eleven_text_to_sound_v3";
     private const string DialogueSuffix = "/text-to-dialogue";
-    private static readonly string[] TranscriptionModels = ["scribe_v1", "scribe_v2", "scribe_v2_medical"];
+    private static readonly string[] TranscriptionModels = ["scribe_v3", "scribe_v2", "scribe_v2_medical"];
     private static readonly string[] RealtimeModels = ["scribe_v2_realtime", "scribe_v2_realtime_turbo", "scribe_v2_realtime_lite", "scribe_v3_live"];
 
     public bool IsTranscriptionModel(string model) => TranscriptionModels.Contains(model, StringComparer.Ordinal);
     public bool IsSpeechModel(string model) => model.StartsWith("eleven_", StringComparison.Ordinal) || IsMusic(model) || IsDialogue(model);
-    private static bool IsMusic(string model) => model is "music_v1" or "music_v2";
+    private static bool IsMusic(string model) => model is "music_v2" or "music_v2_5";
     private static bool IsDialogue(string model) => model.EndsWith(DialogueSuffix, StringComparison.Ordinal);
 
     public async IAsyncEnumerable<Model> ListModelsAsync([EnumeratorCancellation] CancellationToken ct)
@@ -48,7 +48,7 @@ internal sealed partial class ElevenLabsProvider(IHttpClientFactory clients, IPr
             if (Property(item, "can_do_text_to_dialogue").ValueKind == JsonValueKind.True && seen.Add(model + DialogueSuffix))
                 yield return Entry(model + DialogueSuffix, "speech", name + " Dialogue", description);
         }
-        foreach (var model in new[] { SoundModel, "music_v1", "music_v2" })
+        foreach (var model in new[] { SoundModel, "music_v2", "music_v2_5" })
             if (seen.Add(model)) yield return Entry(model, "speech");
         foreach (var model in TranscriptionModels)
             if (seen.Add(model)) yield return Entry(model, "transcription");
