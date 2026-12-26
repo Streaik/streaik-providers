@@ -76,8 +76,7 @@ internal sealed class JinaProvider(IHttpClientFactory clients, IProviderCredenti
     public async Task<(OpenAIEmbeddingResponse Result, JsonElement Body, Dictionary<string, string?> Headers)> EmbedWithMetadataAsync(
         OpenAIEmbeddingRequest request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
     {
-        if (!(request.Input.ValueKind == JsonValueKind.Array && request.Input.GetArrayLength() > 0
-            || request.Input.ValueKind == JsonValueKind.String && !string.IsNullOrWhiteSpace(request.Input.GetString())))
+        if (!HasValidEmbeddingInput(request.Input))
             throw new ProviderRequestException("Nonempty 'input' is required.");
         if (request.Dimensions is <= 0) throw new ProviderRequestException("'dimensions' must be positive.");
         var encoding = request.EncodingFormat?.ToLowerInvariant();
@@ -202,9 +201,8 @@ internal sealed class JinaProvider(IHttpClientFactory clients, IProviderCredenti
             "jina-embeddings-v5-omni-nano", "jina-embeddings-v5-omni-small", "jina-embeddings-v5.1-omni-nano", "jina-embeddings-v5.1-omni-small",
             "jina-embeddings-v5-text-nano", "jina-embeddings-v5-text-small" })
         {
-            var type = ModelTypes(id).FirstOrDefault();
-            if (type is null) continue;
-            yield return new() { Id = id, Name = id, OwnedBy = "Jina", Type = type, ContextWindow = LegacyContextWindow(id) };
+            foreach (var type in ModelTypes(id))
+                yield return new() { Id = id, Name = id, OwnedBy = "Jina", Type = type, ContextWindow = LegacyContextWindow(id) };
         }
     }
 
@@ -225,13 +223,23 @@ internal sealed class JinaProvider(IHttpClientFactory clients, IProviderCredenti
     private static IEnumerable<string> ModelTypes(string id)
     {
         if (id.StartsWith("jina-decision", StringComparison.OrdinalIgnoreCase)) return ["decision"];
-        if (id.StartsWith("jina-reranker", StringComparison.OrdinalIgnoreCase) || id.StartsWith("jina-colbert", StringComparison.OrdinalIgnoreCase))
+        if (id.StartsWith("jina-reranker", StringComparison.OrdinalIgnoreCase))
             return ["reranking"];
+        if (id.StartsWith("jina-colbert", StringComparison.OrdinalIgnoreCase))
+            return ["reranking", "embedding"];
         if (id.Contains("embedding", StringComparison.OrdinalIgnoreCase) || id.StartsWith("jina-clip", StringComparison.OrdinalIgnoreCase))
             return ["embedding"];
         if (id is "jina-deepsearch-v1" or "jina-ocr-v1") return ["model"];
         return [];
     }
+
+    private static bool HasValidEmbeddingInput(JsonElement input) => input.ValueKind switch
+    {
+        JsonValueKind.String => !string.IsNullOrWhiteSpace(input.GetString()),
+        JsonValueKind.Array => input.GetArrayLength() > 0,
+        JsonValueKind.Object => input.EnumerateObject().Any(),
+        _ => false
+    };
 
     private static string NormalizeModelId(string id) => id.StartsWith("jina-ai/", StringComparison.OrdinalIgnoreCase) ? id["jina-ai/".Length..] : id;
     private static string NormalizeModelName(string name) => name.StartsWith("jina-ai/", StringComparison.OrdinalIgnoreCase)
