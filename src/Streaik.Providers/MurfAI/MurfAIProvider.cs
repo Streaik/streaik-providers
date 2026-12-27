@@ -14,15 +14,21 @@ public static class MurfAIProviderRegistration
     public static IServiceCollection AddMurfAI(this IServiceCollection services)
     {
         ProviderServiceCollectionExtensions.AddClient(services, MurfAIProvider.Id, "https://api.murf.ai/v1/");
+        ProviderServiceCollectionExtensions.AddClient(services, MurfAIProvider.FinchIndicClient, "https://in.api.murf.ai/v1/");
+        ProviderServiceCollectionExtensions.AddClient(services, MurfAIProvider.FinchGlobalClient, "https://us-east.api.murf.ai/v1/");
         return services.AddProvider<MurfAIProvider>(MurfAIProvider.Id);
     }
 }
 
 internal sealed partial class MurfAIProvider(IHttpClientFactory clients, IProviderCredentials credentials, IConfiguration configuration)
-    : IModelListingProvider, IChatCompletionsProvider, INativeChatOptionsProvider, IChatAudioRoutingProvider
+    : IModelListingProvider, IChatCompletionsProvider, INativeChatOptionsProvider, IChatAudioRoutingProvider, ITranscriptionProvider
 {
     internal const string Id = "murfai";
+    internal const string FinchIndicClient = "murfai-finch-indic";
+    internal const string FinchGlobalClient = "murfai-finch-global";
     private const string Falcon = "falcon-2.1";
+    private const string FinchIndic = "finch_indic_1.0";
+    private const string FinchGlobal = "finch_global_1.0";
     private static readonly string[] Versions = ["gen2", Falcon];
     private static readonly (string Locale, string Name)[] Languages =
     [
@@ -52,6 +58,16 @@ internal sealed partial class MurfAIProvider(IHttpClientFactory clients, IProvid
     public async IAsyncEnumerable<Model> ListModelsAsync([EnumeratorCancellation] CancellationToken ct)
     {
         if (string.IsNullOrWhiteSpace(credentials.GetApiKey(Id))) yield break;
+        yield return new()
+        {
+            Id = FinchIndic, Name = "Finch Indic 1.0", Type = "transcription", OwnedBy = Id,
+            Description = "Murf Speech-to-Text (India host).", Tags = ["stt", "indic"]
+        };
+        yield return new()
+        {
+            Id = FinchGlobal, Name = "Finch Global 1.0", Type = "transcription", OwnedBy = Id,
+            Description = "Murf Speech-to-Text (US East host).", Tags = ["stt", "global"]
+        };
         using var client = clients.CreateClient(Id);
         foreach (var version in Versions)
         {
@@ -77,7 +93,7 @@ internal sealed partial class MurfAIProvider(IHttpClientFactory clients, IProvid
     }
 
     public bool IsSpeechModel(string model) => NormalizeVersion(model.Split('/')[0]) is "gen2" or Falcon;
-    public bool IsTranscriptionModel(string model) => false;
+    public bool IsTranscriptionModel(string model) => model is FinchIndic or FinchGlobal;
 
     public async Task<ChatCompletion> CompleteChatAsync(ChatCompletionOptions request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
     {
