@@ -34,10 +34,12 @@ internal static class InferenceJob
 
     internal static async Task<Snapshot> WaitAsync(HttpClient client, HttpResponseMessage accepted, string provider,
         string key, IReadOnlyDictionary<string, string> headers, string route, string completed, TimeSpan interval, CancellationToken ct,
-        string? apiKeyHeader = null, bool requireStatus = false)
+        string? apiKeyHeader = null, bool requireStatus = false, TimeSpan? waitLimit = null,
+        TimeSpan? maximumInterval = null, Func<JsonElement, ProviderRequestException>? failure = null)
     {
+        var timeout = waitLimit ?? WaitLimit;
         using var budget = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        budget.CancelAfter(WaitLimit);
+        budget.CancelAfter(timeout);
         var token = budget.Token;
         var retry = accepted.Headers.RetryAfter;
         try
@@ -45,7 +47,9 @@ internal static class InferenceJob
             while (true)
             {
                 var delay = retry?.Delta ?? retry?.Date - DateTimeOffset.UtcNow ?? interval;
-                await Task.Delay(delay < MinimumDelay ? MinimumDelay : delay > WaitLimit ? WaitLimit : delay, token);
+                await Task.Delay(delay < MinimumDelay ? MinimumDelay : delay > timeout ? timeout : delay, token);
+                if (maximumInterval is { } maximum)
+                    interval = TimeSpan.FromMilliseconds(Math.Min(maximum.TotalMilliseconds, interval.TotalMilliseconds * 2));
                 using var request = new HttpRequestMessage(HttpMethod.Get, route);
                 if (apiKeyHeader is null) request.Headers.Authorization = new("Bearer", key);
                 else request.Headers.Add(apiKeyHeader, key);
@@ -61,13 +65,13 @@ internal static class InferenceJob
                 if (status == completed || !requireStatus && status is null) return result;
                 if (status is "queued" or "running" or "processing" || requireStatus && status == "pending") continue;
                 if (status is "failed" or "cancelled" or "canceled")
-                    throw new ProviderRequestException(NativeVideoMedia.Failure(result.Body, key, $"{provider} inference failed."), 502);
+                    throw failure?.Invoke(result.Body) ?? new ProviderRequestException(NativeVideoMedia.Failure(result.Body, key, $"{provider} inference failed."), 502);
                 throw new JsonException($"Unexpected {provider} job status.");
             }
         }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested && budget.IsCancellationRequested)
         {
-            throw new ProviderRequestException($"{provider} inference did not complete within five minutes.", 504);
+            throw new ProviderRequestException($"{provider} inference did not complete within {(int)timeout.TotalMinutes} minutes.", 504);
         }
     }
 

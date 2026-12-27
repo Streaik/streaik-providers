@@ -13,8 +13,10 @@ internal abstract class CompatibleChatEmbeddingProvider(IHttpClientFactory clien
     {
         using var client = CreateClient();
         PrepareCompatibleRequest(request);
-        return await NativeHttp.PostAsync<Dictionary<string, JsonElement>, ChatCompletion>(client, CompatiblePath("chat/completions"),
-            ChatPayload(request, false), ChatAuth(), headers, Json, ct, ObserveTextResponse, NativeErrorCode);
+        var payload = ChatPayload(request, false);
+        var endpoint = await RouteChatAsync(request, payload, ct);
+        return await NativeHttp.PostAsync<Dictionary<string, JsonElement>, ChatCompletion>(client, endpoint,
+            payload, ChatAuth(), headers, Json, ct, ObserveTextResponse, NativeErrorCode);
     }
 
     public override async IAsyncEnumerable<ChatCompletionUpdate> StreamChatAsync(ChatCompletionOptions request,
@@ -22,8 +24,10 @@ internal abstract class CompatibleChatEmbeddingProvider(IHttpClientFactory clien
     {
         using var client = CreateClient();
         PrepareCompatibleRequest(request);
-        await foreach (var part in NativeHttp.StreamAsync<Dictionary<string, JsonElement>, ChatCompletionUpdate>(client, CompatiblePath("chat/completions"),
-            ChatPayload(request, true), ChatAuth(), headers, Json,
+        var payload = ChatPayload(request, true);
+        var endpoint = await RouteChatAsync(request, payload, ct);
+        await foreach (var part in NativeHttp.StreamAsync<Dictionary<string, JsonElement>, ChatCompletionUpdate>(client, endpoint,
+            payload, ChatAuth(), headers, Json,
             part => part.AdditionalProperties?.ContainsKey("error") == true, ct, observe: ObserveTextResponse, errorCode: NativeErrorCode)) yield return part;
     }
 
@@ -32,6 +36,9 @@ internal abstract class CompatibleChatEmbeddingProvider(IHttpClientFactory clien
 
     protected virtual Dictionary<string, JsonElement> ChatPayload(ChatCompletionOptions request, bool stream)
         => NativeOptionsPayload.Build(request, ProviderId, Json, stream);
+
+    protected virtual Task<string> RouteChatAsync(ChatCompletionOptions request, Dictionary<string, JsonElement> payload, CancellationToken ct)
+        => Task.FromResult(CompatiblePath("chat/completions"));
 
     public async Task<OpenAIEmbeddingResponse> EmbedAsync(OpenAIEmbeddingRequest request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
         => (await EmbedWithMetadataAsync(request, headers, ct)).Result;
