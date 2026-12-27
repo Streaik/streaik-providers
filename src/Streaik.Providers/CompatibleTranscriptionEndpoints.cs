@@ -19,7 +19,8 @@ internal sealed class CompatibleTranscriptionEndpoints(IHttpClientFactory client
     Action<Dictionary<string, JsonElement>>? prepareFields = null, bool allowFileUrl = false,
     Func<HttpResponseMessage, decimal?>? billedCost = null, Func<HttpResponseMessage, Dictionary<string, string>>? responseHeaders = null,
     Func<HttpResponseMessage, double?>? audioSeconds = null, Func<JsonElement, IEnumerable<JsonElement>>? transcriptSegments = null,
-    bool preserveJsonMultipart = false, Func<JsonElement, string?>? errorCode = null, Func<JsonElement, decimal?>? usageCost = null)
+    bool preserveJsonMultipart = false, Func<JsonElement, string?>? errorCode = null, Func<JsonElement, decimal?>? usageCost = null,
+    int? maxMultipartBytes = null, bool extendedAudioFormats = false, Func<JsonElement, double?>? transcriptDuration = null)
 {
     private const int MaxAudioBytes = 25 * 1024 * 1024;
     private static readonly HashSet<string> Controls = new(StringComparer.OrdinalIgnoreCase) { "model", "file", "stream" };
@@ -94,7 +95,8 @@ internal sealed class CompatibleTranscriptionEndpoints(IHttpClientFactory client
             : await NativeHttp.ReadAsync<JsonElement>(response, Json, ct);
         var metadata = SafeMetadata(body);
         var result = new TranscriptionResponse { Text = plain && body.ValueKind == JsonValueKind.String ? body.GetString()! : TranscriptText(body),
-            Language = String(body, "language") ?? detectedLanguage?.Invoke(body), DurationInSeconds = Number(body, "duration") ?? audioSeconds?.Invoke(response),
+            Language = String(body, "language") ?? detectedLanguage?.Invoke(body),
+            DurationInSeconds = Number(body, "duration") ?? transcriptDuration?.Invoke(body) ?? audioSeconds?.Invoke(response),
             Segments = (transcriptSegments?.Invoke(body) ?? Array(Property(body, "segments"))).Select(part => new TranscriptionSegment { Text = String(part, "text") ?? "",
                 StartSecond = Number(part, "start") ?? (acceptPlainText ? Number(part, "start_second") ?? Number(part, "startSecond") : null) ?? 0,
                 EndSecond = Number(part, "end") ?? (acceptPlainText ? Number(part, "end_second") ?? Number(part, "endSecond") : null) ?? 0 }).ToArray(),
@@ -113,6 +115,9 @@ internal sealed class CompatibleTranscriptionEndpoints(IHttpClientFactory client
             "webm" or "audio/webm" => ("webm", "audio/webm"), "flac" or "audio/flac" => ("flac", "audio/flac"),
             "mp4" or "m4a" or "audio/mp4" or "audio/x-m4a" or "video/mp4" => ("m4a", "audio/mp4"), "ogg" or "audio/ogg" => ("ogg", "audio/ogg"),
             "opus" or "audio/opus" => ("opus", "audio/opus"),
+            "pcm" or "pcm16" or "audio/pcm" or "audio/l16" when extendedAudioFormats => ("pcm", "audio/pcm"),
+            "aac" or "audio/aac" when extendedAudioFormats => ("aac", "audio/aac"),
+            "aiff" or "audio/aiff" or "audio/x-aiff" when extendedAudioFormats => ("aiff", "audio/aiff"),
             _ => throw new ProviderRequestException("Unsupported transcription audio format.", 415)
         };
         if (request.Audio.Length > ((MaxAudioBytes + 2) / 3) * 4)
@@ -191,6 +196,8 @@ internal sealed class CompatibleTranscriptionEndpoints(IHttpClientFactory client
 
     private async Task<HttpResponseMessage> SendAsync(string endpoint, MultipartFormDataContent form, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
     {
+        if (maxMultipartBytes is { } limit && form.Headers.ContentLength > limit)
+            throw new ProviderRequestException("The multipart request exceeds the provider upload limit.", 413);
         using var client = clients.CreateClient(id);
         return await MediaHttp.SendAsync(client, HttpMethod.Post, endpoint, form, "Bearer", RequiredKey(credentials, id), headers, ct, errorCode);
     }
