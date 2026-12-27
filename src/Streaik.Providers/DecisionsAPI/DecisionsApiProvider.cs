@@ -37,7 +37,8 @@ internal sealed class DecisionsApiProvider(IHttpClientFactory clients, IProvider
         or "respan/span-02" or "openai/gpt-6-luna-decisions" or "cloudflare/clef" or "cloudflare/clef-flash" or "cloudflare/clef-omni"
         or "perplexity/pplx-decider-v1.2" or "perplexity/pplx-decider-flash-v1.2" or "~perplexity/pplx-decider-latest" or "~perplexity/pplx-decider-flash-latest";
 
-    protected override bool IsNoulOnly(string model) => base.IsNoulOnly(model) || model == "respan/span-01-lite:free";
+    internal static bool SupportsChoice(string model) => !IsSpan(model) && model != "respan/span-01-lite:free";
+    protected override bool IsNoulOnly(string model) => !SupportsChoice(model);
     protected override bool UsesTextNoulCriteria(string model) => true;
     protected override int ChoiceLimit(string model) => model switch
     {
