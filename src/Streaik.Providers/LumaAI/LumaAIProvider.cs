@@ -28,7 +28,7 @@ internal sealed class LumaAIProvider(IHttpClientFactory clients, IProviderCreden
     private const int VideoLimit = 64 * 1024 * 1024;
     private static readonly HashSet<string> Reserved = new(StringComparer.OrdinalIgnoreCase)
     {
-        "model", "prompt", "type", "source", "image_ref", "images", "mask", "stream", "partial_images", "response_format",
+        "model", "prompt", "type", "image_ref", "images", "mask", "stream", "partial_images", "response_format",
         "authorization", "headers", "api_key", "apiKey", "api-key", "url", "endpoint", "providerOptions", Id
     };
 
@@ -38,7 +38,7 @@ internal sealed class LumaAIProvider(IHttpClientFactory clients, IProviderCreden
 
     public Task<OpenAIImagesResponse> GenerateImageAsync(OpenAIImageGenerationRequest request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
         => RunImageAsync(request.Model, request.Prompt, request.N, request.Size,
-            request.AdditionalProperties, [], false, headers, ct);
+            request.AdditionalProperties, [], edit: false, mask: false, headers, ct);
 
     public async Task<OpenAIImagesResponse> EditImageAsync(OpenAIImageEditRequest request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
     {
@@ -56,22 +56,29 @@ internal sealed class LumaAIProvider(IHttpClientFactory clients, IProviderCreden
         foreach (var image in request.Images ?? [])
         {
             var uri = image.ImageUrl;
-            if (uri is null || !uri.StartsWith("data:image/", StringComparison.OrdinalIgnoreCase))
-                throw new ProviderRequestException("Luma image editing requires uploads or inline image data URLs.", 422);
-            references.Add(ImageReference(uri, null, ref remaining));
+            if (uri is null) throw new ProviderRequestException("Luma image editing requires image inputs.", 422);
+            references.Add(ImageReference(uri, null, ref remaining, allowUrl: true));
         }
-        if (references.Count == 0) throw new ProviderRequestException("Luma image editing requires an image.");
         return await RunImageAsync(request.Model, request.Prompt, request.N, request.Size, request.AdditionalProperties,
-            references, request.Mask is not null || request.MaskFile is not null, headers, ct);
+            references, edit: true, mask: request.Mask is not null || request.MaskFile is not null, headers, ct);
     }
 
     private async Task<OpenAIImagesResponse> RunImageAsync(string model, string prompt, int? count, string? size,
-        Dictionary<string, JsonElement>? options, List<object> references, bool mask, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
+        Dictionary<string, JsonElement>? options, List<object> references, bool edit, bool mask,
+        IReadOnlyDictionary<string, string> headers, CancellationToken ct)
     {
         if (!IsImageModel(model)) throw new ProviderRequestException("Unsupported Luma image model.", 422);
         if (string.IsNullOrWhiteSpace(prompt)) throw new ProviderRequestException("An image prompt is required.");
         var body = Options(options, flat: true);
         var warnings = new List<object>();
+        var nativeSource = body.ContainsKey("source");
+        var nativeReferences = body.ContainsKey("image_ref");
+        if (references.Count > 0 && (nativeSource || nativeReferences))
+            throw new ProviderRequestException("Specify Luma image source references either in the standard fields or provider options, not both.");
+        if (!edit && nativeSource)
+            throw new ProviderRequestException("Luma image generation does not accept a source. Use image edit instead.");
+        if (edit && references.Count == 0 && !nativeSource)
+            throw new ProviderRequestException("Luma image editing requires a source image.");
         if (count > 1) Warn(warnings, "n");
         if (!string.IsNullOrWhiteSpace(size)) Warn(warnings, "size");
         if (body.Remove("seed")) Warn(warnings, "seed");
@@ -79,9 +86,12 @@ internal sealed class LumaAIProvider(IHttpClientFactory clients, IProviderCreden
         body.Remove("video");
         body["model"] = model;
         body["prompt"] = prompt;
-        body["type"] = references.Count > 0 ? "image_edit" : "image";
-        if (references.Count > 0) body["source"] = JsonSerializer.SerializeToNode(references[0], Json);
-        if (references.Count > 1) body["image_ref"] = JsonSerializer.SerializeToNode(references.Skip(1), Json);
+        body["type"] = edit ? "image_edit" : "image";
+        if (references.Count > 0)
+        {
+            body["source"] = JsonSerializer.SerializeToNode(references[0], Json);
+            if (references.Count > 1) body["image_ref"] = JsonSerializer.SerializeToNode(references.Skip(1), Json);
+        }
 
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
         deadline.CancelAfter(TimeSpan.FromMinutes(5));
@@ -122,11 +132,31 @@ internal sealed class LumaAIProvider(IHttpClientFactory clients, IProviderCreden
         if (body.Remove("loop", out var loop)) video["loop"] = loop;
         if (request.Resolution is not null) video["resolution"] = request.Resolution;
         if (request.Duration is { } duration) video["duration"] = duration.ToString(CultureInfo.InvariantCulture) + "s";
-        if (request.Image is { } image)
+        var frames = request.FrameImages?.ToArray() ?? [];
+        VideoFile? first = request.Image;
+        VideoFile? last = null;
+        foreach (var frame in frames)
         {
-            var remaining = ImageLimit;
-            video["start_frame"] = JsonSerializer.SerializeToNode(ImageReference(image.Data, image.MediaType, ref remaining), Json);
+            switch (frame.FrameType?.ToLowerInvariant())
+            {
+                case "first" or "first_frame" or "firstframe":
+                    if (first is not null) throw new ProviderRequestException("Luma accepts at most one start frame.");
+                    first = frame.Image;
+                    break;
+                case "last" or "last_frame" or "lastframe":
+                    if (last is not null) throw new ProviderRequestException("Luma accepts at most one end frame.");
+                    last = frame.Image;
+                    break;
+                default:
+                    throw new ProviderRequestException("Unsupported Luma frame type.");
+            }
         }
+        var remaining = ImageLimit;
+        if (first is not null)
+        {
+            video["start_frame"] = JsonSerializer.SerializeToNode(ImageReference(first, ref remaining), Json);
+        }
+        if (last is not null) video["end_frame"] = JsonSerializer.SerializeToNode(ImageReference(last, ref remaining), Json);
         body["model"] = request.Model;
         body["type"] = "video";
         if (!string.IsNullOrWhiteSpace(request.Prompt)) body["prompt"] = request.Prompt;
@@ -138,7 +168,6 @@ internal sealed class LumaAIProvider(IHttpClientFactory clients, IProviderCreden
         if (request.Fps is not null) Warn(warnings, "fps");
         if (request.GenerateAudio is not null) Warn(warnings, "generateAudio");
         if (request.InputReferences?.Any() == true) Warn(warnings, "inputReferences");
-        if (request.FrameImages?.Any() == true) Warn(warnings, "frameImages");
         using var client = clients.CreateClient(Id);
         var result = await StartAsync(client, body, headers, ct);
         return new() { Operation = GenerationId(result), Warnings = warnings, ProviderMetadata = Metadata(result),
@@ -199,8 +228,28 @@ internal sealed class LumaAIProvider(IHttpClientFactory clients, IProviderCreden
 
     private static int Base64Size(string data) => data.Length / 4 * 3 - (data.EndsWith("==", StringComparison.Ordinal) ? 2 : data.EndsWith('=') ? 1 : 0);
 
-    private static object ImageReference(string? data, string? mime, ref int remaining)
+    private static object ImageReference(VideoFile input, ref int remaining)
     {
+        var value = input is VideoFileUrl url ? url.Url : input.Data;
+        var type = input.Type?.Replace("-", "_", StringComparison.Ordinal).ToLowerInvariant();
+        return type switch
+        {
+            "file_id" => IdReference("file_id", value),
+            "generation_id" => IdReference("generation_id", value),
+            _ => ImageReference(value, input.MediaType, ref remaining, allowUrl: true)
+        };
+    }
+
+    private static Dictionary<string, string> IdReference(string name, string? value)
+    {
+        if (!NativeVideoMedia.ValidId(value)) throw new ProviderRequestException($"Luma {name} must be a valid ID.");
+        return new(StringComparer.Ordinal) { [name] = value! };
+    }
+
+    private static object ImageReference(string? data, string? mime, ref int remaining, bool allowUrl = false)
+    {
+        if (allowUrl && Uri.TryCreate(data, UriKind.Absolute, out var url) && url.Scheme is Uri.UriSchemeHttps or Uri.UriSchemeHttp && url.UserInfo.Length == 0)
+            return new { url = url.AbsoluteUri };
         if (data?.StartsWith("data:", StringComparison.OrdinalIgnoreCase) == true)
         {
             var comma = data.IndexOf(',');
