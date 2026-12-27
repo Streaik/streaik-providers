@@ -49,7 +49,7 @@ internal abstract class SystemOneDecisionProvider(IHttpClientFactory clients, IP
         var input = JsonSerializer.SerializeToElement(request.Input, Json);
         if (IsNoulOnly(request.Model) && input.ValueKind == JsonValueKind.Array) input = SpanFromOpenAI(input);
         else input = MapOpenAIState(input);
-        var mapped = new DecisionRequest { Model = request.Model, State = new(input) };
+        var mapped = new DecisionRequest { Model = request.Model, State = [new DecisionJsonPart(input)] };
         MapOpenAIOptions(request, mapped);
         var ids = new List<string>();
         var reserved = request.Questions.Select(question => question.Name).OfType<string>().Where(ValidId).ToHashSet(StringComparer.Ordinal);
@@ -106,8 +106,8 @@ internal abstract class SystemOneDecisionProvider(IHttpClientFactory clients, IP
     protected virtual (JsonElement State, JsonElement Images, JsonElement TextState) MapState(DecisionRequest request)
     {
         if (Options(request, id).Any()) throw new ProviderRequestException("Decision API does not support additional request options.");
-        var state = State(request, allowImages: false);
-        if (request.StateFormat == "sdk") state = JsonSerializer.SerializeToElement(TextContent(Property(state[0], "content")), Json);
+        var state = request.State is [DecisionJsonPart json] ? json.Value
+            : JsonSerializer.SerializeToElement(string.Join("\n", request.State.Select(part => PartText(part))), Json);
         return (state, default, state);
     }
 

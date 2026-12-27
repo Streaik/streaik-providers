@@ -15,9 +15,8 @@ internal sealed partial class DigitalOceanProvider
         if (DecisionRequests.Options(request, Id).Any())
             throw new ProviderRequestException("DigitalOcean System One does not support decision provider options.");
 
-        var state = DecisionRequests.State(request, allowImages: false);
-        if (request.StateFormat == "sdk") state = JsonSerializer.SerializeToElement(state[0].GetProperty("content")
-            .EnumerateArray().Select(part => part.GetProperty("text").GetString()).ToArray(), Json);
+        var state = request.State is [DecisionJsonPart { Value.ValueKind: JsonValueKind.Object or JsonValueKind.Array or JsonValueKind.String } json]
+            ? json.Value : JsonSerializer.SerializeToElement(request.State.Select(part => DecisionRequests.PartText(part)).ToArray(), Json);
         if (state.ValueKind is not (JsonValueKind.String or JsonValueKind.Array or JsonValueKind.Object)
             || state.ValueKind == JsonValueKind.Array && state.EnumerateArray().Any(value => value.ValueKind != JsonValueKind.String))
             throw new ProviderRequestException("DigitalOcean System One state must be text, a text array, or a JSON object.");
@@ -63,7 +62,7 @@ internal sealed partial class DigitalOceanProvider
         if (request.SafetyIdentifier is not null || request.PromptCacheKey is not null || request.PromptCacheOptions is not null
             || request.AdditionalProperties?.Count > 0)
             throw new ProviderRequestException("DigitalOcean System One does not support those OpenAI decision options.");
-        var native = new DecisionRequest { Model = request.Model, State = new(OpenAIState(request.Input)) };
+        var native = new DecisionRequest { Model = request.Model, State = [new DecisionJsonPart(OpenAIState(request.Input))] };
         for (var i = 0; i < request.Questions.Count; i++)
         {
             var question = request.Questions[i];

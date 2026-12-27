@@ -72,8 +72,7 @@ internal sealed partial class FastRouterProvider : IDecisionsProvider
         var gemini = request.Model.StartsWith("google/gemini-decision-", StringComparison.Ordinal);
         var fields = ReadScoped(Id, request.ProviderOptions, DecisionFields);
         Set(fields, "model", request.Model);
-        var state = DecisionRequests.State(request);
-        fields[gemini ? "input" : "state"] = gemini ? GeminiInput(state, request.StateFormat == "sdk") : state;
+        fields[gemini ? "input" : "state"] = gemini ? GeminiInput(request.State) : DecisionRequests.State(request);
         Set(fields, "questions", request.Questions.ToDictionary(entry => entry.Key, entry => NativeQuestion(entry.Value, gemini), StringComparer.Ordinal));
         var (body, upstreamHeaders) = await SendDecisionsAsync(fields, headers, ct);
         var native = Property(body, "answers");
@@ -134,22 +133,18 @@ internal sealed partial class FastRouterProvider : IDecisionsProvider
         return fields;
     }
 
-    private static JsonElement GeminiInput(JsonElement state, bool sdk)
+    private static JsonElement GeminiInput(IReadOnlyList<DecisionStatePart> state)
     {
-        if (sdk)
+        if (state is [DecisionTextPart or DecisionJsonPart])
+            return JsonSerializer.SerializeToElement(DecisionRequests.PartText(state[0]), Json);
+        var parts = DecisionRequests.Messages(state).Messages![0].Content.Parts!;
+        return JsonSerializer.SerializeToElement(parts.Select(part => part switch
         {
-            var parts = Array(Property(Array(state).First(), "content"));
-            return JsonSerializer.SerializeToElement(parts.Select(part =>
-            {
-                if (String(part, "type") == "input_text") return new Dictionary<string, string?> { ["type"] = "text", ["text"] = String(part, "text") };
-                var url = String(part, "image_url") ?? throw new ProviderRequestException("Invalid Gemini decision image.");
-                return new Dictionary<string, string?> { ["type"] = "image", ["mime_type"] = url[5..url.IndexOf(';')], ["data"] = url[(url.IndexOf(',') + 1)..] };
-            }).ToArray(), Json);
-        }
-        if (state.ValueKind == JsonValueKind.String || IsBlock(state) || state.ValueKind == JsonValueKind.Array && Array(state).Any() && Array(state).All(IsBlock)) return state;
-        return JsonSerializer.SerializeToElement(state.GetRawText(), Json);
-
-        static bool IsBlock(JsonElement value) => String(value, "type") is "text" or "image" or "audio" or "video" or "document";
+            OpenAIDecisionInputText text => new Dictionary<string, string> { ["type"] = "text", ["text"] = text.Text },
+            OpenAIDecisionInputImage image => new Dictionary<string, string> { ["type"] = "image",
+                ["mime_type"] = image.ImageUrl[5..image.ImageUrl.IndexOf(';')], ["data"] = image.ImageUrl[(image.ImageUrl.IndexOf(',') + 1)..] },
+            _ => throw new ProviderRequestException("Invalid Gemini decision input part.")
+        }).ToArray(), Json);
     }
 
     private static OpenAIDecisionAnswer ToOpenAiAnswer(JsonElement raw, OpenAIDecisionQuestion question, IReadOnlyList<OpenAIDecisionChoice>? mapped)

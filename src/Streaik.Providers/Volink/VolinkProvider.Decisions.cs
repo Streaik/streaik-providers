@@ -21,7 +21,7 @@ internal sealed partial class VolinkProvider : IDecisionsProvider
             or OpenAIDecisionInputText { PromptCacheBreakpoint: not null }) == true) == true)
             throw new ProviderRequestException("Volink Decisions does not accept image input or prompt caching.", 422);
 
-        var normalized = new DecisionRequest { Model = request.Model, State = new DecisionInput(JsonSerializer.SerializeToElement(request.Input, Json)) };
+        var normalized = new DecisionRequest { Model = request.Model, State = [new DecisionJsonPart(JsonSerializer.SerializeToElement(request.Input, Json))] };
         for (var i = 0; i < request.Questions.Count; i++)
         {
             var question = request.Questions[i];

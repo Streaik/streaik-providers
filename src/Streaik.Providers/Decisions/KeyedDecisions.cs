@@ -16,7 +16,7 @@ internal static class KeyedDecisions
         if (!decisionNode && request.Questions.Count > (greenPT ? 32 : jev ? 64 : 400)) throw new ProviderRequestException("Too many decision questions.");
         var state = DecisionRequests.State(request);
         if (state.ValueKind is JsonValueKind.Null or JsonValueKind.Undefined) throw new ProviderRequestException("Decision state cannot be null.");
-        if (decisionNode && request.StateFormat == "sdk") state = SystemOneState(state);
+        if (decisionNode && request.State is not [DecisionJsonPart]) state = SystemOneState(state);
         var questions = new Dictionary<string, object>();
         foreach (var (id, question) in request.Questions)
         {
@@ -150,7 +150,7 @@ internal static class KeyedDecisions
             throw new ProviderRequestException("System One does not support additional OpenAI decision options.");
         var state = greenPT && request.Input.Text is null ? JsonSerializer.SerializeToElement(new { messages = request.Input }, DecisionRequests.Json)
             : JsonSerializer.SerializeToElement(request.Input, DecisionRequests.Json);
-        var mapped = new DecisionRequest { Model = request.Model, State = new(decisionNode ? SystemOneState(state) : state) };
+        var mapped = new DecisionRequest { Model = request.Model, State = [new DecisionJsonPart(decisionNode ? SystemOneState(state) : state)] };
         if (decisionNode && request.AdditionalProperties is { Count: > 0 } options)
             mapped.ProviderOptions = new() { [provider] = JsonSerializer.SerializeToElement(options, DecisionRequests.Json) };
         string QuestionId(int i) => (greenPT ? "question-" : "") + DecisionRequests.Index(i);

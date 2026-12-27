@@ -15,7 +15,7 @@ internal sealed partial class ZoomProvider : IDecisionsProvider
 
     public async Task<DecisionResponse> DecideAsync(DecisionRequest request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
     {
-        var native = DecisionRequests.ToOpenAI(request, Id, out var rawInput);
+        var native = DecisionRequests.ToOpenAI(request, Id, out var rawInput, textAsMessage: true);
         var (result, body, upstream) = await DecideCoreAsync(native, rawInput, headers, ct);
         var answers = request.Questions.Zip(result.Answers).ToDictionary(pair => pair.First.Key,
             pair => OpenAICompatibleDecisions.MapAnswer(pair.First.Value, pair.Second), StringComparer.Ordinal);

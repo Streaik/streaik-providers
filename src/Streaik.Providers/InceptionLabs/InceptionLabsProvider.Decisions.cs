@@ -19,8 +19,11 @@ internal sealed partial class InceptionLabsProvider
             throw new ProviderRequestException("Inception Labs Decisions does not support native request options.");
 
         var model = request.Model;
-        var state = JsonNode.Parse(DecisionRequests.State(request).GetRawText());
-        if (request.StateFormat == "sdk") state = MapInceptionDecisionMessages(state!);
+        var state = request.State switch
+        {
+            [DecisionJsonPart json] => JsonNode.Parse(json.Value.GetRawText()),
+            _ => MapInceptionDecisionMessages(JsonSerializer.SerializeToNode(DecisionRequests.Messages(request.State), DecisionRequests.Json)!)
+        };
         var questions = new JsonObject();
         foreach (var (id, question) in request.Questions)
         {

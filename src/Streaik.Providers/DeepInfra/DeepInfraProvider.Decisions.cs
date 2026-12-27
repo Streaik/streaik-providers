@@ -35,7 +35,7 @@ internal sealed partial class DeepInfraProvider : IDecisionsProvider
         using var client = CreateClient();
         // State is structured evidence on this upstream, not an OpenAI conversation request.
         var (body, upstream) = await NativeHttp.PostJsonAsync(client, "v1/decisions",
-            new { model = request.Model, state = request.State.Value, questions }, Bearer(ApiKey()), headers, Json, ct);
+            new { model = request.Model, state = DecisionRequests.State(request, allowImages: false), questions }, Bearer(ApiKey()), headers, Json, ct);
         var native = Property(body, "answers");
         if (String(body, "model") != request.Model || native.ValueKind != JsonValueKind.Object || native.EnumerateObject().Count() != questions.Count)
             throw new JsonException("DeepInfra returned mismatched decision answers.");
@@ -70,7 +70,7 @@ internal sealed partial class DeepInfraProvider : IDecisionsProvider
             || request.Questions.Any(question => question.InstructionContent.Parts?.Any(part => part is OpenAIDecisionInputImage) == true))
             throw new ProviderRequestException("DeepInfra Decisions does not support OpenAI image input parts.");
 
-        var mapped = new DecisionRequest { Model = request.Model, State = new DecisionInput(JsonSerializer.SerializeToElement(request.Input, Json)) };
+        var mapped = new DecisionRequest { Model = request.Model, State = [new DecisionJsonPart(JsonSerializer.SerializeToElement(request.Input, Json))] };
         for (var i = 0; i < request.Questions.Count; i++)
         {
             var question = request.Questions[i];

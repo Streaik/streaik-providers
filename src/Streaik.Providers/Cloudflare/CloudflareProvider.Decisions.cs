@@ -12,13 +12,18 @@ internal sealed partial class CloudflareProvider
     private static readonly HashSet<string> ReservedDecisionFields = new(StringComparer.OrdinalIgnoreCase)
     { "model", "state", "questions", "input", "stream", "safety_identifier", "prompt_cache_key", "prompt_cache_options" };
 
-    public async Task<DecisionResponse> DecideAsync(DecisionRequest request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
+    public Task<DecisionResponse> DecideAsync(DecisionRequest request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
+        => SendDecisionAsync(request, headers, ct);
+
+    private async Task<DecisionResponse> SendDecisionAsync(DecisionRequest request, IReadOnlyDictionary<string, string> headers, CancellationToken ct,
+        OpenAIDecisionInput? nativeInput = null)
     {
         DecisionRequests.Validate(request);
         ValidateDecisionModel(request.Model);
 
         var payload = NativeMediaOptions.ReadScoped(Id, request.ProviderOptions, ReservedDecisionFields);
-        var (state, images) = DecisionState(DecisionRequests.State(request));
+        var (state, images) = nativeInput is not null ? DecisionState(JsonSerializer.SerializeToElement(nativeInput, DecisionRequests.Json))
+            : request.State is [DecisionJsonPart json] ? (json.Value, new List<string>()) : DecisionState(DecisionRequests.State(request));
         if (images.Count > 0 && payload.Keys.Any(key => key.Equals("images", StringComparison.OrdinalIgnoreCase)))
             throw new ProviderRequestException("Specify Cloudflare decision images either in state messages or providerOptions.cloudflare.images, not both.");
 
@@ -85,7 +90,6 @@ internal sealed partial class CloudflareProvider
         var sdk = new DecisionRequest
         {
             Model = request.Model,
-            State = new DecisionInput(JsonSerializer.SerializeToElement(request.Input, DecisionRequests.Json)),
             ProviderOptions = NativeMediaOptions.Metadata(Id, NativeMediaOptions.Read(Id, request.AdditionalProperties, ReservedDecisionFields, legacyMetadata: true))
         };
         for (var index = 0; index < request.Questions.Count; index++)
@@ -111,7 +115,7 @@ internal sealed partial class CloudflareProvider
             };
         }
 
-        var result = await DecideAsync(sdk, headers, ct);
+        var result = await SendDecisionAsync(sdk, headers, ct, request.Input);
         var native = Property(DecisionRoot(result.ProviderMetadata![Id]), "answers");
         var answers = request.Questions.Select((question, index) =>
         {

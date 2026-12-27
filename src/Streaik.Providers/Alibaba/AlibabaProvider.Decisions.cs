@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using Streaik.Providers.Decisions;
 using Streaik.OpenAI.Models.Decisions;
 using Streaik.Vercel.Models;
 
@@ -18,7 +19,7 @@ internal sealed partial class AlibabaProvider
         var model = GetAlibabaDecisionModel(request.Model);
         ValidateAlibabaDecisionOptions(request.ProviderOptions);
         var questions = MapAlibabaDecisionQuestions(request.Questions);
-        var state = JsonNode.Parse(request.State.Value.GetRawText())
+        var state = JsonNode.Parse(DecisionRequests.State(request).GetRawText())
             ?? throw new ProviderRequestException("Alibaba decision state cannot be null.");
         var (body, upstream) = await SendAlibabaDecisionAsync(
             model, state, questions, headers, cancellationToken);
@@ -65,9 +66,9 @@ internal sealed partial class AlibabaProvider
         var typedRequest = new DecisionRequest
         {
             Model = request.Model,
-            State = request.Input.Text is not null
-                ? new DecisionInput(request.Input.Text)
-                : new DecisionInput(JsonSerializer.SerializeToElement(new { messages = request.Input }))
+            State = request.Input.Text is { } text
+                ? [new DecisionTextPart(text)]
+                : [new DecisionJsonPart(JsonSerializer.SerializeToElement(new { messages = request.Input }))]
         };
         var questions = new JsonObject();
         for (var index = 0; index < request.Questions.Count; index++)
@@ -99,7 +100,7 @@ internal sealed partial class AlibabaProvider
             questions[id] = MapAlibabaDecisionQuestion(typedRequest.Questions[id], id);
         }
 
-        var state = JsonNode.Parse(typedRequest.State.Value.GetRawText())
+        var state = JsonNode.Parse(DecisionRequests.State(typedRequest).GetRawText())
             ?? throw new ProviderRequestException("Alibaba decision state cannot be null.");
         var (body, _) = await SendAlibabaDecisionAsync(model, state, questions, headers, cancellationToken);
 

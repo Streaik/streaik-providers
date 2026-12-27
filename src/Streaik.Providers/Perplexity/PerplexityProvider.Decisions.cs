@@ -64,7 +64,7 @@ internal sealed partial class PerplexityProvider
                 throw new ProviderRequestException("Unsupported Perplexity decision question or rubric size.");
             AddQuestion(questions, key, DecisionContent(Value(fields)));
         }
-        var state = DecisionContent(DecisionRequests.State(request, allowImages: true));
+        var state = request.State is [DecisionJsonPart json] ? json.Value : DecisionContent(DecisionRequests.State(request));
         var (raw, input, output) = await RunDecisionsAsync(request.Model, state, questions, options, headers, ct);
         var answers = Property(raw, "answers");
         return DecisionResults.Sdk(Id, request.Model, raw, [], request.Questions.ToDictionary(pair => pair.Key,

@@ -44,15 +44,20 @@ internal sealed class LevantoLabsProvider(IHttpClientFactory clients, IProviderC
 
     public async Task<DecisionResponse> DecideAsync(DecisionRequest request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
     {
-        var native = DecisionRequests.ToOpenAI(new DecisionRequest { Model = request.Model, State = request.State, StateFormat = request.StateFormat,
+        var native = DecisionRequests.ToOpenAI(new DecisionRequest { Model = request.Model, State = request.State,
             Questions = request.Questions, MaxOutputTokens = request.MaxOutputTokens, ProviderOptions = request.ProviderOptions }, Id, out var input);
         if (request.Reasoning is { } reasoning)
         {
             var options = native.AdditionalProperties ??= new(StringComparer.Ordinal);
             foreach (var name in options.Keys.Where(name => name.Equals("reasoning", StringComparison.OrdinalIgnoreCase)).ToArray()) options.Remove(name);
-            options["reasoning"] = reasoning;
+            options["reasoning"] = JsonSerializer.SerializeToElement(reasoning switch
+            {
+                "provider-default" => "auto",
+                "none" => "off",
+                _ => "on"
+            }, Json);
         }
-        var state = input ?? request.State.Value;
+        var state = input ?? DecisionRequests.State(request);
         var (result, body, upstream) = await ExecuteAsync(native, state, headers, ct);
         var answers = request.Questions.Zip(result.Answers).ToDictionary(x => x.First.Key,
             x => OpenAICompatibleDecisions.MapAnswer(x.First.Value, x.Second), StringComparer.Ordinal);

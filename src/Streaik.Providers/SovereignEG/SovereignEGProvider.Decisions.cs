@@ -59,8 +59,8 @@ internal sealed partial class SovereignEGProvider : IDecisionsProvider
 
     private static JsonElement SystemOneState(DecisionRequest request)
     {
-        var state = DecisionRequests.State(request);
-        if (request.StateFormat is null) return state; // Native state can be structured JSON.
+        if (request.State is [DecisionJsonPart json]) return json.Value;
+        var state = JsonSerializer.SerializeToElement(DecisionRequests.Messages(request.State), DecisionRequests.Json);
         var parts = new JsonArray();
         foreach (var part in state[0].GetProperty("content").EnumerateArray())
             parts.Add(String(part, "type") == "input_image"

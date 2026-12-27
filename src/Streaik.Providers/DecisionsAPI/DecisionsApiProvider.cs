@@ -106,14 +106,12 @@ internal sealed class DecisionsApiProvider(IHttpClientFactory clients, IProvider
                 urls.Add(String(image, "url") ?? throw new ProviderRequestException("Decisions API images require a URL."));
         }
 
-        var state = State(request, allowImages: SupportsImages(request.Model));
-        if (request.StateFormat == "sdk")
+        var state = request.State switch
         {
-            var first = request.State.Value[0];
-            state = request.State.Value.GetArrayLength() == 1 && String(first, "type") == "json"
-                && Property(first, "value") is { ValueKind: JsonValueKind.Object or JsonValueKind.Array } json
-                ? json : MapContent(Property(state[0], "content"));
-        }
+            [DecisionJsonPart { Value.ValueKind: JsonValueKind.Object or JsonValueKind.Array or JsonValueKind.String } json] => json.Value,
+            [DecisionTextPart text] => JsonSerializer.SerializeToElement(PartText(text), PayloadJson),
+            _ => MapContent(Property(JsonSerializer.SerializeToElement(DecisionRequests.Messages(request.State, SupportsImages(request.Model)), Json)[0], "content"))
+        };
         if (state.ValueKind is not (JsonValueKind.String or JsonValueKind.Object or JsonValueKind.Array))
             throw new ProviderRequestException("Decisions API state must be non-empty text, a JSON object or a JSON array.");
         var textState = state;

@@ -16,7 +16,8 @@ internal sealed partial class HuggingFaceProvider : IDecisionsProvider
     public async Task<DecisionResponse> DecideAsync(DecisionRequest request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
     {
         DecisionRequests.Validate(request);
-        var state = StateText(DecisionRequests.State(request, allowImages: false));
+        var state = string.Join("\n\n", request.State.Select(part => DecisionRequests.PartText(part)));
+        if (string.IsNullOrWhiteSpace(state)) throw new ProviderRequestException("Hugging Face System One requires nonempty text decision state.");
         var fields = ReadScoped(Id, request.ProviderOptions, DecisionControls);
         Set(fields, "model", request.Model);
         Set(fields, "state", state);
@@ -114,41 +115,6 @@ internal sealed partial class HuggingFaceProvider : IDecisionsProvider
         var answers = questions.ToDictionary(entry => entry.Key, entry => ReadAnswer(Streaik.Providers.Decisions.DecisionResults.Property(answersNode, entry.Key), entry.Value), StringComparer.Ordinal);
         var (input, output) = Usage(raw);
         return Sdk(Id, Streaik.Providers.Decisions.DecisionResults.String(raw, "model") ?? model, SafeResult(raw, key), NativeHttp.SafeResponseMetadataHeaders(upstream), answers, input, output);
-    }
-
-    private static string StateText(JsonElement value)
-    {
-        if (value.ValueKind == JsonValueKind.String && !string.IsNullOrWhiteSpace(value.GetString())) return value.GetString()!;
-        if (value.ValueKind != JsonValueKind.Array) throw new ProviderRequestException("Hugging Face System One requires text decision state.");
-        var parts = new List<string>();
-        foreach (var item in value.EnumerateArray())
-        {
-            if (item.ValueKind == JsonValueKind.String)
-            {
-                parts.Add(item.GetString()!);
-                continue;
-            }
-            var content = Streaik.Providers.Decisions.DecisionResults.Property(item, "content");
-            if (content.ValueKind == JsonValueKind.String)
-            {
-                parts.Add(content.GetString()!);
-                continue;
-            }
-            if (content.ValueKind == JsonValueKind.Array)
-            {
-                foreach (var part in content.EnumerateArray())
-                {
-                    if (Streaik.Providers.Decisions.DecisionResults.String(part, "type") != "input_text" 
-                        || Streaik.Providers.Decisions.DecisionResults.String(part, "text") is not { } text)
-                        throw new ProviderRequestException("Hugging Face System One state supports text parts only.");
-                    parts.Add(text);
-                }
-                continue;
-            }
-            throw new ProviderRequestException("Hugging Face System One requires text decision state.");
-        }
-        var state = string.Join("\n\n", parts.Where(part => !string.IsNullOrWhiteSpace(part)));
-        return state.Length > 0 ? state : throw new ProviderRequestException("Hugging Face System One requires nonempty text decision state.");
     }
 
     private static string OpenAIState(OpenAIDecisionInput input)

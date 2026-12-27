@@ -18,7 +18,8 @@ internal sealed partial class OpenCodeZenProvider
         DecisionRequests.Validate(request);
         if (DecisionRequests.Options(request, Id).Any())
             throw new ProviderRequestException("OpenCode Zen decisions do not accept provider options.", 422);
-        var state = DecisionRequests.State(request, allowImages: false);
+        var state = request.State is [DecisionJsonPart json] ? json.Value
+            : JsonSerializer.SerializeToElement(DecisionRequests.Messages(request.State, allowImages: false), DecisionRequests.Json);
         if (state.ValueKind is JsonValueKind.Null or JsonValueKind.Undefined)
             throw new ProviderRequestException("OpenCode Zen requires decision state.");
         var questions = request.Questions.ToDictionary(pair => pair.Key, pair => Question(pair.Value), StringComparer.Ordinal);
@@ -50,8 +51,8 @@ internal sealed partial class OpenCodeZenProvider
         var mapped = new DecisionRequest
         {
             Model = request.Model,
-            State = request.Input.Text is { } text ? new(text)
-                : new(JsonSerializer.SerializeToElement(new { messages = request.Input }, DecisionRequests.Json))
+            State = [new DecisionJsonPart(request.Input.Text is { } text ? JsonSerializer.SerializeToElement(text)
+                : JsonSerializer.SerializeToElement(new { messages = request.Input }, DecisionRequests.Json))]
         };
         for (var i = 0; i < request.Questions.Count; i++)
         {

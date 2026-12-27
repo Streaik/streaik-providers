@@ -18,10 +18,9 @@ internal sealed partial class InceptionLabsProvider
         var typed = new DecisionRequest
         {
             Model = request.Model,
-            State = request.Input.Text is not null
-                ? new DecisionInput(request.Input.Text)
-                : new DecisionInput(JsonSerializer.SerializeToElement(
-                    MapInceptionDecisionMessages(JsonSerializer.SerializeToNode(request.Input) ?? throw new ArgumentException("Decision input is required."))))
+            State = [new DecisionJsonPart(request.Input.Text is { } text ? JsonSerializer.SerializeToElement(text)
+                : JsonSerializer.SerializeToElement(MapInceptionDecisionMessages(
+                    JsonSerializer.SerializeToNode(request.Input) ?? throw new ArgumentException("Decision input is required."))))]
         };
         for (var index = 0; index < request.Questions.Count; index++)
         {

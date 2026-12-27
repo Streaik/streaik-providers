@@ -18,12 +18,8 @@ internal sealed partial class VeniceProvider : IDecisionsProvider
         DecisionRequests.Validate(request);
         var fields = ReadScoped(Id, request.ProviderOptions, DecisionFields);
         var images = new List<JsonElement>();
-        var state = request.State!.Value;
-        if (state.ValueKind == JsonValueKind.Array && MediaHttp.Array(state).All(item => DecisionResults.String(item, "role") == "user"))
-        {
-            var input = state.Deserialize<OpenAIDecisionInput>(DecisionRequests.Json);
-            if (input is not null) state = DecisionState(input, images);
-        }
+        var state = request.State is [DecisionJsonPart json] ? json.Value
+            : DecisionState(DecisionRequests.OpenAIInput(request.State), images);
         return await SendDecisionAsync(request.Model, state, request.Questions, fields, images, headers, ct);
     }
 

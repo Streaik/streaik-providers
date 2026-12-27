@@ -12,7 +12,11 @@ internal sealed partial class NaceAIProvider
     private static readonly HashSet<string> DecisionControls = new(StringComparer.OrdinalIgnoreCase)
         { "model", "state", "input", "images", "questions", "stream", "reasoning", "max_output_tokens", "safety_identifier", "prompt_cache_key", "prompt_cache_options" };
 
-    public async Task<DecisionResponse> DecideAsync(DecisionRequest request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
+    public Task<DecisionResponse> DecideAsync(DecisionRequest request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
+        => SendDecisionAsync(request, headers, ct);
+
+    private async Task<DecisionResponse> SendDecisionAsync(DecisionRequest request, IReadOnlyDictionary<string, string> headers, CancellationToken ct,
+        OpenAIDecisionInput? nativeInput = null)
     {
         DecisionRequests.Validate(request);
         if (request.Questions.Count > 512 || DocumentModels.ContainsKey(request.Model) || request.Model.Equals(Browser, StringComparison.OrdinalIgnoreCase))
@@ -35,7 +39,8 @@ internal sealed partial class NaceAIProvider
         }, StringComparer.Ordinal);
 
         var imageModel = request.Model.Equals("drex-max", StringComparison.OrdinalIgnoreCase);
-        var (state, images) = DecisionState(DecisionRequests.State(request, allowImages: imageModel));
+        var (state, images) = nativeInput is not null ? DecisionState(JsonSerializer.SerializeToElement(nativeInput, Json))
+            : request.State is [DecisionJsonPart json] ? (json.Value, new List<string>()) : DecisionState(DecisionRequests.State(request, allowImages: imageModel));
         if (images.Count > 8 || images.Count > 0 && !imageModel)
             throw new ProviderRequestException("Only Drex Max accepts images, with at most eight images per request.");
         foreach (var image in images)
@@ -65,7 +70,7 @@ internal sealed partial class NaceAIProvider
         DecisionRequests.Validate(request);
         if (request.SafetyIdentifier is not null || request.PromptCacheKey is not null || request.PromptCacheOptions is not null)
             throw new ProviderRequestException("NaceAI does not support safety identifiers or prompt cache controls.", 422);
-        var sdk = new DecisionRequest { Model = request.Model, State = new DecisionInput(JsonSerializer.SerializeToElement(request.Input, Json)),
+        var sdk = new DecisionRequest { Model = request.Model,
             ProviderOptions = NativeMediaOptions.Metadata(Id, NativeMediaOptions.Read(Id, request.AdditionalProperties, DecisionControls, legacyMetadata: true)) };
         for (var i = 0; i < request.Questions.Count; i++)
         {
@@ -81,7 +86,7 @@ internal sealed partial class NaceAIProvider
                 _ => throw new ProviderRequestException("Unsupported NaceAI decision question.", 422)
             };
         }
-        var result = await DecideAsync(sdk, headers, ct);
+        var result = await SendDecisionAsync(sdk, headers, ct, request.Input);
         var rawAnswers = Property(result.ProviderMetadata![Id], "answers");
         var answers = request.Questions.Select((question, i) =>
         {

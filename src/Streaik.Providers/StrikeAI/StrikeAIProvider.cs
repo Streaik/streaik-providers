@@ -60,7 +60,7 @@ internal sealed class StrikeAIProvider(IHttpClientFactory clients, IProviderCred
             message.Content.Parts?.Any(part => part is OpenAIDecisionInputImage) == true) == true)
             throw new ProviderRequestException("StrikeAI does not support image inputs.", 422);
 
-        var mapped = new DecisionRequest { Model = request.Model, State = new(JsonSerializer.SerializeToElement(request.Input, Json)) };
+        var mapped = new DecisionRequest { Model = request.Model, State = [new DecisionJsonPart(JsonSerializer.SerializeToElement(request.Input, Json))] };
         for (var i = 0; i < request.Questions.Count; i++)
         {
             var question = request.Questions[i];
@@ -103,8 +103,7 @@ internal sealed class StrikeAIProvider(IHttpClientFactory clients, IProviderCred
     {
         Validate(request);
         if (request.Questions.Count > 32) throw new ProviderRequestException("StrikeAI accepts at most 32 questions.", 422);
-        if (request.StateFormat == "sdk" && request.State!.Value.ValueKind == JsonValueKind.Array
-            && request.State.Value.EnumerateArray().Any(part => String(part, "type") == "file"))
+        if (request.State.Any(part => part is DecisionFilePart))
             throw new ProviderRequestException("StrikeAI does not accept SDK file input.", 422);
         if (options.TryGetValue("return_raw_probabilities", out var flag) && flag.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
             throw new ProviderRequestException("StrikeAI return_raw_probabilities must be a boolean.");

@@ -22,7 +22,7 @@ internal sealed partial class SubQProvider
         if (request.Questions.Count > MaxQuestions)
             throw new ProviderRequestException($"SubQ supports at most {MaxQuestions} decision questions.");
 
-        var sdk = new DecisionRequest { Model = request.Model, State = new(JsonSerializer.SerializeToElement(request.Input, Json)) };
+        var sdk = new DecisionRequest { Model = request.Model };
         for (var i = 0; i < request.Questions.Count; i++)
         {
             var question = request.Questions[i];
@@ -46,7 +46,7 @@ internal sealed partial class SubQProvider
             };
         }
 
-        var result = await DecideAsync(sdk, headers, ct);
+        var result = await SendDecisionAsync(sdk, headers, ct, request.Input);
         var rawAnswers = Property(result.ProviderMetadata![Id], "answers");
         var answers = request.Questions.Select((question, i) =>
         {

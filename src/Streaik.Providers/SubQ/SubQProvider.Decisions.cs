@@ -1,4 +1,5 @@
 using System.Text.Json;
+using Streaik.OpenAI.Models.Decisions;
 using Streaik.Providers.Decisions;
 using Streaik.Vercel.Models;
 using static Streaik.Providers.MediaHttp;
@@ -11,7 +12,11 @@ internal sealed partial class SubQProvider
     private const int MaxImageBytes = 4 * 1024 * 1024;
     private const int MaxTotalImageBytes = 8 * 1024 * 1024;
 
-    public async Task<DecisionResponse> DecideAsync(DecisionRequest request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
+    public Task<DecisionResponse> DecideAsync(DecisionRequest request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
+        => SendDecisionAsync(request, headers, ct);
+
+    private async Task<DecisionResponse> SendDecisionAsync(DecisionRequest request, IReadOnlyDictionary<string, string> headers, CancellationToken ct,
+        OpenAIDecisionInput? nativeInput = null)
     {
         DecisionRequests.Validate(request);
         var model = NativeModel(request.Model);
@@ -38,7 +43,8 @@ internal sealed partial class SubQProvider
             questions[id] = wire;
         }
 
-        var (state, images) = MapState(DecisionRequests.State(request));
+        var (state, images) = nativeInput is not null ? MapState(JsonSerializer.SerializeToElement(nativeInput, Json))
+            : request.State is [DecisionJsonPart json] ? (json.Value, new List<string>()) : MapState(DecisionRequests.State(request));
         var payload = new Dictionary<string, object> { ["model"] = model, ["state"] = state, ["questions"] = questions };
         if (images.Count > 0) payload["images"] = MapImages(images);
 

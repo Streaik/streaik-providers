@@ -66,8 +66,7 @@ internal sealed class BasetenProvider(IHttpClientFactory clients, IProviderCrede
     public async Task<DecisionResponse> DecideAsync(DecisionRequest request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
     {
         DecisionRequests.Validate(request);
-        var input = DecisionRequests.State(request);
-        var state = request.StateFormat == "sdk" ? State(input.Deserialize<OpenAIDecisionInput>(DecisionRequests.Json)!) : Copy(input);
+        var state = request.State is [DecisionJsonPart json] ? Copy(json.Value) : State(DecisionRequests.Messages(request.State));
         var model = ModelId(request.Model);
         var options = Extras(DecisionRequests.Options(request, Id).Select(p => KeyValuePair.Create(p.Name, p.Value)));
         var (body, upstream, answers) = await SendAsync(model, state, request.Questions, options, headers, ct);

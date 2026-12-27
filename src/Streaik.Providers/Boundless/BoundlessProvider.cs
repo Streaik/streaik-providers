@@ -94,7 +94,7 @@ internal sealed class BoundlessProvider(IHttpClientFactory clients, IProviderCre
         if (request.Input.Items?.Any(item => item is OpenAIDecisionInputMessage message
             && message.Content.Parts?.Any(part => part is OpenAIDecisionInputImage) == true) == true)
             throw new ProviderRequestException("Boundless System One does not support OpenAI image input parts.", 422);
-        var sdk = new DecisionRequest { Model = request.Model, State = new DecisionInput(JsonSerializer.SerializeToElement(request.Input, Json)) };
+        var sdk = new DecisionRequest { Model = request.Model, State = [new DecisionJsonPart(JsonSerializer.SerializeToElement(request.Input, Json))] };
         if (request.AdditionalProperties is { Count: > 0 } extensions)
         {
             var options = extensions.Where(field => field.Key != Id).ToDictionary();

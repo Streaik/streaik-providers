@@ -69,7 +69,7 @@ internal sealed partial class UpstageProvider
             || request.Questions.Any(question => question.InstructionContent.Parts?.Any(part => part is OpenAIDecisionInputImage) == true))
             throw new ProviderRequestException("Upstage SystemOne does not support OpenAI decision image parts.");
 
-        var native = new DecisionRequest { Model = request.Model, State = new(JsonSerializer.SerializeToElement(request.Input, Json)) };
+        var native = new DecisionRequest { Model = request.Model, State = [new DecisionJsonPart(JsonSerializer.SerializeToElement(request.Input, Json))] };
         for (var i = 0; i < request.Questions.Count; i++)
         {
             var question = request.Questions[i];

@@ -34,7 +34,8 @@ internal sealed partial class MunitoProvider : IDecisionsProvider
         if (request.Questions.Count > 64) throw new ProviderRequestException("Munito supports up to 64 decision questions.");
         var fields = ReadScoped(Id, request.ProviderOptions, DecisionControls);
         var endpoint = Endpoint(fields, "systemone");
-        var (state, images) = ExtractState(DecisionRequests.State(request));
+        var (state, images) = request.State is [DecisionJsonPart json] ? (json.Value, new List<string>())
+            : ExtractState(DecisionRequests.State(request));
         ValidateImages(request.Model, images);
         var warnings = new List<object>();
         var questions = new Dictionary<string, object>(StringComparer.Ordinal);
