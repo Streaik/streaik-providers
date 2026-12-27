@@ -15,7 +15,14 @@ internal abstract partial class OpenCodeInferenceProvider(IHttpClientFactory cli
 {
     internal const string Origin = "https://opencode.ai";
     internal const string SessionHeader = "x-opencode-session";
-    internal static readonly string[] ForwardedHeaders = [SessionHeader, "user-agent", "anthropic-version", "anthropic-beta"];
+    // Console recognizes the session identities of supported harnesses as well as its own header.
+    private static readonly string[] SessionHeaders = [SessionHeader, "x-claude-code-session-id", "session-id", "session_id",
+        "thread-id", "conversation_id", "x-session-affinity", "x-session-id"];
+    internal static readonly string[] ForwardedHeaders = [.. SessionHeaders, "user-agent", "anthropic-version", "anthropic-beta"];
+
+    internal static bool IsSessionHeader(string name) => SessionHeaders.Contains(name, StringComparer.OrdinalIgnoreCase);
+    internal static bool IsSessionId(string? value) => value is { Length: > 0 and <= 256 }
+        && value.All(ch => ch is > ' ' and < '\u007f' && ch != ',');
 
     private readonly BearerTextEndpoints text = new(clients, credentials, id, defaultAnthropicVersion: "2023-06-01",
         messagesPath: "anthropic/v1/messages", responsesPath: "openai/v1/responses", providerOptionsEnvelope: true,
