@@ -111,7 +111,7 @@ internal sealed partial class PerplexityProvider(IHttpClientFactory clients, IPr
         var pricing = Property(row, "pricing");
         return new Model
         {
-            Id = (agent ? Agent : Orchestrator) + id, Name = id[(id.LastIndexOf('/') + 1)..] + (agent ? " (Agent)" : ""),
+            Id = (agent ? Agent : Orchestrator) + id, Name = id[(id.LastIndexOf('/') + 1)..],
             OwnedBy = String(row, "owned_by") ?? Id, Type = type, Created = ProviderModelJson.ReadCreated(row),
             Tags = agent ? ["agent"] : type == "video" ? ["video"] : [],
             Pricing = id == "bytedance/seedream-5" || type == "video" ? null

@@ -40,12 +40,15 @@ internal sealed partial class MistralProvider
         }
         if (speech.Count == 0) yield break;
         await foreach (var voice in VoiceCatalogAsync(ct))
+        {
+            var label = voice.DisplayName;
             foreach (var model in speech)
             {
                 var id = $"{model.Id}/{voice.Slug}";
-                if (seen.Add(id)) yield return new() { Id = id, Name = id, OwnedBy = "Mistral", Type = "speech", Tags = ["voice"],
-                    Description = $"{model.Name} with the {voice.Slug} voice preset." };
+                if (seen.Add(id)) yield return new() { Id = id, Name = $"{model.Name} — {label}", OwnedBy = "Mistral", Type = "speech", Tags = ["voice"],
+                    Description = $"{model.Name} with the {label} voice preset." };
             }
+        }
     }
 
     private async Task<Voice?> FindVoiceAsync(string slug, CancellationToken ct)
@@ -70,11 +73,22 @@ internal sealed partial class MistralProvider
             if (Property(root, "items") is not { ValueKind: JsonValueKind.Array } items || items.GetArrayLength() == 0) yield break;
             foreach (var item in items.EnumerateArray())
                 if (String(item, "id") is { Length: > 0 } id && String(item, "slug") is { Length: > 0 } slug
-                    && slug.All(ch => char.IsAsciiLetterOrDigit(ch) || ch is '-' or '_' or '.')) yield return new(id, slug);
+                    && slug.All(ch => char.IsAsciiLetterOrDigit(ch) || ch is '-' or '_' or '.')) yield return new(id, slug, String(item, "name"));
             offset += items.GetArrayLength();
             if (items.GetArrayLength() < pageSize || AudioCount(root, "total") is > 0 and var total && offset >= total) yield break;
         }
     }
 
-    private sealed record Voice(string Id, string Slug);
+    private sealed record Voice(string Id, string Slug, string? Name)
+    {
+        internal string DisplayName
+        {
+            get
+            {
+                if (!string.IsNullOrWhiteSpace(Name)) return Name.Trim();
+                var words = Slug.Split(['_', '-'], StringSplitOptions.RemoveEmptyEntries);
+                return words.Length == 0 ? Slug : string.Join(' ', words.Select(word => char.ToUpperInvariant(word[0]) + word[1..]));
+            }
+        }
+    }
 }

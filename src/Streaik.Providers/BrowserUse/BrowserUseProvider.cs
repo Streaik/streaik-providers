@@ -48,7 +48,7 @@ internal sealed partial class BrowserUseProvider(IHttpClientFactory clients, IPr
     public IAsyncEnumerable<Model> ListModelsAsync(CancellationToken ct)
         => (string.IsNullOrWhiteSpace(credentials.GetApiKey(Id)) ? Enumerable.Empty<Model>() : Models.Select(model => new Model
         {
-            Id = model, Name = model == DefaultModel ? "Browser Use (project default)" : $"Browser Use / {model}",
+            Id = model, Name = model == DefaultModel ? "Project default" : model,
             OwnedBy = "Browser Use", Type = "language", Tags = ["agent"]
         })).ToAsyncEnumerable();
 
