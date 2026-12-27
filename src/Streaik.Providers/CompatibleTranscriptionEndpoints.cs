@@ -19,7 +19,7 @@ internal sealed class CompatibleTranscriptionEndpoints(IHttpClientFactory client
     Action<Dictionary<string, JsonElement>>? prepareFields = null, bool allowFileUrl = false,
     Func<HttpResponseMessage, decimal?>? billedCost = null, Func<HttpResponseMessage, Dictionary<string, string>>? responseHeaders = null,
     Func<HttpResponseMessage, double?>? audioSeconds = null, Func<JsonElement, IEnumerable<JsonElement>>? transcriptSegments = null,
-    bool preserveJsonMultipart = false, Func<JsonElement, string?>? errorCode = null)
+    bool preserveJsonMultipart = false, Func<JsonElement, string?>? errorCode = null, Func<JsonElement, decimal?>? usageCost = null)
 {
     private const int MaxAudioBytes = 25 * 1024 * 1024;
     private static readonly HashSet<string> Controls = new(StringComparer.OrdinalIgnoreCase) { "model", "file", "stream" };
@@ -178,7 +178,7 @@ internal sealed class CompatibleTranscriptionEndpoints(IHttpClientFactory client
 
     private Dictionary<string, JsonElement>? Metadata(HttpResponseMessage response, JsonElement body)
         => ReportedProviderCost.Attach(NativeMediaOptions.Metadata(id, responseHeaders is null ? body
-            : JsonSerializer.SerializeToElement(new { headers = Headers(response), raw = body }, Json)), billedCost?.Invoke(response));
+            : JsonSerializer.SerializeToElement(new { headers = Headers(response), raw = body }, Json)), usageCost?.Invoke(body) ?? billedCost?.Invoke(response));
 
     private bool HasFileUrl(Dictionary<string, JsonElement> fields)
     {
