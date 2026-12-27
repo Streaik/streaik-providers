@@ -1,5 +1,6 @@
 using System.Runtime.CompilerServices;
 using Microsoft.Extensions.DependencyInjection;
+using Streaik.Messages;
 using Streaik.OpenAI.Models;
 
 namespace Streaik.Providers;
@@ -15,12 +16,20 @@ public static class ARKLabsRegistration
 }
 
 internal sealed partial class ARKLabsProvider(IHttpClientFactory clients, IProviderCredentials credentials)
-    : CompatibleChatEmbeddingProvider(clients, credentials, Id, ""), IChatAudioRoutingProvider
+    : CompatibleChatEmbeddingProvider(clients, credentials, Id, ""), IChatAudioRoutingProvider, IMessagesProvider
 {
     internal const string Id = "arklabs";
     internal const string Assets = "arklabs-assets";
+    private readonly BearerTextEndpoints _messages = new(clients, credentials, Id, messagesPath: "/api/anthropic/v1/messages",
+        providerOptionsEnvelope: true);
     private static readonly (string Id, string Type)[] StaticModels =
         [("gpt-image-1", "image"), ("tts-1", "speech"), ("tts-1-hd", "speech"), ("gpt-4o-mini-tts", "speech")];
+
+    public Task<MessagesResponse> CreateMessageAsync(MessagesRequest request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
+        => _messages.CreateMessageAsync(request, headers, ct);
+
+    public IAsyncEnumerable<MessageStreamPart> StreamMessageAsync(MessagesRequest request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
+        => _messages.StreamMessageAsync(request, headers, ct);
 
     public override async IAsyncEnumerable<Model> ListModelsAsync([EnumeratorCancellation] CancellationToken ct)
     {
