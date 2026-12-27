@@ -98,7 +98,8 @@ internal sealed class PineconeProvider(IHttpClientFactory clients, IProviderCred
     {
         if (request.Documents?.Values is not { ValueKind: JsonValueKind.Array } documents || documents.GetArrayLength() == 0)
             throw new ProviderRequestException("At least one document is required.");
-        var payload = new Dictionary<string, object?> { ["model"] = request.Model, ["query"] = request.Query, ["documents"] = documents };
+        var normalizedDocuments = NormalizeDocuments(documents);
+        var payload = new Dictionary<string, object?> { ["model"] = request.Model, ["query"] = request.Query, ["documents"] = normalizedDocuments };
         if (request.TopN is { } top) payload["top_n"] = top;
         if (request.ProviderOptions?.TryGetValue(Id, out var options) == true && options.ValueKind != JsonValueKind.Null)
         {
@@ -129,7 +130,7 @@ internal sealed class PineconeProvider(IHttpClientFactory clients, IProviderCred
         {
             Ranking = Items(root).Select(item => new RerankingRanking
             {
-                Index = Int(item, "index") is { } index && index >= 0 && index < documents.GetArrayLength() ? index
+                Index = Int(item, "index") is { } index && index >= 0 && index < normalizedDocuments.Length ? index
                     : throw new JsonException("Pinecone did not return a valid ranking index."),
                 RelevanceScore = Property(item, "score") is { ValueKind: JsonValueKind.Number } score && score.TryGetDouble(out var number) && double.IsFinite(number)
                     ? number : throw new JsonException("Pinecone did not return a valid ranking score.")
@@ -173,4 +174,11 @@ internal sealed class PineconeProvider(IHttpClientFactory clients, IProviderCred
     private static JsonElement.ArrayEnumerator Items(JsonElement root)
         => Property(root, "data") is { ValueKind: JsonValueKind.Array } data ? data.EnumerateArray()
             : throw new JsonException("Pinecone did not return a data array.");
+
+    private static JsonElement[] NormalizeDocuments(JsonElement documents) => documents.EnumerateArray().Select(document => document.ValueKind switch
+    {
+        JsonValueKind.String => JsonSerializer.SerializeToElement(new Dictionary<string, string?> { ["text"] = document.GetString() }, Json),
+        JsonValueKind.Object => document,
+        _ => throw new ProviderRequestException("Pinecone reranking documents must be strings or objects.")
+    }).ToArray();
 }
