@@ -45,7 +45,7 @@ internal sealed partial class MistralProvider
             foreach (var model in speech)
             {
                 var id = $"{model.Id}/{voice.Slug}";
-                if (seen.Add(id)) yield return new() { Id = id, Name = $"{model.Name} — {label}", OwnedBy = "Mistral", Type = "speech", Tags = ["voice"],
+                if (seen.Add(id)) yield return new() { Id = id, Name = $"{model.Name} {label}", OwnedBy = "Mistral", Type = "speech", Tags = ["voice"],
                     Description = $"{model.Name} with the {label} voice preset." };
             }
         }
