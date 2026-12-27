@@ -66,14 +66,20 @@ internal sealed class HumeAIProvider(IHttpClientFactory clients, IProviderCreden
     {
         var plan = Build(request, false);
         using var client = clients.CreateClient(Id);
-        var (raw, upstream) = await NativeHttp.PostJsonAsync(client, "v0/tts", plan.Body, Auth(RequiredKey(credentials, Id)), headers, Json, ct);
+        var key = RequiredKey(credentials, Id);
+        var (raw, upstream) = await NativeHttp.PostJsonAsync(client, "v0/tts", plan.Body, Auth(key), headers, Json, ct);
         var first = Array(Property(raw, "generations")).FirstOrDefault();
         var audio = new ByteArrayContent(Decode(String(first, "audio")));
         audio.Headers.ContentType = new(Mime(plan.Format));
         var metadata = ToObject(raw);
         foreach (var generation in metadata["generations"]!.AsArray()) (generation as JsonObject)?.Remove("audio");
+        var responseBody = NativeMediaOptions.SafeResult(JsonSerializer.SerializeToElement(metadata, Json), key);
         if (!metadata.ContainsKey("headers")) metadata["headers"] = JsonSerializer.SerializeToNode(NativeHttp.SafeResponseMetadataHeaders(upstream), Json);
-        return new SpeechProviderResponse(audio, NativeMediaOptions.Metadata(Id, metadata));
+        return new SpeechProviderResponse(audio, NativeMediaOptions.Metadata(Id, metadata))
+        {
+            RequestBody = NativeMediaOptions.SafeResult(JsonSerializer.SerializeToElement(plan.Body, Json), key), ResponseBody = responseBody,
+            ResponseHeaders = NativeHttp.SafeResponseMetadataHeaderValues(upstream)
+        };
     }
 
     public IAsyncEnumerable<StreamingSpeechPart> StreamSpeechAsync(AudioSpeechRequest request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)

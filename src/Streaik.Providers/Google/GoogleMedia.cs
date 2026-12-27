@@ -207,7 +207,7 @@ internal sealed partial class GoogleGeminiProvider : IEmbeddingsProvider, IImage
             metadata["service_tier"] = JsonSerializer.SerializeToElement(tier, Json);
         NativeUsageObserver?.Invoke(Property(result, "usage"), cost, null);
         return new(content, ReportedProviderCost.Attach(metadata.Count == 0 ? null : new() { ["google"] = JsonSerializer.SerializeToElement(metadata, Json) }, cost))
-        { RequestBody = request, ResponseBody = WithoutGoogleMedia(result), ResponseHeaders = headers };
+        { RequestBody = request, ResponseBody = WithoutGoogleMedia(result), ResponseHeaders = headers, Usage = MediaHttp.NativeUsage(result) };
     }
 
     private static JsonNode? StructuredSpeechInput(string input)

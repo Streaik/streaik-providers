@@ -49,9 +49,12 @@ internal static class NativeHttp
             .ToDictionary(pair => pair.Key, pair => pair.Value, StringComparer.OrdinalIgnoreCase);
 
     internal static Dictionary<string, string> SafeResponseMetadataHeaders(HttpResponseMessage response)
-        => SafeResponseMetadataHeaders(response.Headers.Concat(response.Content.Headers)
+        => SafeResponseMetadataHeaderValues(response.Headers.Concat(response.Content.Headers)
                 .GroupBy(header => header.Key, StringComparer.OrdinalIgnoreCase)
-                .ToDictionary(group => group.Key, group => (string?)string.Join(", ", group.SelectMany(header => header.Value)), StringComparer.OrdinalIgnoreCase))
+                .ToDictionary(group => group.Key, group => (string?)string.Join(", ", group.SelectMany(header => header.Value)), StringComparer.OrdinalIgnoreCase));
+
+    internal static Dictionary<string, string> SafeResponseMetadataHeaderValues(Dictionary<string, string?> headers)
+        => SafeResponseMetadataHeaders(headers).Where(pair => pair.Value is not null)
             .ToDictionary(pair => pair.Key, pair => pair.Value!, StringComparer.OrdinalIgnoreCase);
 
     public static async IAsyncEnumerable<TEvent> StreamAsync<TRequest, TEvent>(HttpClient client, string path, TRequest body,

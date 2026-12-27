@@ -15,26 +15,31 @@ internal sealed partial class ElevenLabsProvider
     public async Task<HttpResponseMessage> SpeakAsync(AudioSpeechRequest request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
     {
         var plan = PlanSpeech(request, streaming: false);
+        var key = RequiredKey(credentials, Id);
+        var requestBody = NativeMediaOptions.SafeResult(JsonSerializer.SerializeToElement(plan.Body, Json), key);
         using var client = clients.CreateClient(Id);
-        var upstream = await SendSpeechAsync(client, plan, headers, ct);
+        using var upstream = await SendSpeechAsync(client, plan, headers, ct);
         if (!plan.Structured)
         {
-            if (BinaryAudio(upstream.Content.Headers.ContentType?.MediaType)) return NormalizeAudio(upstream, plan.Format);
-            upstream.Dispose();
+            if (BinaryAudio(upstream.Content.Headers.ContentType?.MediaType))
+                return NormalizeAudio(SpeechProviderResponse.TakeAudio(upstream, requestBody), plan.Format);
             throw new IOException("ElevenLabs did not return audio.");
         }
-        using (upstream)
+
+        var body = await NativeHttp.ReadAsync<JsonElement>(upstream, Json, ct);
+        var data = String(body, "audio_base64") ?? String(body, "audio");
+        if (!ValidAudio(data)) throw new IOException("ElevenLabs did not return valid audio.");
+        var raw = JsonObject.Create(body)!;
+        raw.Remove("audio_base64");
+        raw.Remove("audio");
+        var nonAudio = JsonSerializer.SerializeToElement(raw, Json);
+        var metadata = raw.Count == 0 ? null : Metadata(nonAudio);
+        var result = new SpeechProviderResponse(new ByteArrayContent(Convert.FromBase64String(data!)), metadata)
         {
-            var body = await NativeHttp.ReadAsync<JsonElement>(upstream, Json, ct);
-            var data = String(body, "audio_base64") ?? String(body, "audio");
-            if (!ValidAudio(data)) throw new IOException("ElevenLabs did not return valid audio.");
-            var raw = JsonObject.Create(body)!;
-            raw.Remove("audio_base64");
-            raw.Remove("audio");
-            var metadata = raw.Count == 0 ? null : Metadata(JsonSerializer.SerializeToElement(raw, Json));
-            var result = new SpeechProviderResponse(new ByteArrayContent(Convert.FromBase64String(data!)), metadata);
-            return NormalizeAudio(result, plan.Format);
-        }
+            RequestBody = requestBody, ResponseBody = NativeMediaOptions.SafeResult(nonAudio, key),
+            ResponseHeaders = NativeHttp.SafeResponseMetadataHeaders(upstream)
+        };
+        return NormalizeAudio(result, plan.Format);
     }
 
     public IAsyncEnumerable<StreamingSpeechPart> StreamSpeechAsync(AudioSpeechRequest request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)

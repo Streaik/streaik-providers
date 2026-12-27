@@ -79,10 +79,17 @@ internal sealed partial class FishAudioProvider(IHttpClientFactory clients, IPro
         using var message = Request(HttpMethod.Post, "v1/tts", headers, request.Model, plan.Mime);
         message.Content = SpeechContent(plan.Body);
         using var response = await NativeHttp.SendAsync(client, message, ct);
+        var responseHeaders = ResponseHeaders(response);
         if (response.Content.Headers.ContentType?.MediaType is null or "application/octet-stream" || plan.Mime == "audio/pcm")
             response.Content.Headers.ContentType = MediaTypeHeaderValue.Parse(plan.Mime);
         var result = new SpeechProviderResponse(response.Content,
-            Metadata(JsonSerializer.SerializeToElement(new { headers = ResponseHeaders(response) }, Json)));
+            Metadata(JsonSerializer.SerializeToElement(new { headers = ResponseHeaders(response) }, Json)))
+        {
+            // MessagePack requests may contain binary reference audio; don't echo it as JSON.
+            RequestBody = message.Content is JsonContent
+                ? NativeMediaOptions.SafeResult(JsonSerializer.SerializeToElement(plan.Body, Json), RequiredKey(credentials, Id)) : null,
+            ResponseHeaders = responseHeaders
+        };
         response.Content = null; // The caller now owns the upstream audio content.
         return result;
     }

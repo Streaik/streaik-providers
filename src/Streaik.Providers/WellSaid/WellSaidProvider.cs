@@ -76,7 +76,8 @@ internal sealed class WellSaidProvider(IHttpClientFactory clients, IProviderCred
 
         using var client = clients.CreateClient(Id);
         using var message = new HttpRequestMessage(HttpMethod.Post, "stream") { Content = JsonContent.Create(payload) };
-        message.Headers.Add("X-Api-Key", RequiredKey(credentials, Id));
+        var key = RequiredKey(credentials, Id);
+        message.Headers.Add("X-Api-Key", key);
         message.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("audio/mpeg"));
         using var response = await NativeHttp.SendAsync(client, message, ct);
         if (!string.Equals(response.Content.Headers.ContentType?.MediaType, "audio/mpeg", StringComparison.OrdinalIgnoreCase)
@@ -86,7 +87,11 @@ internal sealed class WellSaidProvider(IHttpClientFactory clients, IProviderCred
         foreach (var (name, values) in response.Headers.Concat(response.Content.Headers)) responseHeaders[name] = string.Join(", ", values);
         var safe = NativeHttp.SafeResponseMetadataHeaders(responseHeaders);
         var result = new SpeechProviderResponse(response.Content,
-            new() { [Id] = JsonSerializer.SerializeToElement(new { headers = safe }, Json) });
+            new() { [Id] = JsonSerializer.SerializeToElement(new { headers = safe }, Json) })
+        {
+            RequestBody = NativeMediaOptions.SafeResult(JsonSerializer.SerializeToElement(payload), key),
+            ResponseHeaders = NativeHttp.SafeResponseMetadataHeaderValues(responseHeaders)
+        };
         response.Content = null; // The gateway owns the audio stream.
         return result;
 

@@ -91,13 +91,17 @@ public sealed class DeepgramProvider(IHttpClientFactory clients, IProviderCreden
         if (request.Speed is { } speed) query["speed"] = speed.ToString(CultureInfo.InvariantCulture);
         var key = RequiredKey(credentials, Id);
         using var client = clients.CreateClient(Id);
-        using var response = await SendAsync(client, HttpMethod.Post, (flux ? "v2/speak?" : "v1/speak?") + TranscriptionQuery(query, tags), JsonContent.Create(new { text = request.Input }), "Token", key, headers, ct);
-        response.Content.Headers.ContentType ??= new(mediaType);
+        var payload = new { text = request.Input };
+        using var response = await SendAsync(client, HttpMethod.Post, (flux ? "v2/speak?" : "v1/speak?") + TranscriptionQuery(query, tags), JsonContent.Create(payload), "Token", key, headers, ct);
         var responseHeaders = NativeHttp.SafeResponseMetadataHeaders(response);
         foreach (var name in new[] { "dg-request-id", "dg-model-uuid", "dg-char-count" })
             if (response.Headers.TryGetValues(name, out var values)) responseHeaders[name] = string.Join(", ", values);
+        var safeHeaders = new Dictionary<string, string>(responseHeaders, StringComparer.OrdinalIgnoreCase);
+        response.Content.Headers.ContentType ??= new(mediaType);
+        responseHeaders.TryAdd("Content-Type", mediaType);
         var metadata = NativeMediaOptions.SafeResult(JsonSerializer.SerializeToElement(new { headers = responseHeaders }, Json), key);
-        var result = new SpeechProviderResponse(response.Content, NativeMediaOptions.Metadata(Id, metadata)) { StatusCode = response.StatusCode };
+        var result = new SpeechProviderResponse(response.Content, NativeMediaOptions.Metadata(Id, metadata))
+            { StatusCode = response.StatusCode, RequestBody = payload, ResponseHeaders = safeHeaders };
         foreach (var header in response.Headers) result.Headers.TryAddWithoutValidation(header.Key, header.Value);
         response.Content = null;
         return result;

@@ -19,12 +19,18 @@ internal sealed partial class MiniMaxProvider : ISpeechProvider, IStreamingSpeec
         var (payload, format) = SpeechPayload(request, NativeMediaOptions.Read(Id, request.AdditionalProperties, SpeechFields), false);
         using var client = CreateClient();
         var key = ApiKey();
-        var (raw, _) = await NativeHttp.PostJsonAsync(client, "v1/t2a_v2", payload, Bearer(key), headers, Json, ct);
+        var (raw, upstream) = await NativeHttp.PostJsonAsync(client, "v1/t2a_v2", payload, Bearer(key), headers, Json, ct);
         EnsureSuccess(raw, key);
         var bytes = DecodeAudio(String(Property(raw, "data"), "audio"), AudioLimit);
         var content = new ByteArrayContent(bytes);
         content.Headers.ContentType = new(SpeechMime(format));
-        return new SpeechProviderResponse(content, NativeMediaOptions.Metadata(Id, SpeechMetadata(raw, key)));
+        var metadata = SpeechMetadata(raw, key);
+        return new SpeechProviderResponse(content, NativeMediaOptions.Metadata(Id, metadata))
+        {
+            RequestBody = NativeMediaOptions.SafeResult(JsonSerializer.SerializeToElement(payload, Json), key), ResponseBody = metadata,
+            ResponseHeaders = NativeHttp.SafeResponseMetadataHeaderValues(upstream),
+            Usage = MediaHttp.UsageCounts(Property(raw, "extra_info"), "usage_characters", "usage_voice_count")
+        };
     }
 
     public IAsyncEnumerable<StreamingSpeechPart> StreamSpeechAsync(AudioSpeechRequest request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)

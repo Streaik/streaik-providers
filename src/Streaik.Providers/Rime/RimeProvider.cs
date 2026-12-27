@@ -78,7 +78,11 @@ internal sealed class RimeProvider(IHttpClientFactory clients, IProviderCredenti
         ValidateAudio(format, audio.Length);
         var content = new ByteArrayContent(audio.GetBuffer(), 0, (int)audio.Length);
         content.Headers.ContentType = MediaTypeHeaderValue.Parse(mime);
-        return new SpeechProviderResponse(content, Metadata(plan, mime, format, rate, audio.Length, ResponseHeaders(response, mime)));
+        return new SpeechProviderResponse(content, Metadata(plan, mime, format, rate, audio.Length, ResponseHeaders(response, mime)))
+        {
+            RequestBody = NativeMediaOptions.SafeResult(JsonSerializer.SerializeToElement(plan.Body, Json), RequiredKey(credentials, Id)),
+            ResponseHeaders = NativeHttp.SafeResponseMetadataHeaders(response)
+        };
     }
 
     public IAsyncEnumerable<StreamingSpeechPart> StreamSpeechAsync(AudioSpeechRequest request,

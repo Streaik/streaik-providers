@@ -34,10 +34,12 @@ internal sealed partial class MurfAIProvider : IStreamingSpeechProvider, IStream
         using var client = clients.CreateClient(Id);
         if (speech.IsFalcon)
         {
-            var upstream = await SendAsync(client, StreamUrl, speech.Payload, ct);
-            if (upstream.Content.Headers.ContentType?.MediaType is null or "application/octet-stream")
-                upstream.Content.Headers.ContentType = new(Mime(speech.Format));
-            return upstream;
+            using var upstream = await SendAsync(client, StreamUrl, speech.Payload, ct);
+            var captured = SpeechProviderResponse.TakeAudio(upstream, NativeMediaOptions.SafeResult(
+                JsonSerializer.SerializeToElement(speech.Payload, Json), RequiredKey(credentials, Id)));
+            if (captured.Content.Headers.ContentType?.MediaType is null or "application/octet-stream")
+                captured.Content.Headers.ContentType = new(Mime(speech.Format));
+            return captured;
         }
 
         using var response = await SendAsync(client, "speech/generate", speech.Payload, ct);
@@ -67,7 +69,13 @@ internal sealed partial class MurfAIProvider : IStreamingSpeechProvider, IStream
         metadata.Remove("audioFile"); // Do not duplicate signed delivery URLs in provider metadata.
         var content = new ByteArrayContent(audio);
         content.Headers.ContentType = new(Mime(speech.Format));
-        return new SpeechProviderResponse(content, NativeMediaOptions.Metadata(Id, metadata));
+        var key = RequiredKey(credentials, Id);
+        return new SpeechProviderResponse(content, NativeMediaOptions.Metadata(Id, metadata))
+        {
+            RequestBody = NativeMediaOptions.SafeResult(JsonSerializer.SerializeToElement(speech.Payload, Json), key),
+            ResponseBody = NativeMediaOptions.SafeMediaResult(JsonSerializer.SerializeToElement(metadata, Json), key, [String(raw, "audioFile") ?? ""]),
+            ResponseHeaders = NativeHttp.SafeResponseMetadataHeaders(response)
+        };
     }
 
     public IAsyncEnumerable<StreamingSpeechPart> StreamSpeechAsync(AudioSpeechRequest request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)

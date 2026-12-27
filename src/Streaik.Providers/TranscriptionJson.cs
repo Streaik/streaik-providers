@@ -6,8 +6,7 @@ namespace Streaik.Providers;
 
 internal static class TranscriptionJson
 {
-    public static JsonElement? Usage(JsonElement response) => Property(response, "usage") is
-        { ValueKind: not (JsonValueKind.Undefined or JsonValueKind.Null) } usage ? usage : null;
+    public static JsonElement? Usage(JsonElement response) => MediaHttp.NativeUsage(response);
 
     public static IEnumerable<TranscriptionSegment> Timings(JsonElement entries, string textField)
     {

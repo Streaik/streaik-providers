@@ -16,7 +16,9 @@ internal sealed partial class CartesiaProvider
         using var outgoing = new HttpRequestMessage(HttpMethod.Post, "tts/bytes") { Content = JsonContent.Create(settings.Body, options: Json) };
         Auth(headers, settings.Version)(outgoing.Headers);
         NativeHttp.ApplyHeaders(outgoing, headers);
-        return await NativeHttp.SendAsync(client, outgoing, ct);
+        using var upstream = await NativeHttp.SendAsync(client, outgoing, ct);
+        return SpeechProviderResponse.TakeAudio(upstream,
+            NativeMediaOptions.SafeResult(JsonSerializer.SerializeToElement(settings.Body, Json), RequiredKey(credentials, Id)));
     }
 
     public IAsyncEnumerable<StreamingSpeechPart> StreamSpeechAsync(AudioSpeechRequest request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)

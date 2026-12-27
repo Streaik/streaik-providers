@@ -60,13 +60,11 @@ internal sealed class AzureSpeech(IHttpClientFactory clients, AzureSpeechOptions
         message.Headers.Add("X-Microsoft-OutputFormat", format);
         message.Headers.UserAgent.ParseAdd("Streaik-Gateway");
         using var client = clients.CreateClient(AzureRegistration.Id);
-        var response = await client.SendAsync(message, HttpCompletionOption.ResponseHeadersRead, ct);
-        if (!response.IsSuccessStatusCode)
-        {
-            using (response) throw AzureHttp.Rejected("speech synthesis", response);
-        }
-        response.Content.Headers.ContentType = new(mediaType);
-        return response;
+        using var response = await client.SendAsync(message, HttpCompletionOption.ResponseHeadersRead, ct);
+        if (!response.IsSuccessStatusCode) throw AzureHttp.Rejected("speech synthesis", response);
+        var result = SpeechProviderResponse.TakeAudio(response, body);
+        result.Content.Headers.ContentType = new(mediaType);
+        return result;
     }
 
     public async Task<TranscriptionResponse> TranscribeAsync(string model, Stream audio, string mediaType, string fileName,

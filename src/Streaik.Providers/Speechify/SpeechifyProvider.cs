@@ -87,7 +87,8 @@ internal sealed partial class SpeechifyProvider(IHttpClientFactory clients, IPro
     {
         NeedText(plan);
         using var client = clients.CreateClient(Id);
-        var (raw, upstream) = await NativeHttp.PostJsonAsync(client, "v1/audio/speech", plan.Body, Bearer(), headers, Json, ct);
+        var key = RequiredKey(credentials, Id);
+        var (raw, upstream) = await NativeHttp.PostJsonAsync(client, "v1/audio/speech", plan.Body, NativeHttp.Bearer(key), headers, Json, ct);
         if (String(raw, "audio_data") is not { Length: > 0 } audio || audio.Length > MaxBase64Length)
             throw new JsonException("Speechify returned missing or oversized speech audio.");
         byte[] bytes;
@@ -99,9 +100,14 @@ internal sealed partial class SpeechifyProvider(IHttpClientFactory clients, IPro
         content.Headers.ContentType = new(Mime(Normalize(String(raw, "audio_format")) ?? plan.Format));
         var metadata = ToObject(raw);
         metadata.Remove("audio_data");
+        var responseBody = NativeMediaOptions.SafeResult(JsonSerializer.SerializeToElement(metadata, Json), key);
         var safe = NativeHttp.SafeResponseMetadataHeaders(upstream);
         if (safe.Count > 0 && !metadata.ContainsKey("headers")) metadata["headers"] = JsonSerializer.SerializeToNode(safe, Json);
-        return new SpeechProviderResponse(content, Metadata(metadata));
+        return new SpeechProviderResponse(content, Metadata(metadata))
+        {
+            RequestBody = NativeMediaOptions.SafeResult(JsonSerializer.SerializeToElement(plan.Body, Json), key), ResponseBody = responseBody,
+            ResponseHeaders = NativeHttp.SafeResponseMetadataHeaderValues(upstream), Usage = MediaHttp.UsageCounts(raw, "billable_characters_count")
+        };
     }
 
     private async Task<HttpResponseMessage> SendStreamAsync(SpeechPlan plan, string clientName, IReadOnlyDictionary<string, string> headers, CancellationToken ct)

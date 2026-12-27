@@ -19,7 +19,8 @@ internal sealed partial class ResembleAIProvider
         var payload = SpeechPayload(request.Model, request.Input, request.Voice, request.ResponseFormat,
             NativeMediaOptions.Read(Id, request.AdditionalProperties, SpeechReserved), null, streaming: false);
         using var client = clients.CreateClient(Id);
-        var (root, upstream) = await NativeHttp.PostJsonAsync(client, Synthesis + "synthesize", payload, Auth(), headers, Json, ct);
+        var key = RequiredKey(credentials, Id);
+        var (root, upstream) = await NativeHttp.PostJsonAsync(client, Synthesis + "synthesize", payload, NativeHttp.Bearer(key), headers, Json, ct);
         if (Property(root, "success").ValueKind == JsonValueKind.False || String(root, "audio_content") is not { Length: > 0 } encoded)
             throw new JsonException("ResembleAI did not return audio content.");
         byte[] bytes;
@@ -30,8 +31,13 @@ internal sealed partial class ResembleAIProvider
         var audio = new ByteArrayContent(bytes);
         audio.Headers.ContentType = new(format == "mp3" ? "audio/mpeg" : "audio/wav");
         var metadata = root.EnumerateObject().Where(p => p.Name != "audio_content").ToDictionary(p => p.Name, p => p.Value);
-        var response = new SpeechProviderResponse(audio, NativeMediaOptions.Metadata(Id, metadata));
-        foreach (var (name, value) in NativeHttp.SafeResponseMetadataHeaders(upstream))
+        var responseHeaders = NativeHttp.SafeResponseMetadataHeaderValues(upstream);
+        var response = new SpeechProviderResponse(audio, NativeMediaOptions.Metadata(Id, metadata))
+        {
+            RequestBody = NativeMediaOptions.SafeResult(JsonSerializer.SerializeToElement(payload, Json), key),
+            ResponseBody = NativeMediaOptions.SafeResult(JsonSerializer.SerializeToElement(metadata, Json), key), ResponseHeaders = responseHeaders
+        };
+        foreach (var (name, value) in responseHeaders)
             response.Headers.TryAddWithoutValidation(name, value);
         return response;
     }

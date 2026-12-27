@@ -42,7 +42,7 @@ public interface ISpeechProvider
     Task<HttpResponseMessage> SpeakAsync(AudioSpeechRequest request, IReadOnlyDictionary<string, string> headers, CancellationToken ct);
 }
 
-// Internal transport information for adapters whose existing wire format has a metadata field.
+// Transports audio along with native details for consumers that expose them.
 public sealed class SpeechProviderResponse : HttpResponseMessage
 {
     public SpeechProviderResponse(HttpContent audio, Dictionary<string, JsonElement>? providerMetadata) : base(System.Net.HttpStatusCode.OK)
@@ -52,9 +52,23 @@ public sealed class SpeechProviderResponse : HttpResponseMessage
     }
 
     public Dictionary<string, JsonElement>? ProviderMetadata { get; }
+    internal JsonElement? Usage { get; init; }
     internal object? RequestBody { get; init; }
     internal object? ResponseBody { get; init; }
     internal Dictionary<string, string>? ResponseHeaders { get; init; }
+
+    // The caller can dispose the upstream envelope after transferring its unbuffered audio.
+    internal static SpeechProviderResponse TakeAudio(HttpResponseMessage upstream, object requestBody)
+    {
+        var result = new SpeechProviderResponse(upstream.Content, null)
+        {
+            StatusCode = upstream.StatusCode, ReasonPhrase = upstream.ReasonPhrase, Version = upstream.Version,
+            RequestMessage = upstream.RequestMessage, RequestBody = requestBody, ResponseHeaders = NativeHttp.SafeResponseMetadataHeaders(upstream)
+        };
+        foreach (var header in upstream.Headers) result.Headers.TryAddWithoutValidation(header.Key, header.Value);
+        upstream.Content = null;
+        return result;
+    }
 }
 
 public interface IStreamingSpeechProvider : ISpeechProvider

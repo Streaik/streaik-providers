@@ -162,13 +162,16 @@ internal sealed partial class AlibabaProvider
         NativeMediaOptions.Set(input, "text", request.Input);
         NativeMediaOptions.Set(input, "voice", request.Voice);
         if (request.Instructions is { Length: > 0 } instructions) NativeMediaOptions.Set(input, "instructions", instructions);
-        var (raw, _) = await PostAsync(Multimodal, Payload(request.Model, input, parameters), headers, ct);
+        var payload = Payload(request.Model, input, parameters);
+        var (raw, upstream) = await PostAsync(Multimodal, payload, headers, ct);
         var audio = Property(Property(raw, "output"), "audio");
         var source = String(audio, "data") ?? String(audio, "url") ?? throw new JsonException("DashScope returned no speech audio.");
         var (data, mime) = await ReadAssetAsync(source, "audio/wav", AudioLimit, ct);
         var content = new ByteArrayContent(Convert.FromBase64String(data));
         content.Headers.ContentType = new(mime);
-        return new SpeechProviderResponse(content, NativeMediaOptions.Metadata(Id, Safe(raw, source)));
+        var safe = Safe(raw, source);
+        return new SpeechProviderResponse(content, NativeMediaOptions.Metadata(Id, safe))
+            { RequestBody = Safe(JsonSerializer.SerializeToElement(payload, Json)), ResponseBody = safe, ResponseHeaders = StringHeaders(upstream), Usage = MediaHttp.NativeUsage(safe) };
     }
 
     // DashScope returns a completed clip; the existing gateway provides chunk/SSE framing.

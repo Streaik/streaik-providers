@@ -67,6 +67,8 @@ internal sealed partial class CambaiProvider : IStreamingSpeechProvider, ITransc
         else throw new ProviderRequestException("Unsupported CAMBAI speech model.", 422);
 
         using var payload = JobPayload(native, fields);
+        var key = RequiredKey(credentials, Id);
+        var requestBody = NativeMediaOptions.SafeResult(JsonSerializer.SerializeToElement(native, Json), key);
         var job = await StartJobAsync(operation, payload, ct);
         var resultPath = operation is "tts" or "translated-tts" ? "tts-result" : operation + "-result";
         if (operation == "text-to-voice")
@@ -76,19 +78,20 @@ internal sealed partial class CambaiProvider : IStreamingSpeechProvider, ITransc
             if (preview.ValueKind == JsonValueKind.Undefined) throw new JsonException("CAMBAI returned no voice preview.");
             using var assets = clients.CreateClient(AssetClient);
             using var download = new HttpRequestMessage(HttpMethod.Get, PreviewUri(preview.GetString()!));
-            var audio = await ReadAudioAsync(assets, download, fallbackType, ct);
-            return new SpeechProviderResponse(audio, NativeMediaOptions.Metadata(Id, job.Raw(result)));
+            var (audio, responseHeaders) = await ReadAudioAsync(assets, download, fallbackType, ct);
+            return new SpeechProviderResponse(audio, NativeMediaOptions.Metadata(Id, job.Raw(result)))
+                { RequestBody = requestBody, ResponseHeaders = responseHeaders };
         }
 
         using var client = clients.CreateClient(Id);
         using var requestAudio = new HttpRequestMessage(HttpMethod.Get, $"{resultPath}/{Number(job.RunId)}");
-        requestAudio.Headers.Add("x-api-key", RequiredKey(credentials, Id));
-        var content = await ReadAudioAsync(client, requestAudio, fallbackType, ct);
+        requestAudio.Headers.Add("x-api-key", key);
+        var (content, headersFromAudio) = await ReadAudioAsync(client, requestAudio, fallbackType, ct);
         return new SpeechProviderResponse(content, NativeMediaOptions.Metadata(Id, job.Raw(new
         {
             content_type = content.Headers.ContentType?.MediaType,
             content_length = content.Headers.ContentLength
-        })));
+        }))) { RequestBody = requestBody, ResponseHeaders = headersFromAudio };
     }
 
     public async Task<TranscriptionResponse> TranscribeAsync(string model, Stream audio, string mediaType, string fileName,
@@ -136,7 +139,8 @@ internal sealed partial class CambaiProvider : IStreamingSpeechProvider, ITransc
         return uri;
     }
 
-    private static async Task<ByteArrayContent> ReadAudioAsync(HttpClient client, HttpRequestMessage request, string fallbackType, CancellationToken ct)
+    private static async Task<(ByteArrayContent Audio, Dictionary<string, string> Headers)> ReadAudioAsync(
+        HttpClient client, HttpRequestMessage request, string fallbackType, CancellationToken ct)
     {
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
         deadline.CancelAfter(TimeSpan.FromMinutes(2));
@@ -155,7 +159,8 @@ internal sealed partial class CambaiProvider : IStreamingSpeechProvider, ITransc
             buffer.Write(chunk, 0, length);
         }
         if (buffer.Length == 0) throw new JsonException("CAMBAI returned no audio.");
-        return new ByteArrayContent(buffer.GetBuffer(), 0, (int)buffer.Length) { Headers = { ContentType = new(mediaType), ContentLength = buffer.Length } };
+        return (new ByteArrayContent(buffer.GetBuffer(), 0, (int)buffer.Length) { Headers = { ContentType = new(mediaType), ContentLength = buffer.Length } },
+            NativeHttp.SafeResponseMetadataHeaders(response));
     }
 
     private static int Voice(string? voice)

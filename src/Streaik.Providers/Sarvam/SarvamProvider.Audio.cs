@@ -26,8 +26,13 @@ internal sealed partial class SarvamProvider : IStreamingSpeechEventsProvider, I
         content.Headers.ContentType = new(plan.Mime);
         var metadata = raw.EnumerateObject().Where(property => property.Name != "audios").ToDictionary(property => property.Name, property => property.Value);
         var safe = NativeMediaOptions.SafeResult(JsonSerializer.SerializeToElement(metadata, Json), key);
-        var response = new SpeechProviderResponse(content, NativeMediaOptions.Metadata(Id, safe));
-        foreach (var (name, value) in NativeHttp.SafeResponseMetadataHeaders(responseHeaders)) response.Headers.TryAddWithoutValidation(name, value);
+        var safeHeaders = NativeHttp.SafeResponseMetadataHeaderValues(responseHeaders);
+        var response = new SpeechProviderResponse(content, NativeMediaOptions.Metadata(Id, safe))
+        {
+            RequestBody = NativeMediaOptions.SafeResult(JsonSerializer.SerializeToElement(plan.Payload, Json), key),
+            ResponseBody = safe, ResponseHeaders = safeHeaders
+        };
+        foreach (var (name, value) in safeHeaders) response.Headers.TryAddWithoutValidation(name, value);
         return response;
     }
 

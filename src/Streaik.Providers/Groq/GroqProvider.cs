@@ -49,11 +49,14 @@ internal sealed partial class GroqProvider(IHttpClientFactory clients, IProvider
     public async Task<HttpResponseMessage> SpeakAsync(AudioSpeechRequest request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
     {
         using var client = CreateClient();
-        using var upstream = await SendAsync(client, HttpMethod.Post, "audio/speech", JsonContent.Create(request, options: Json), "Bearer", ApiKey(), headers, ct);
-        var metadata = NativeMediaOptions.Metadata(Id, new { headers = NativeHttp.SafeResponseMetadataHeaders(upstream) });
+        var key = ApiKey();
+        using var upstream = await SendAsync(client, HttpMethod.Post, "audio/speech", JsonContent.Create(request, options: Json), "Bearer", key, headers, ct);
+        var responseHeaders = NativeHttp.SafeResponseMetadataHeaders(upstream);
+        var metadata = NativeMediaOptions.Metadata(Id, new { headers = responseHeaders });
         var content = upstream.Content;
         upstream.Content = null;
-        return new SpeechProviderResponse(content, metadata);
+        return new SpeechProviderResponse(content, metadata)
+            { RequestBody = NativeMediaOptions.SafeResult(JsonSerializer.SerializeToElement(request, Json), key), ResponseHeaders = responseHeaders };
     }
 
     public bool IsSpeechModel(string model)

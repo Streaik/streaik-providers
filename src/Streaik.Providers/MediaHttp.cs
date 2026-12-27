@@ -34,6 +34,18 @@ internal static class MediaHttp
         => value.ValueKind == JsonValueKind.Object && value.TryGetProperty(name, out var property) && property.ValueKind == JsonValueKind.String
             ? property.GetString() : null;
     public static JsonElement Property(JsonElement value, string name) => value.ValueKind == JsonValueKind.Object && value.TryGetProperty(name, out var p) ? p : default;
+    internal static JsonElement? NativeUsage(JsonElement response) => Property(response, "usage") is
+        { ValueKind: not (JsonValueKind.Undefined or JsonValueKind.Null) } usage ? usage : null;
+
+    // Some APIs return per-request counters alongside non-usage fields rather than in a usage object.
+    internal static JsonElement? UsageCounts(JsonElement response, params string[] fields)
+    {
+        var counts = new Dictionary<string, JsonElement>(StringComparer.Ordinal);
+        foreach (var field in fields)
+            if (Property(response, field) is { ValueKind: JsonValueKind.Number } count) counts.Add(field, count);
+        return counts.Count == 0 ? null : JsonSerializer.SerializeToElement(counts);
+    }
+
     public static IEnumerable<JsonElement> Array(JsonElement value) => value.ValueKind == JsonValueKind.Array ? value.EnumerateArray() : [];
 
     public static async Task<string> BoundedBase64Async(Stream input, int limit, CancellationToken ct)

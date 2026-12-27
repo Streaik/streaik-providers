@@ -46,7 +46,11 @@ internal sealed partial class SpeechmaticsProvider
         foreach (var (name, values) in upstream.Headers.Concat(content.Headers)) headersByName[name] = string.Join(", ", values);
         var responseHeaders = NativeHttp.SafeResponseMetadataHeaders(headersByName);
         content.Headers.ContentType = new(speech.Format == "pcm" ? "application/octet-stream" : "audio/wav");
-        var result = new SpeechProviderResponse(content, new() { [Id] = JsonSerializer.SerializeToElement(new { headers = responseHeaders }, Json) });
+        var result = new SpeechProviderResponse(content, new() { [Id] = JsonSerializer.SerializeToElement(new { headers = responseHeaders }, Json) })
+        {
+            RequestBody = NativeMediaOptions.SafeResult(JsonSerializer.SerializeToElement(speech.Body, Json), key),
+            ResponseHeaders = NativeHttp.SafeResponseMetadataHeaderValues(headersByName)
+        };
         upstream.Content = null; // Transfer ownership of the audio stream to the gateway.
         return result;
     }

@@ -22,7 +22,7 @@ internal sealed partial class MistralProvider
         var metadata = JsonSerializer.SerializeToElement(result.EnumerateObject().Where(option => option.Name != "audio_data")
             .ToDictionary(x => x.Name, x => x.Value));
         return new SpeechProviderResponse(content, AudioMetadata(metadata))
-            { RequestBody = body, ResponseBody = metadata, ResponseHeaders = NativeHttp.SafeResponseMetadataHeaders(response) };
+            { RequestBody = body, ResponseBody = metadata, ResponseHeaders = NativeHttp.SafeResponseMetadataHeaders(response), Usage = MediaHttp.NativeUsage(result) };
     }
 
     public IAsyncEnumerable<StreamingSpeechPart> StreamSpeechAsync(AudioSpeechRequest request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
