@@ -28,14 +28,17 @@ internal sealed partial class MistralProvider
                 || Property(item, "active").ValueKind == JsonValueKind.False
                 || (hasMedium35Model && string.Equals(id, Medium35DottedAlias, StringComparison.OrdinalIgnoreCase))
                 || !seen.Add(id)) continue;
+            // Restrict discovery and voice expansion without changing which IDs can be routed to speech.
+            var isSpeech = IsSpeechModel(id);
+            if (isSpeech && id is not ("voxtral-mini-tts-3-0" or "voxtral-mini-tts-3-1")) continue;
             var realtime = IsRealtimeSpeech(id) || IsRealtimeTranscription(id);
-            var type = IsSpeechModel(id) ? "speech" : IsTranscriptionModel(id) || IsRealtimeTranscription(id) ? "transcription"
+            var type = isSpeech ? "speech" : IsTranscriptionModel(id) || IsRealtimeTranscription(id) ? "transcription"
                 : id.Contains("embed", StringComparison.OrdinalIgnoreCase) ? "embedding" : "language";
             var model = new Model { Id = id, Name = String(item, "name") ?? id, OwnedBy = "Mistral", Type = type,
                 Description = String(item, "description"), Tags = realtime ? ["realtime"] : null,
                 Created = AudioCount(item, "created"), ContextWindow = Property(item, "max_context_length") is { ValueKind: JsonValueKind.Number } context
                     && context.TryGetInt32(out var size) ? size : null };
-            if (type == "speech") speech.Add(model);
+            if (isSpeech) speech.Add(model);
             yield return model;
         }
         if (speech.Count == 0) yield break;
