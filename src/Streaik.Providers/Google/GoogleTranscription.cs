@@ -1,7 +1,6 @@
 using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Nodes;
-using Streaik.Catalog;
 using Streaik.Vercel.Models;
 using static Streaik.Providers.MediaHttp;
 
@@ -9,8 +8,6 @@ namespace Streaik.Providers;
 
 internal sealed partial class GoogleGeminiProvider
 {
-    private static readonly Lazy<JsonObject?> TranscriptionRates = new(() => ProviderCatalog.ReadPricing("google"));
-
     private async Task<TranscriptionResponse> TranscribeDedicatedAsync(string model, Stream audio, string mediaType,
         string? language, IReadOnlyDictionary<string, JsonElement>? options, CancellationToken ct)
     {
@@ -60,7 +57,7 @@ internal sealed partial class GoogleGeminiProvider
         if (usage.ValueKind == JsonValueKind.Object) native["usage"] = usage;
         if (annotations.Length != 0) native["annotations"] = JsonSerializer.SerializeToElement(annotations);
         if (parts.Length != 0 && annotations.Length != 0) native["content"] = JsonSerializer.SerializeToElement(parts);
-        var cost = BatchTranscriptionCost(model, usage, String(result, "service_tier") ?? (body["service_tier"] as JsonValue)?.ToString());
+        var cost = GoogleTranscriptionPricing.InteractionCost(model, result, usage, RequestedTier(options));
         NativeUsageObserver?.Invoke(usage, cost, null);
         return new() { Text = text, Language = words.Select(word => String(word, "language_code")).FirstOrDefault(code => code is not null) ?? language,
             Segments = segments, Words = segments.Count > 0 ? segments : null, Usage = TranscriptionJson.Usage(result),
@@ -72,15 +69,8 @@ internal sealed partial class GoogleGeminiProvider
         && double.TryParse(raw.AsSpan(0, raw.Length - 1), NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out var seconds)
         && double.IsFinite(seconds) ? seconds : null;
 
-    private static decimal? BatchTranscriptionCost(string model, JsonElement usage, string? tier)
-    {
-        if (!GoogleModelIds.IsBatchTranscription(model) || !StandardMediaTier(tier)
-            || !TryMediaTokens(usage, "audio", "text", out var input, out var output)) return null;
-
-        var rates = TranscriptionRates.Value?[$"google/{model}"]?["pricing"];
-        if (rates is null || ProviderPrices.ReadPair(JsonSerializer.SerializeToElement(rates), "input", "output") is not { Input: { } inputRate, Output: { } outputRate }) return null;
-        return input * inputRate + output * outputRate;
-    }
+    private static JsonElement RequestedTier(IReadOnlyDictionary<string, JsonElement>? options)
+        => options is not null && options.TryGetValue("service_tier", out var tier) ? tier : default;
 
     internal static bool StandardMediaTier(string? tier) => tier is null || tier.Equals("standard", StringComparison.OrdinalIgnoreCase)
         || tier.Equals("default", StringComparison.OrdinalIgnoreCase);

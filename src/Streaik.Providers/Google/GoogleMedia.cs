@@ -261,10 +261,11 @@ internal sealed partial class GoogleGeminiProvider : IEmbeddingsProvider, IImage
         var (result, responseHeaders) = await PostGoogleMediaAsync(InteractionsPath, body, ct, revision: true);
         var text = InteractionText(result);
         var usage = Property(result, "usage");
-        NativeUsageObserver?.Invoke(usage, null, null);
+        var cost = GoogleTranscriptionPricing.InteractionCost(native, result, usage, RequestedTier(options));
+        NativeUsageObserver?.Invoke(usage, cost, null);
         return new() { Text = text, Language = language, Usage = TranscriptionJson.Usage(result),
             Response = new() { Timestamp = DateTime.UtcNow, Headers = responseHeaders, Body = result },
-            ProviderMetadata = usage.ValueKind == JsonValueKind.Object ? new() { ["google"] = usage } : null };
+            ProviderMetadata = ReportedProviderCost.Attach(usage.ValueKind == JsonValueKind.Object ? new() { ["google"] = usage } : null, cost) };
     }
 
     private async Task<(JsonElement Body, Dictionary<string, string> Headers)> PostGoogleMediaAsync<T>(string path, T body,

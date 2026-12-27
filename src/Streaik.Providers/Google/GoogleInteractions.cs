@@ -60,7 +60,7 @@ internal sealed partial class GoogleGeminiProvider
         var source = nativeModels.Count > 0 ? Enumerate(nativeModels, ct) : base.ListModelsAsync(ct);
         await foreach (var model in source.WithCancellation(ct))
         {
-            if (model.Id is "gemini-omni-flash-preview" or "lyria-3-pro-preview" or "lyria-realtime-exp" or "aqa") continue;
+            if (GoogleModelIds.HideFromDiscovery(model.Id)) continue;
             if (IsLiveTranscriptionModel(model.Id) || GoogleModelIds.IsBatchTranscription(model.Id))
             {
                 model.Type = "transcription";
@@ -128,7 +128,7 @@ internal sealed partial class GoogleGeminiProvider
             var entries = Property(page, "agents");
             foreach (var item in Array(entries.ValueKind == JsonValueKind.Array ? entries : Property(page, "data")))
             {
-                if (String(item, "id") is not { Length: > 0 } id || id.Length > 512 || id is "." or ".."
+                if (String(item, "id") is not { Length: > 0 } id || id.Length > 512 || id is "." or ".." || GoogleModelIds.HideFromDiscovery(id)
                     || id.Any(c => !(char.IsAsciiLetterOrDigit(c) || c is '-' or '_' or '.')) || !seen.Add(id)
                     || !seenModels.Add(($"agents/{id}", "language"))) continue;
                 yield return new Model { Id = $"agents/{id}", Name = String(item, "display_name") ?? id,
@@ -199,6 +199,13 @@ internal sealed partial class GoogleGeminiProvider
 
 internal static class GoogleModelIds
 {
+    // Discovery only: saved IDs and explicitly addressed requests still go to Google.
+    internal static bool HideFromDiscovery(string id) => (id.StartsWith("agents/", StringComparison.Ordinal) ? id[7..] : id) is
+        "gemini-2.5-computer-use-preview-10-2025" or "gemini-2.5-flash" or "gemini-2.5-pro"
+        or "gemini-3.1-flash-lite-preview" or "gemini-3.5-flash" or "gemini-3.7-flash"
+        or "gemini-4-argon" or "antigravity-preview-05-2026"
+        or "gemini-omni-flash-preview" or "lyria-3-pro-preview" or "lyria-realtime-exp" or "aqa";
+
     internal static bool IsLiveInteraction(string id) => id is "gemini-live-1" or "gemini-live-duplex-1";
     internal const string RoboticsStreaming = "gemini-robotics-er-2-streaming-preview";
     internal const string Lyria35 = "lyria-3.5";

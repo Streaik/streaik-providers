@@ -14,6 +14,7 @@ internal sealed partial class GoogleGeminiProvider : IChatBridgeProvider
 {
     // The provider is request-scoped. The gateway can observe native accounting without adding fields to client protocols.
     internal Action<JsonElement, decimal?, string?>? NativeUsageObserver { get; set; }
+    internal bool UsesNativeAudioPricing { get; private set; }
 
     public IChatCompletionsProvider ChatBridge => new InteractionBridge(this);
 
@@ -44,6 +45,7 @@ internal sealed partial class GoogleGeminiProvider : IChatBridgeProvider
         JsonElement? options = null, IReadOnlyList<InteractionMcpServerTool>? mcp = null)
     {
         var body = ChatInteraction(request, false, options, mcp);
+        UsesNativeAudioPricing = HasAudioInput(body);
         var id = default(string);
         try
         {
@@ -58,9 +60,12 @@ internal sealed partial class GoogleGeminiProvider : IChatBridgeProvider
             if (ChatImages(steps, result) is { } images) (extras ??= [])["images"] = images;
             if (media is { } files) (extras ??= [])[InteractionMediaKey] = files;
             var nativeUsage = Property(result, "usage");
-            NativeUsageObserver?.Invoke(nativeUsage, null, null);
+            var cost = calls.Length == 0 && extras?.ContainsKey("images") != true && media is null
+                ? InteractionAudioCost(body, result, nativeUsage, options) : null;
+            NativeUsageObserver?.Invoke(nativeUsage, cost, null);
             return new ChatCompletion { Id = "chatcmpl-" + Guid.NewGuid().ToString("N"), Model = request.Model,
                 Created = DateTimeOffset.UtcNow.ToUnixTimeSeconds(), Usage = ParseInteractionUsage(nativeUsage),
+                MetadataExtensions = ReportedProviderCost.Attach(null, cost),
                 Choices = [new() { Index = 0, FinishReason = FinishReason(result, calls.Length), Message = new()
                     { Content = ChatText(result), ToolCalls = calls.Length > 0 ? calls : null,
                         AdditionalProperties = extras } }] };
@@ -73,6 +78,7 @@ internal sealed partial class GoogleGeminiProvider : IChatBridgeProvider
         IReadOnlyList<InteractionMcpServerTool>? mcp = null, bool replayMedia = false)
     {
         var body = ChatInteraction(request, true, nativeOptions, mcp);
+        UsesNativeAudioPricing = HasAudioInput(body);
         var completionId = "chatcmpl-" + Guid.NewGuid().ToString("N");
         var created = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
         var id = default(string);
@@ -80,7 +86,9 @@ internal sealed partial class GoogleGeminiProvider : IChatBridgeProvider
         var accumulated = new StringBuilder();
         var streamSteps = new InteractionChatSteps();
         var nativeUsageFromStream = default(JsonElement);
+        var terminalUsage = default(JsonElement);
         ChatCompletionUsage? usageFromStream = null;
+        var terminal = false;
         try
         {
             using (var response = await CreateInteractionAsync(body, ct, nativeOptions))
@@ -89,6 +97,7 @@ internal sealed partial class GoogleGeminiProvider : IChatBridgeProvider
                 {
                     result = await NativeHttp.ReadAsync<JsonElement>(response, Json, ct);
                     id = String(result, "id");
+                    terminal = true;
                 }
                 else
                 {
@@ -104,8 +113,8 @@ internal sealed partial class GoogleGeminiProvider : IChatBridgeProvider
                         // total_usage is cumulative, and can arrive on events without a step index.
                         if (Property(Property(item, "metadata"), "total_usage") is { ValueKind: JsonValueKind.Object } cumulative)
                         {
-                            var parsed = includeUsage || NativeUsageObserver is not null ? ParseInteractionUsage(cumulative) : null;
-                            if (parsed is not null || usageFromStream is null &&
+                            var parsed = includeUsage || NativeUsageObserver is not null || UsesNativeAudioPricing ? ParseInteractionUsage(cumulative) : null;
+                            if (UsesNativeAudioPricing || parsed is not null || usageFromStream is null &&
                                 (cumulative.EnumerateObject().Any() || nativeUsageFromStream.ValueKind == JsonValueKind.Undefined))
                                 nativeUsageFromStream = cumulative;
                             usageFromStream = parsed ?? usageFromStream;
@@ -119,7 +128,12 @@ internal sealed partial class GoogleGeminiProvider : IChatBridgeProvider
                             accumulated.Append(text);
                             yield return Chunk(text);
                         }
-                        if (type == "interaction.completed") break;
+                        if (type == "interaction.completed")
+                        {
+                            terminal = true;
+                            terminalUsage = Property(Property(item, "metadata"), "total_usage");
+                            break;
+                        }
                     }
                 }
             }
@@ -152,12 +166,17 @@ internal sealed partial class GoogleGeminiProvider : IChatBridgeProvider
                         { Index = i, Id = call.Id, Type = "function", Function = new() { Name = call.Function.Name, Arguments = call.Function.Arguments } }] } }] };
             }
             var nativeUsage = Property(result, "usage");
-            if (NativeUsageObserver is { } observe)
-                observe(nativeUsage.ValueKind == JsonValueKind.Object && (nativeUsage.EnumerateObject().Any() || nativeUsageFromStream.ValueKind == JsonValueKind.Undefined)
-                    ? nativeUsage : nativeUsageFromStream, null, null);
+            var hasFinalUsage = nativeUsage.ValueKind == JsonValueKind.Object && nativeUsage.EnumerateObject().Any();
+            var observed = hasFinalUsage || nativeUsage.ValueKind == JsonValueKind.Object && nativeUsageFromStream.ValueKind == JsonValueKind.Undefined
+                ? nativeUsage : nativeUsageFromStream;
+            // A partial cumulative snapshot is useful telemetry, but is not a settled charge.
+            var cost = terminal && calls.Count == 0 && images is null && media is null
+                ? InteractionAudioCost(body, result, hasFinalUsage ? nativeUsage : terminalUsage, nativeOptions) : null;
+            NativeUsageObserver?.Invoke(observed, cost, null);
             yield return new ChatCompletionUpdate { Id = completionId, Created = created, Model = request.Model,
                 Choices = [new() { Index = 0, Delta = new(), FinishReason = FinishReason(result, calls.Count) }],
-                AdditionalProperties = replay ?? (body.Store == false && images is null && media is null ? CaptureInteractionReplay(request.Model, steps) : null) };
+                AdditionalProperties = ReportedProviderCost.Chat(replay ?? (body.Store == false && images is null && media is null
+                    ? CaptureInteractionReplay(request.Model, steps) : null), cost) };
             if (includeUsage && (ParseInteractionUsage(nativeUsage) ?? usageFromStream) is { } usage)
                 yield return new ChatCompletionUpdate { Id = completionId, Created = created, Model = request.Model, Usage = usage };
         }
@@ -169,6 +188,18 @@ internal sealed partial class GoogleGeminiProvider : IChatBridgeProvider
         ChatCompletionUpdate Activity(JsonElement step, bool final) => new() { Id = completionId, Created = created, Model = request.Model,
             Choices = [new() { Index = 0, Delta = new() { AdditionalProperties = new()
                 { [InteractionHostedActivityKey] = JsonSerializer.SerializeToElement(new { step, final }, Json) } } }] };
+    }
+
+    private static bool HasAudioInput(InteractionRequest request) => request.Input?.Raw is { } input
+        && Array(input).Where(step => String(step, "type") == "user_input").SelectMany(step => Array(Property(step, "content")))
+            .Any(part => String(part, "type") == "audio");
+
+    private decimal? InteractionAudioCost(InteractionRequest request, JsonElement result, JsonElement usage, JsonElement? options)
+    {
+        if (!UsesNativeAudioPricing || request.Model is not { } model || request.Tools?.Count > 0) return null;
+        var nativeTools = Property(options ?? default, "tools");
+        if (nativeTools.ValueKind == JsonValueKind.Array && nativeTools.GetArrayLength() > 0) return null;
+        return GoogleTranscriptionPricing.InteractionCost(model, result, usage, Property(options ?? default, "service_tier"));
     }
 
     private static readonly HashSet<string> OwnedInteractionFields = new(StringComparer.OrdinalIgnoreCase)
