@@ -149,7 +149,7 @@ public static class DecisionRequests
         if (options is { Count: > 0 }) throw new ProviderRequestException("Decision state-part providerOptions are not supported by this provider.");
     }
 
-    private static string InlineImage(DecisionFilePart file)
+    internal static string InlineImage(DecisionFilePart file)
     {
         var prefix = $"data:{file.MediaType};base64,";
         var url = file.Data switch

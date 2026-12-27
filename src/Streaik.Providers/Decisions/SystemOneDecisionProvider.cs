@@ -24,24 +24,34 @@ internal abstract class SystemOneDecisionProvider(IHttpClientFactory clients, IP
     protected virtual JsonSerializerOptions WireJson => Json;
     protected virtual int QuestionLimit => 8;
     protected virtual int MinimumChoices => 2;
+    protected virtual bool RequiresInstructions => true;
     protected virtual bool DirectResult => false;
     protected virtual string DecisionPath => "v1/systemone";
+    protected string ProviderId => id;
+    protected HttpClient CreateClient() => clients.CreateClient(id);
 
-    public IAsyncEnumerable<Model> ListModelsAsync(CancellationToken ct) => StaticModelListing.ListAsync(id, credentials.GetApiKey(id), ct);
+    public virtual IAsyncEnumerable<Model> ListModelsAsync(CancellationToken ct) => StaticModelListing.ListAsync(id, credentials.GetApiKey(id), ct);
 
     internal static bool IsSpan(string model) => model is "respan/span-01" or "respan/span-01-lite";
 
     public async Task<DecisionResponse> DecideAsync(DecisionRequest request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
     {
         var result = await SendAsync(request, headers, ct);
-        return new() { Answers = result.Answers, Usage = result.Input is null && result.Output is null ? null : new() { InputTokens = result.Input, OutputTokens = result.Output },
-            ProviderMetadata = new() { [id] = result.Body }, Response = new() { Body = result.Body, ModelId = $"{id}/{result.Model}",
-                Id = DirectResult ? String(result.Body, "id") ?? result.Headers.GetValueOrDefault("Inference-Id")
-                    : String(Property(result.Body, "data"), "requestId") ?? result.Headers.GetValueOrDefault("x-request-id"),
+        return new() { Answers = result.Answers, Usage = result.Usage,
+            ProviderMetadata = Metadata(result), Response = new() { Body = result.Body, ModelId = $"{id}/{result.Model}",
+                Id = ResponseId(result.Body, result.Headers),
                 Timestamp = DateTimeOffset.UtcNow, Headers = result.Headers } };
     }
 
+    protected virtual string? ResponseId(JsonElement body, Dictionary<string, string?> headers)
+        => DirectResult ? String(body, "id") ?? headers.GetValueOrDefault("Inference-Id")
+            : String(Property(body, "data"), "requestId") ?? headers.GetValueOrDefault("x-request-id");
+
     public async Task<OpenAIDecisionResponse> DecideAsync(OpenAIDecisionRequest request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
+        => (await DecideWithMetadataAsync(request, headers, ct)).Response;
+
+    internal async Task<(OpenAIDecisionResponse Response, DecisionUsage? Usage, Dictionary<string, string?> Headers)> DecideWithMetadataAsync(
+        OpenAIDecisionRequest request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
     {
         Validate(request);
         if (request is { SafetyIdentifier: not null } or { PromptCacheKey: not null } or { PromptCacheOptions: not null })
@@ -52,12 +62,12 @@ internal abstract class SystemOneDecisionProvider(IHttpClientFactory clients, IP
         var mapped = new DecisionRequest { Model = request.Model, State = [new DecisionJsonPart(input)] };
         MapOpenAIOptions(request, mapped);
         var ids = new List<string>();
-        var reserved = request.Questions.Select(question => question.Name).OfType<string>().Where(ValidId).ToHashSet(StringComparer.Ordinal);
+        var reserved = request.Questions.Select(question => question.Name).OfType<string>().Where(ValidQuestionId).ToHashSet(StringComparer.Ordinal);
         var next = 0;
         foreach (var question in request.Questions)
         {
             var id = question.Name;
-            if (id is null || !ValidId(id) || mapped.Questions.ContainsKey(id))
+            if (id is null || !ValidQuestionId(id) || mapped.Questions.ContainsKey(id))
             {
                 do { id = $"question-{Index(next++)}"; } while (!reserved.Add(id));
             }
@@ -78,23 +88,33 @@ internal abstract class SystemOneDecisionProvider(IHttpClientFactory clients, IP
         var nativeResult = ResultBody(result.Body);
         var native = Property(nativeResult, "answers");
         var usage = Property(nativeResult, "usage");
+        var nativeUsage = MapOpenAIUsage(usage, result.Input, result.Output);
+        return (new() { Model = result.Model, Usage = nativeUsage!, Answers = request.Questions.Select((question, i) =>
+                OpenAIAnswer(question, result.Answers[ids[i]], Property(native, ids[i]))).ToArray(),
+            AdditionalProperties = new() { ["providerMetadata"] = JsonSerializer.SerializeToElement(Metadata(result), Json) } }, result.Usage, result.Headers);
+    }
+
+    protected virtual OpenAIDecisionUsage? MapOpenAIUsage(JsonElement usage, int? input, int? output)
+    {
         var nativeUsage = usage.ValueKind == JsonValueKind.Object ? usage.Deserialize<OpenAIDecisionUsage>(Json) : null;
         if (nativeUsage is not null && !usage.TryGetProperty("total_tokens", out _))
             nativeUsage.TotalTokens = checked(nativeUsage.InputTokens + nativeUsage.OutputTokens);
         if (DirectResult && nativeUsage is not null)
         {
-            if (result.Input is null || result.Output is null) nativeUsage = null;
+            if (input is null || output is null) nativeUsage = null;
             else
             {
                 if (!usage.TryGetProperty("input_tokens_details", out _)) nativeUsage.InputTokensDetails = null!;
                 if (!usage.TryGetProperty("output_tokens_details", out _)) nativeUsage.OutputTokensDetails = null!;
             }
         }
-        return new() { Model = result.Model, Usage = nativeUsage!, Answers = request.Questions.Select((question, i) =>
-                OpenAIAnswer(question, result.Answers[ids[i]], Property(native, ids[i]))).ToArray(),
-            AdditionalProperties = NativeTextTask.Metadata(id, result.Body) };
+        return nativeUsage;
     }
 
+    private Dictionary<string, JsonElement> Metadata(Reply result)
+        => ReportedProviderCost.Attach(new() { [id] = result.Body }, result.Cost)!;
+
+    protected virtual bool ValidQuestionId(string value) => ValidId(value);
     protected virtual JsonElement MapOpenAIState(JsonElement input) => input;
 
     protected virtual void MapOpenAIOptions(OpenAIDecisionRequest request, DecisionRequest mapped)
@@ -113,11 +133,67 @@ internal abstract class SystemOneDecisionProvider(IHttpClientFactory clients, IP
 
     private async Task<Reply> SendAsync(DecisionRequest request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
     {
-        Validate(request);
+        Validate(request, requiresInstructions: RequiresInstructions);
         await ValidateModelAsync(request.Model, ct);
         if (request.Questions.Count > QuestionLimit) throw new ProviderRequestException($"Decision API accepts at most {QuestionLimit} questions.");
 
         var (state, images, textState) = MapState(request);
+        var questions = BuildQuestions(request, state);
+        var payload = BuildPayload(request, state, images, textState, questions);
+        var outbound = DirectResult && !ForwardDirectHeaders ? new(StringComparer.OrdinalIgnoreCase) : new Dictionary<string, string>(headers, StringComparer.OrdinalIgnoreCase);
+        if (!DirectResult && outbound.TryGetValue("Idempotency-Key", out var idempotency))
+        {
+            if (idempotency.Length is < 8 or > 64 || !idempotency.All(IdCharacter))
+                throw new ProviderRequestException("Decision API Idempotency-Key must contain 8–64 letters, digits, underscores or hyphens.");
+        }
+        else if (!DirectResult) outbound["Idempotency-Key"] = Guid.NewGuid().ToString("N");
+
+        var key = MediaHttp.RequiredKey(credentials, id);
+        using var client = CreateClient();
+        var (raw, upstream) = await PostDecisionAsync(client, payload, key, outbound, ct);
+        var safe = NativeMediaOptions.SafeResult(raw, key);
+        var safeHeaders = NativeHttp.SafeResponseMetadataHeaders(upstream);
+        foreach (var header in upstream)
+            if (header.Value is { Length: > 0 } && AdditionalResponseHeader(header.Key)) safeHeaders[header.Key] = header.Value;
+        safeHeaders = safeHeaders.Where(header => header.Value?.Contains(key, StringComparison.Ordinal) != true)
+            .ToDictionary(header => header.Key, header => header.Value, StringComparer.OrdinalIgnoreCase);
+        if (!DirectResult)
+        {
+            var code = Property(raw, "code");
+            if (code.ValueKind != JsonValueKind.Number || !code.TryGetInt32(out var status)) throw new JsonException("Decision API returned no status code.");
+            if (status != 0) throw new UpstreamHttpException(HttpStatusCode.BadGateway,
+                ProviderErrorText.Sanitize(String(safe, "message"), [key]) ?? "Decision API rejected the request.")
+                { NativeCode = status.ToString(CultureInfo.InvariantCulture), RetryAfter = safeHeaders.GetValueOrDefault("Retry-After") };
+        }
+        var result = ResultBody(safe);
+        var native = Property(result, "answers");
+        if (native.ValueKind != JsonValueKind.Object || native.EnumerateObject().Count() != questions.Count)
+            throw new JsonException("Decision API must answer each question exactly once.");
+        var answers = request.Questions.ToDictionary(item => item.Key, item => ReadAnswer(item.Value, Property(native, item.Key)), StringComparer.Ordinal);
+        var usage = Property(result, "usage");
+        var input = TokenCount(usage, "input_tokens");
+        var output = TokenCount(usage, "output_tokens");
+        if ((long)(input ?? 0) + (output ?? 0) > int.MaxValue) throw new JsonException("Invalid Decision API token total.");
+        var model = RequiredModel(result);
+        return new(model, safe, safeHeaders, answers, input, output, await DecisionCostAsync(client, model, usage, ct));
+    }
+
+    protected virtual bool ForwardDirectHeaders => false;
+    protected virtual bool AdditionalResponseHeader(string name) => DirectResult && name.Equals("Inference-Id", StringComparison.OrdinalIgnoreCase);
+
+    protected virtual Task<(JsonElement Body, Dictionary<string, string?> Headers)> PostDecisionAsync(HttpClient client, JsonElement payload,
+        string key, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
+        => NativeHttp.PostJsonAsync(client, DecisionPath, payload, NativeHttp.Bearer(key), headers, WireJson, ct,
+            errorText: body => String(body, "message"), errorCode: ErrorCode);
+
+    protected virtual Task<decimal?> DecisionCostAsync(HttpClient client, string model, JsonElement usage, CancellationToken ct)
+        => Task.FromResult<decimal?>(null);
+
+    protected virtual JsonElement BuildPayload(DecisionRequest request, JsonElement state, JsonElement images, JsonElement textState,
+        Dictionary<string, object> questions) => BuildPayload(request.Model, state, images, textState, questions);
+
+    protected virtual Dictionary<string, object> BuildQuestions(DecisionRequest request, JsonElement state)
+    {
         var span = IsNoulOnly(request.Model);
         if (state.ValueKind == JsonValueKind.String && string.IsNullOrWhiteSpace(state.GetString()))
             throw new ProviderRequestException("Decision API requires non-empty text state.");
@@ -145,45 +221,7 @@ internal abstract class SystemOneDecisionProvider(IHttpClientFactory clients, IP
             });
         }
 
-        var payload = BuildPayload(request.Model, state, images, textState, questions);
-        var outbound = DirectResult ? new(StringComparer.OrdinalIgnoreCase) : new Dictionary<string, string>(headers, StringComparer.OrdinalIgnoreCase);
-        if (!DirectResult && outbound.TryGetValue("Idempotency-Key", out var idempotency))
-        {
-            if (idempotency.Length is < 8 or > 64 || !idempotency.All(IdCharacter))
-                throw new ProviderRequestException("Decision API Idempotency-Key must contain 8–64 letters, digits, underscores or hyphens.");
-        }
-        else if (!DirectResult) outbound["Idempotency-Key"] = Guid.NewGuid().ToString("N");
-
-        var key = MediaHttp.RequiredKey(credentials, id);
-        using var client = clients.CreateClient(id);
-        var (raw, upstream) = await NativeHttp.PostJsonAsync(client, DecisionPath, payload, NativeHttp.Bearer(key), outbound, WireJson, ct,
-            errorText: body => String(body, "message"), errorCode: ErrorCode);
-        var safe = NativeMediaOptions.SafeResult(raw, key);
-        var safeHeaders = NativeHttp.SafeResponseMetadataHeaders(upstream).Where(header => header.Value?.Contains(key, StringComparison.Ordinal) != true)
-            .ToDictionary(header => header.Key, header => header.Value, StringComparer.OrdinalIgnoreCase);
-        if (DirectResult)
-        {
-            if (upstream.GetValueOrDefault("Inference-Id") is { Length: > 0 } inference && !inference.Contains(key, StringComparison.Ordinal))
-                safeHeaders["Inference-Id"] = inference;
-        }
-        else
-        {
-            var code = Property(raw, "code");
-            if (code.ValueKind != JsonValueKind.Number || !code.TryGetInt32(out var status)) throw new JsonException("Decision API returned no status code.");
-            if (status != 0) throw new UpstreamHttpException(HttpStatusCode.BadGateway,
-                ProviderErrorText.Sanitize(String(safe, "message"), [key]) ?? "Decision API rejected the request.")
-                { NativeCode = status.ToString(CultureInfo.InvariantCulture), RetryAfter = safeHeaders.GetValueOrDefault("Retry-After") };
-        }
-        var result = ResultBody(safe);
-        var native = Property(result, "answers");
-        if (native.ValueKind != JsonValueKind.Object || native.EnumerateObject().Count() != questions.Count)
-            throw new JsonException("Decision API must answer each question exactly once.");
-        var answers = request.Questions.ToDictionary(item => item.Key, item => ReadAnswer(item.Value, Property(native, item.Key)), StringComparer.Ordinal);
-        var usage = Property(result, "usage");
-        var input = TokenCount(usage, "input_tokens");
-        var output = TokenCount(usage, "output_tokens");
-        if ((long)(input ?? 0) + (output ?? 0) > int.MaxValue) throw new JsonException("Invalid Decision API token total.");
-        return new(RequiredModel(result), safe, safeHeaders, answers, input, output);
+        return questions;
     }
 
     private JsonElement ResultBody(JsonElement raw) => DirectResult ? raw : Property(Property(raw, "data"), "result");
@@ -289,5 +327,8 @@ internal abstract class SystemOneDecisionProvider(IHttpClientFactory clients, IP
     }
 
     private sealed record Reply(string Model, JsonElement Body, Dictionary<string, string?> Headers,
-        Dictionary<string, DecisionAnswer> Answers, int? Input, int? Output);
+        Dictionary<string, DecisionAnswer> Answers, int? Input, int? Output, decimal? Cost)
+    {
+        internal DecisionUsage? Usage => Input is null && Output is null ? null : new() { InputTokens = Input, OutputTokens = Output };
+    }
 }

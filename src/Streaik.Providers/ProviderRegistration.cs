@@ -90,9 +90,10 @@ public static class ProviderServiceCollectionExtensions
     private sealed class ConfigurationProviderCredentials(IConfiguration configuration) : IProviderCredentials
     {
         public string? GetApiKey(string providerId) => configuration[$"Providers:{providerId}:ApiKey"]
-            ?? configuration[$"{providerId.ToUpperInvariant()}_API_KEY"]
+            ?? configuration[providerId == SystemOne.SystemOneProvider.Id ? "SYSTEM_ONE_API_KEY" : $"{providerId.ToUpperInvariant()}_API_KEY"]
             ?? (providerId switch
             {
+                SystemOneModels.SystemOneModelsProvider.Id => configuration["SYSTEMONE_API_KEY"],
                 "broadrouter" => configuration["BROADNET_API_KEY"],
                 "decisionsapi" => configuration["DECISIONS_API_KEY"],
                 "audiopodai" => configuration["AUDIOPOD_API_KEY"],
