@@ -279,10 +279,9 @@ internal sealed partial class AddisAIProvider : ISpeechProvider, IStreamingSpeec
             }
         }
         var result = ScribeResult(raw, language, id);
-        var usage = Property(Property(raw, "data"), "usage");
         yield return new TranscriptionResponseMetadataPart { Body = raw };
         yield return new TranscriptionFinishPart { Text = result.Text, Segments = result.Segments, Language = result.Language,
-            DurationInSeconds = result.DurationInSeconds, Usage = Fields(usage), ProviderMetadata = result.ProviderMetadata };
+            DurationInSeconds = result.DurationInSeconds, Usage = TranscriptionJson.Usage(Property(raw, "data")), ProviderMetadata = result.ProviderMetadata };
     }
 
     private HttpRequestMessage ScribeUpload(Dictionary<string, object?> query, Stream audio, string mediaType, string fileName,

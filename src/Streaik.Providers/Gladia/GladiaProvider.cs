@@ -158,6 +158,7 @@ internal sealed class GladiaProvider(IHttpClientFactory clients, IProviderCreden
         var transcript = Property(result, "transcription");
         var metadata = Property(result, "metadata");
         var utterances = Array(Property(transcript, "utterances")).ToArray();
+        var words = utterances.Select(utterance => Property(utterance, "words")).Where(value => value.ValueKind == JsonValueKind.Array).ToArray();
         var language = Array(Property(transcript, "languages")).FirstOrDefault(x => x.ValueKind == JsonValueKind.String);
         var details = new JsonObject { ["id"] = id };
         foreach (var property in result.ValueKind == JsonValueKind.Object ? result.EnumerateObject().ToArray() : [])
@@ -172,6 +173,7 @@ internal sealed class GladiaProvider(IHttpClientFactory clients, IProviderCreden
             DurationInSeconds = Number(metadata, "audio_duration"),
             Segments = utterances.Where(x => String(x, "text") is not null).Select(x => new TranscriptionSegment
             { Text = String(x, "text")!, StartSecond = Number(x, "start") ?? 0, EndSecond = Number(x, "end") ?? Number(x, "start") ?? 0 }).ToArray(),
+            Words = words.Length > 0 ? words.SelectMany(entries => TranscriptionJson.Timings(entries, "word")).ToArray() : null,
             ProviderMetadata = NativeMediaOptions.Metadata(Id, NativeMediaOptions.SafeResult(
                 JsonSerializer.SerializeToElement(details, Json), key, String(result, "audio_url"))),
             Response = new() { Timestamp = DateTime.UtcNow }

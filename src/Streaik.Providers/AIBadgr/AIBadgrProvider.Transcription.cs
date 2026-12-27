@@ -126,8 +126,7 @@ internal sealed partial class AIBadgrProvider
         {
             Text = TranscriptText(body, segments, fallback), Segments = segments, Language = String(body, "language"),
             DurationInSeconds = Time(body, "duration"), ProviderMetadata = NativeMediaOptions.Metadata(Id, body),
-            Usage = Property(body, "usage") is { ValueKind: JsonValueKind.Object } usage
-                ? usage.Deserialize<Dictionary<string, JsonElement>>(Json) : null
+            Usage = TranscriptionJson.Usage(body)
         };
     }
 

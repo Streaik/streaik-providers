@@ -178,12 +178,12 @@ internal sealed partial class XiaomiMIMOProvider
         var key = ApiKey();
         var text = new StringBuilder();
         JsonElement last = default;
-        JsonElement usage = default;
+        JsonElement? usage = null;
         await foreach (var frame in AudioFrames(body, key, headers, ct))
         {
             if (last.ValueKind == JsonValueKind.Undefined) yield return new TranscriptionStreamStartPart();
             last = NativeMediaOptions.SafeResult(frame, key);
-            if (Property(last, "usage") is { ValueKind: JsonValueKind.Object } reported) usage = reported;
+            usage = TranscriptionJson.Usage(last) ?? usage;
             if (includeRaw) yield return new TranscriptionRawPart { RawValue = last };
             if (String(Payload(frame, "delta"), "content") is { Length: > 0 } delta)
             {
@@ -193,7 +193,7 @@ internal sealed partial class XiaomiMIMOProvider
         }
         if (last.ValueKind == JsonValueKind.Undefined) throw new IOException("MiMo returned no transcription events.");
         yield return new TranscriptionFinishPart { Text = text.ToString(), Language = selected == "auto" ? null : selected,
-            ProviderMetadata = NativeMediaOptions.Metadata(Id, last), DurationInSeconds = Seconds(usage),
-            Usage = usage.ValueKind == JsonValueKind.Object ? usage.Deserialize<Dictionary<string, JsonElement>>() : null };
+            ProviderMetadata = NativeMediaOptions.Metadata(Id, last), DurationInSeconds = Seconds(usage.GetValueOrDefault()),
+            Usage = usage };
     }
 }

@@ -42,11 +42,10 @@ internal sealed partial class AbacusAIProvider : ITranscriptionProvider, IStream
         yield return new TranscriptionResponseMetadataPart { ModelId = String(raw, "model") ?? request.Model, Timestamp = Timestamp(raw),
             Headers = upstream, Body = safe };
         if (request.IncludeRawChunks == true) yield return new TranscriptionRawPart { RawValue = safe };
-        var usage = Property(raw, "usage");
         var metadata = MediaMetadata(raw, upstream, emulated: true);
         yield return new TranscriptionFinalPart { Text = text, ProviderMetadata = metadata };
         yield return new TranscriptionFinishPart { Text = text, ProviderMetadata = metadata,
-            Usage = usage.ValueKind != JsonValueKind.Object ? null : usage.EnumerateObject().ToDictionary(field => field.Name, field => field.Value) };
+            Usage = TranscriptionJson.Usage(raw) };
     }
 
     public async Task<HttpResponseMessage> TranscribeNativeAsync(string model, IFormCollection form, IReadOnlyDictionary<string, string> headers, CancellationToken ct)

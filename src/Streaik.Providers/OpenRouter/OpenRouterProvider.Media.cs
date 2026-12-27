@@ -92,20 +92,33 @@ public sealed partial class OpenRouterProvider
         var body = new JsonObject();
         if (options is not null)
             foreach (var (name, value) in options)
-                if (name is not ("model" or "file" or "input_audio" or "stream" or "response_format") && value.ValueKind != JsonValueKind.Undefined)
+                if (name is not ("model" or "file" or "input_audio" or "stream" or "timestampGranularities" or "timestamp_granularities[]") && value.ValueKind != JsonValueKind.Undefined)
                     body[name] = Copy(value);
+        if (!body.ContainsKey("timestamp_granularities") && options?.TryGetValue("timestamp_granularities[]", out var nativeGranularities) == true
+            && nativeGranularities.ValueKind != JsonValueKind.Undefined)
+            body["timestamp_granularities"] = nativeGranularities.ValueKind == JsonValueKind.String
+                ? new JsonArray(Copy(nativeGranularities)) : Copy(nativeGranularities);
+        if (!body.ContainsKey("timestamp_granularities") && options?.TryGetValue("timestampGranularities", out var granularities) == true
+            && (!body.ContainsKey("response_format") || body["response_format"]?.ToString() == "verbose_json"))
+            body["timestamp_granularities"] = Copy(granularities);
+        if (!body.ContainsKey("response_format") && (body["timestamp_granularities"] is JsonArray { Count: > 0 }
+            || body["diarize"] is JsonValue diarize && diarize.TryGetValue<bool>(out var enabled) && enabled))
+            body["response_format"] = "verbose_json";
         body["model"] = model;
         if (!string.IsNullOrWhiteSpace(language)) body["language"] = language;
         body["input_audio"] = new JsonObject { ["format"] = format, ["data"] = await BoundedBase64Async(audio, MaxInlineMediaBytes, ct) };
         var result = await PostAsync<JsonObject, JsonElement>("v1/audio/transcriptions", body, headers, ct);
+        var usage = TranscriptionJson.Usage(result);
+        var words = Property(result, "words");
         return new TranscriptionResponse
         {
             Text = String(result, "text") ?? throw new JsonException("Missing OpenRouter transcript."),
-            Language = String(result, "language"), DurationInSeconds = MediaNumber(result, "duration"),
-            Segments = Array(Property(result, "segments")).Where(x => String(x, "text") is not null).Select(x => new TranscriptionSegment
-                { Text = String(x, "text")!, StartSecond = MediaNumber(x, "start") ?? 0, EndSecond = MediaNumber(x, "end") ?? 0 }).ToArray(),
-            ProviderMetadata = Property(result, "usage").ValueKind != JsonValueKind.Undefined ? new() { [Id] = Property(result, "usage") } : null,
-            Response = new() { Timestamp = DateTime.UtcNow }
+            Language = String(result, "language"), DurationInSeconds = MediaNumber(result, "duration") ?? (usage is { } reported ? MediaNumber(reported, "seconds") : null),
+            Segments = TranscriptionJson.Timings(Property(result, "segments"), "text").ToArray(),
+            Words = words.ValueKind == JsonValueKind.Array ? TranscriptionJson.Timings(words, "word").ToArray() : null,
+            Usage = usage,
+            ProviderMetadata = usage is { } nativeUsage ? new() { [Id] = nativeUsage } : null,
+            Response = new() { Timestamp = DateTime.UtcNow, Body = result }
         };
     }
 

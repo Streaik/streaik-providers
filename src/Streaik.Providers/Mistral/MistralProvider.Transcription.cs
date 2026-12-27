@@ -26,7 +26,7 @@ internal sealed partial class MistralProvider
         var payload = await NativeHttp.ReadAsync<JsonElement>(response, Json, ct);
         var finish = FinishTranscription(payload, [], language);
         return new() { Text = finish.Text, Segments = finish.Segments, Language = finish.Language,
-            DurationInSeconds = finish.DurationInSeconds, ProviderMetadata = finish.ProviderMetadata,
+            DurationInSeconds = finish.DurationInSeconds, Usage = finish.Usage, ProviderMetadata = finish.ProviderMetadata,
             Response = new() { Timestamp = DateTime.UtcNow, ModelId = String(payload, "model") ?? model, Body = payload,
                 Headers = NativeHttp.SafeResponseMetadataHeaders(response) } };
     }
@@ -168,7 +168,7 @@ internal sealed partial class MistralProvider
         return new() { Text = RequiredString(payload, "text"), Segments = mapped,
             Language = Property(payload, "language").ValueKind == JsonValueKind.Undefined ? language : String(payload, "language"),
             DurationInSeconds = AudioDouble(usage, "prompt_audio_seconds"), ProviderMetadata = AudioMetadata(JsonSerializer.SerializeToElement(raw)),
-            Usage = usage.ValueKind == JsonValueKind.Object ? usage.EnumerateObject().ToDictionary(x => x.Name, x => x.Value) : null };
+            Usage = TranscriptionJson.Usage(payload) };
     }
 
     private static string AudioFileName(string media) => "audio." + (media.ToLowerInvariant() switch

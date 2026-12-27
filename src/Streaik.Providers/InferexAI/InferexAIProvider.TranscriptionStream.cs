@@ -88,13 +88,12 @@ internal sealed partial class InferexAIProvider : IStreamingTranscriptionProvide
                 {
                     await upload;
                     ct.ThrowIfCancellationRequested();
-                    var usage = Property(safe, "usage");
                     yield return new TranscriptionFinishPart
                     {
                         Text = string.Join(' ', finals.Select(part => part.Text)),
                         Segments = finals.Where(part => part.StartSecond.HasValue && part.EndSecond.HasValue).Select(part =>
                             new TranscriptionSegment { Text = part.Text, StartSecond = part.StartSecond!.Value, EndSecond = part.EndSecond!.Value }).ToArray(),
-                        Usage = usage.ValueKind == JsonValueKind.Object ? usage.EnumerateObject().ToDictionary(p => p.Name, p => p.Value) : null,
+                        Usage = TranscriptionJson.Usage(safe),
                         ProviderMetadata = NativeMediaOptions.Metadata(Id, new { events })
                     };
                     yield break;

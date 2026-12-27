@@ -138,7 +138,7 @@ internal sealed partial class SpekoProvider : INativeAudioSpeechProvider, IStrea
                     {
                         Text = String(frame, "text") ?? throw new JsonException("Missing Speko transcript."), Segments = Segments(frame),
                         ProviderMetadata = NativeMediaOptions.Metadata(Id, new { result = frame, routing }),
-                        Usage = Property(frame, "usage") is { ValueKind: JsonValueKind.Object } usage ? usage.Deserialize<Dictionary<string, JsonElement>>(Json) : null
+                        Usage = TranscriptionJson.Usage(frame)
                     };
                     break;
             }

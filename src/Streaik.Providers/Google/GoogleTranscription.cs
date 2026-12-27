@@ -18,14 +18,26 @@ internal sealed partial class GoogleGeminiProvider
         if (options is not null)
             foreach (var (name, value) in options)
                 if (name is "generation_config" or "service_tier") body[name] = Copy(value);
-        if (!string.IsNullOrWhiteSpace(language))
+        var wordTimings = options?.TryGetValue("timestampGranularities", out var granularities) == true
+            && Array(granularities).Any(value => value.ValueKind == JsonValueKind.String && value.ValueEquals("word"));
+        if (!string.IsNullOrWhiteSpace(language) || wordTimings)
         {
-            if (body["generation_config"] is null) body["generation_config"] = new JsonObject();
+            if (!body.ContainsKey("generation_config")) body["generation_config"] = new JsonObject();
             if (body["generation_config"] is JsonObject generation)
             {
-                if (generation["transcription_config"] is null) generation["transcription_config"] = new JsonObject();
-                if (generation["transcription_config"] is JsonObject config && !config.ContainsKey("language_codes"))
-                    config["language_codes"] = new JsonArray(JsonValue.Create(language));
+                if (!generation.ContainsKey("transcription_config")) generation["transcription_config"] = new JsonObject();
+                if (generation["transcription_config"] is JsonObject config)
+                {
+                    if (!string.IsNullOrWhiteSpace(language) && !config.ContainsKey("language_codes"))
+                        config["language_codes"] = new JsonArray(JsonValue.Create(language));
+                    if (wordTimings)
+                    {
+                        if (!config.ContainsKey("mode")) config["mode"] = new JsonObject { ["type"] = "verbatim" };
+                        if (config["mode"] is JsonObject mode && mode["type"] is JsonValue type
+                            && type.TryGetValue<string>(out var name) && name == "verbatim" && !mode.ContainsKey("timestamp_granularities"))
+                            mode["timestamp_granularities"] = new JsonArray(JsonValue.Create("word"));
+                    }
+                }
             }
         }
         body["model"] = model;
@@ -51,7 +63,8 @@ internal sealed partial class GoogleGeminiProvider
         var cost = BatchTranscriptionCost(model, usage, String(result, "service_tier") ?? (body["service_tier"] as JsonValue)?.ToString());
         NativeUsageObserver?.Invoke(usage, cost, null);
         return new() { Text = text, Language = words.Select(word => String(word, "language_code")).FirstOrDefault(code => code is not null) ?? language,
-            Segments = segments, Response = new() { Timestamp = DateTime.UtcNow, Headers = responseHeaders, Body = result },
+            Segments = segments, Words = segments.Count > 0 ? segments : null, Usage = TranscriptionJson.Usage(result),
+            Response = new() { Timestamp = DateTime.UtcNow, Headers = responseHeaders, Body = result },
             ProviderMetadata = ReportedProviderCost.Attach(native.Count == 0 ? null : new() { ["google"] = JsonSerializer.SerializeToElement(native) }, cost) };
     }
 

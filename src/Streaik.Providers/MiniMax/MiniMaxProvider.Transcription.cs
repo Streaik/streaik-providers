@@ -113,7 +113,7 @@ internal sealed partial class MiniMaxProvider : ITranscriptionProvider, IStreami
             if (Property(frame, "finish").ValueKind != JsonValueKind.True) continue;
             var duration = AsrDuration(safe);
             yield return new TranscriptionFinishPart { Text = text.ToString(), DurationInSeconds = duration, ProviderMetadata = AsrMetadata(safe),
-                Usage = duration is not null ? Metadata("audio_seconds", duration) : null };
+                Usage = TranscriptionJson.Usage(safe) ?? (duration is { } seconds ? JsonSerializer.SerializeToElement(new { audio_seconds = seconds }) : null) };
             yield break;
         }
         throw new JsonException("MiniMax transcription stream ended without a final event.");

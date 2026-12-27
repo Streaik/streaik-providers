@@ -262,7 +262,7 @@ internal sealed partial class GoogleGeminiProvider : IEmbeddingsProvider, IImage
         var text = InteractionText(result);
         var usage = Property(result, "usage");
         NativeUsageObserver?.Invoke(usage, null, null);
-        return new() { Text = text, Language = language,
+        return new() { Text = text, Language = language, Usage = TranscriptionJson.Usage(result),
             Response = new() { Timestamp = DateTime.UtcNow, Headers = responseHeaders, Body = result },
             ProviderMetadata = usage.ValueKind == JsonValueKind.Object ? new() { ["google"] = usage } : null };
     }

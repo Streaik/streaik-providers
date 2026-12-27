@@ -162,8 +162,7 @@ internal sealed class CompatibleTranscriptionEndpoints(IHttpClientFactory client
                         Language = detectedLanguage?.Invoke(part),
                         DurationInSeconds = audioSeconds is null ? null : Number(part, "duration") ?? audioSeconds(response),
                         ProviderMetadata = includeResponseMetadata || billedCost is not null ? Metadata(response, metadata) : null,
-                        Usage = includeResponseMetadata && Property(metadata, "usage") is { ValueKind: JsonValueKind.Object } usage
-                            ? usage.EnumerateObject().ToDictionary(property => property.Name, property => property.Value) : null };
+                        Usage = includeResponseMetadata ? TranscriptionJson.Usage(metadata) : null };
                     yield break;
                 case "error": throw new IOException("Provider transcription stream failed.");
             }

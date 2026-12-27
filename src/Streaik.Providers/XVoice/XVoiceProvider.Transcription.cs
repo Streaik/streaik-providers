@@ -84,7 +84,7 @@ internal sealed partial class XVoiceProvider
                     var text = String(raw, "text") ?? throw new JsonException("Missing xVoice final transcription text.");
                     yield return new TranscriptionFinalPart { Text = text };
                     yield return new TranscriptionFinishPart { Text = text, Language = String(raw, "language"), DurationInSeconds = Duration(raw),
-                        Usage = Property(raw, "usage") is { ValueKind: JsonValueKind.Object } usage ? usage.EnumerateObject().ToDictionary(p => p.Name, p => p.Value) : null,
+                        Usage = TranscriptionJson.Usage(raw),
                         ProviderMetadata = Metadata(Id, raw) };
                     yield break;
                 case "error":

@@ -114,10 +114,8 @@ internal sealed partial class ZenMuxProvider : ITranscriptionProvider, IStreamin
                     yield return new TranscriptionDeltaPart { Delta = delta, ProviderMetadata = Metadata(Id, safe) };
                     break;
                 case "transcript.text.done":
-                    var usage = Property(safe, "usage");
                     yield return new TranscriptionFinishPart { Text = String(safe, "text") ?? text.ToString(), Segments = [], DurationInSeconds = Seconds(safe),
-                        ProviderMetadata = Metadata(Id, safe), Usage = usage.ValueKind == JsonValueKind.Object
-                            ? usage.EnumerateObject().ToDictionary(pair => pair.Name, pair => pair.Value) : null };
+                        ProviderMetadata = Metadata(Id, safe), Usage = TranscriptionJson.Usage(safe) };
                     yield break;
                 case "error": throw new IOException("ZenMux transcription failed.");
             }

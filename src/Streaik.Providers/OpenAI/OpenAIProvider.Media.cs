@@ -100,8 +100,11 @@ public sealed partial class OpenAIProvider
         var nativeSegments = Array(Property(root, "segments")).ToArray();
         var segments = nativeSegments.Select(x => new TranscriptionSegment { Text = String(x, "text") ?? "",
             StartSecond = Number(x, "start") ?? 0, EndSecond = Number(x, "end") ?? 0 });
+        var words = Property(root, "words");
         return new() { Text = String(root, "text") ?? throw new JsonException("Missing transcription text."), Language = String(root, "language"),
             DurationInSeconds = Number(root, "duration") ?? TranscriptionDuration(root), Segments = segments.ToArray(),
+            Words = words.ValueKind == JsonValueKind.Array ? TranscriptionJson.Timings(words, "word").ToArray() : null,
+            Usage = TranscriptionJson.Usage(root),
             Response = new() { Timestamp = DateTime.UtcNow, Headers = NativeHttp.SafeResponseMetadataHeaders(response), Body = root },
             ProviderMetadata = new() { [Id] = root } };
     }
@@ -152,10 +155,9 @@ public sealed partial class OpenAIProvider
             {
                 case "transcript.text.delta": yield return new TranscriptionDeltaPart { Delta = String(part, "delta") ?? throw new JsonException() }; break;
                 case "transcript.text.done":
-                    var usage = Property(part, "usage");
                     yield return new TranscriptionFinishPart { Text = String(part, "text") ?? throw new JsonException(),
                         DurationInSeconds = TranscriptionDuration(part), ProviderMetadata = new() { [Id] = part },
-                        Usage = usage.ValueKind == JsonValueKind.Object ? usage.EnumerateObject().ToDictionary(field => field.Name, field => field.Value) : null };
+                        Usage = TranscriptionJson.Usage(part) };
                     yield break;
                 case "error": throw new IOException("OpenAI transcription stream failed.");
             }
