@@ -1,6 +1,6 @@
 using System.Text.Json;
+using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.DependencyInjection;
-using Streaik.OpenAI.Models;
 using static Streaik.Providers.MediaHttp;
 
 namespace Streaik.Providers.Nodion;
@@ -9,19 +9,24 @@ public static class NodionProviderRegistration
 {
     public static IServiceCollection AddNodion(this IServiceCollection services)
     {
+        services.AddMemoryCache();
         ProviderServiceCollectionExtensions.AddClient(services, NodionProvider.Id, "https://api.nodion.ai/v1/");
         return services.AddProvider<NodionProvider>(NodionProvider.Id);
     }
 }
 
-internal sealed class NodionProvider(IHttpClientFactory clients, IProviderCredentials credentials)
-    : CompatibleChatProvider(clients, credentials, Id), INativeChatOptionsProvider
+internal sealed partial class NodionProvider(IHttpClientFactory clients, IProviderCredentials credentials, IMemoryCache cache)
+    : CompatibleGatewayAudio(clients, credentials, Id, transcriptErrorCode: ErrorCode),
+      IResponsesProvider, IRerankingProvider, IDecisionsProvider, IImageModelRoutingProvider
 {
     internal const string Id = "nodion";
 
-    public bool UsesScopedChatOptions => true;
-    protected override bool AcceptChatOptionEnvelopes => true;
-    protected override string ReadModelType(JsonElement model) => "language";
-    protected override ModelPricing? Pricing(JsonElement model)
-        => ProviderPrices.ReadPair(Property(model, "pricing"), "prompt", "completion");
+    private readonly BearerTextEndpoints text = new(clients, credentials, Id, providerOptionsEnvelope: true,
+        legacyMetadata: true, errorCode: ErrorCode);
+    private readonly NodionDecisions decisions = new(clients, credentials);
+    private readonly IMemoryCache modelCache = cache;
+
+    protected override Func<JsonElement, string?> NativeErrorCode => ErrorCode;
+
+    private static string? ErrorCode(JsonElement body) => String(Property(body, "error"), "code");
 }
