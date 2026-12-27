@@ -96,7 +96,7 @@ internal sealed class JinaProvider(IHttpClientFactory clients, IProviderCredenti
         if (encoding is not null) payload["embedding_type"] = encoding;
 
         using var client = CreateClient(SearchClient);
-        var (root, responseHeaders) = await NativeHttp.PostJsonAsync(client, "embeddings", payload, Bearer(ApiKey()), headers, Json, ct);
+        var (root, responseHeaders) = await NativeHttp.PostJsonAsync(client, EmbeddingEndpoint(request.Model), payload, Bearer(ApiKey()), headers, Json, ct);
         var data = Items(root, "data").Select((item, index) =>
         {
             var vector = Property(item, "embedding");
@@ -240,6 +240,9 @@ internal sealed class JinaProvider(IHttpClientFactory clients, IProviderCredenti
         JsonValueKind.Object => input.EnumerateObject().Any(),
         _ => false
     };
+
+    private static string EmbeddingEndpoint(string model)
+        => model.StartsWith("jina-colbert", StringComparison.OrdinalIgnoreCase) ? "multi-vector" : "embeddings";
 
     private static string NormalizeModelId(string id) => id.StartsWith("jina-ai/", StringComparison.OrdinalIgnoreCase) ? id["jina-ai/".Length..] : id;
     private static string NormalizeModelName(string name) => name.StartsWith("jina-ai/", StringComparison.OrdinalIgnoreCase)
