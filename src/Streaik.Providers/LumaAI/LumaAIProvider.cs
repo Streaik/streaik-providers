@@ -109,9 +109,17 @@ internal sealed class LumaAIProvider(IHttpClientFactory clients, IProviderCreden
             }
             if (State(result) != "completed") throw new IOException("Luma image generation did not complete successfully.");
             var (data, mime) = await DownloadAsync(Output(result, "image"), "image", ImageLimit, token);
-            return new() { Created = DateTimeOffset.UtcNow.ToUnixTimeSeconds(), Data = [new() { B64Json = data }], OutputFormat = mime[6..],
-                AdditionalProperties = new() { ["providerMetadata"] = JsonSerializer.SerializeToElement(Metadata(result), Json),
-                    ["warnings"] = JsonSerializer.SerializeToElement(warnings, Json) } };
+            return new()
+            {
+                Created = DateTimeOffset.UtcNow.ToUnixTimeSeconds(),
+                Data = [new() { B64Json = data }],
+                OutputFormat = mime[6..],
+                AdditionalProperties = new()
+                {
+                    ["providerMetadata"] = JsonSerializer.SerializeToElement(Metadata(result), Json),
+                    ["warnings"] = JsonSerializer.SerializeToElement(warnings, Json)
+                }
+            };
         }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested && deadline.IsCancellationRequested)
         { throw new TimeoutException("Luma image generation timed out."); }
@@ -170,8 +178,13 @@ internal sealed class LumaAIProvider(IHttpClientFactory clients, IProviderCreden
         if (request.InputReferences?.Any() == true) Warn(warnings, "inputReferences");
         using var client = clients.CreateClient(Id);
         var result = await StartAsync(client, body, headers, ct);
-        return new() { Operation = GenerationId(result), Warnings = warnings, ProviderMetadata = Metadata(result),
-            Response = new() { Timestamp = DateTime.UtcNow, ModelId = request.Model } };
+        return new()
+        {
+            Operation = GenerationId(result),
+            Warnings = warnings,
+            ProviderMetadata = Metadata(result),
+            Response = new() { Timestamp = DateTime.UtcNow, ModelId = request.Model }
+        };
     }
 
     public async Task<VideoOperationStatusResult> GetVideoAsync(string operation, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
@@ -186,8 +199,12 @@ internal sealed class LumaAIProvider(IHttpClientFactory clients, IProviderCreden
         if (OutputUrl(result, "video") is null)
             return new VideoOperationErrorResult { Error = "Luma returned no video output.", ProviderMetadata = metadata, Response = response };
         var (data, mime) = await DownloadAsync(Output(result, "video"), "video", VideoLimit, ct);
-        return new VideoOperationCompletedResult { Videos = [new() { Type = "base64", MediaType = mime, Data = data }],
-            ProviderMetadata = metadata, Response = response };
+        return new VideoOperationCompletedResult
+        {
+            Videos = [new() { Type = "base64", MediaType = mime, Data = data }],
+            ProviderMetadata = metadata,
+            Response = response
+        };
     }
 
     private Task<JsonElement> StartAsync(HttpClient client, JsonObject body, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
@@ -248,8 +265,13 @@ internal sealed class LumaAIProvider(IHttpClientFactory clients, IProviderCreden
 
     private static object ImageReference(string? data, string? mime, ref int remaining, bool allowUrl = false)
     {
-        if (allowUrl && Uri.TryCreate(data, UriKind.Absolute, out var url) && url.Scheme is Uri.UriSchemeHttps or Uri.UriSchemeHttp && url.UserInfo.Length == 0)
+        if (allowUrl &&
+     Uri.TryCreate(data, UriKind.Absolute, out var url) &&
+     (url.Scheme == Uri.UriSchemeHttps || url.Scheme == Uri.UriSchemeHttp) &&
+     url.UserInfo.Length == 0)
+        {
             return new { url = url.AbsoluteUri };
+        }
         if (data?.StartsWith("data:", StringComparison.OrdinalIgnoreCase) == true)
         {
             var comma = data.IndexOf(',');
@@ -292,8 +314,13 @@ internal sealed class LumaAIProvider(IHttpClientFactory clients, IProviderCreden
         var mime = response.Content.Headers.ContentType?.MediaType?.ToLowerInvariant();
         if (mime is null or "application/octet-stream") mime = Path.GetExtension(target.AbsolutePath).ToLowerInvariant() switch
         {
-            ".png" => "image/png", ".webp" => "image/webp", ".gif" => "image/gif", ".avif" => "image/avif",
-            ".webm" => "video/webm", ".mov" => "video/quicktime", _ => kind == "video" ? "video/mp4" : "image/jpeg"
+            ".png" => "image/png",
+            ".webp" => "image/webp",
+            ".gif" => "image/gif",
+            ".avif" => "image/avif",
+            ".webm" => "video/webm",
+            ".mov" => "video/quicktime",
+            _ => kind == "video" ? "video/mp4" : "image/jpeg"
         };
         if (!mime.StartsWith(kind + "/", StringComparison.Ordinal) || mime == "image/svg+xml") throw new IOException("Unexpected Luma output content type.");
         if (response.Content.Headers.ContentLength > limit) throw new IOException("Luma output exceeds the inline size limit.");
