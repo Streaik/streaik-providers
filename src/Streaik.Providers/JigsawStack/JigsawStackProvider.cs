@@ -27,7 +27,8 @@ internal sealed class JigsawStackProvider(IHttpClientFactory clients, IProviderC
     [
         ("summary/text", "Text Summary"), ("summary/points", "Bullet Point Summary"),
         ("web/search", "Web Search"), ("web/deep_research", "Deep Research"),
-        ("sentiment", "Sentiment Analysis"), ("prediction", "Time-Series Prediction")
+        ("sentiment", "Sentiment Analysis"), ("prediction", "Time-Series Prediction"),
+        ("classification", "Classification")
     ];
     private static readonly (string Code, string Name)[] Languages =
     [
@@ -171,6 +172,7 @@ internal sealed class JigsawStackProvider(IHttpClientFactory clients, IProviderC
             "web/deep_research" => "web/deep_research",
             "sentiment" => "ai/sentiment",
             "prediction" => "ai/prediction",
+            "classification" => "classification",
             _ when target is { Length: > 0 and <= 35 } && char.IsAsciiLetter(target[0])
                 && target.All(c => char.IsAsciiLetterOrDigit(c) || c == '-') => "ai/translate",
             _ => throw new ProviderRequestException("Unknown JigsawStack operation.", 404)
@@ -205,6 +207,15 @@ internal sealed class JigsawStackProvider(IHttpClientFactory clients, IProviderC
             if (!HasDatasetOption(options))
                 throw new ProviderRequestException("JigsawStack prediction requires a dataset array in provider options.");
         }
+        else if (path == "classification")
+        {
+            if (!HasDatasetOption(options))
+                throw new ProviderRequestException("JigsawStack classification requires a dataset array in provider options.");
+            if (!HasLabelsOption(options))
+                throw new ProviderRequestException("JigsawStack classification requires a labels array in provider options.");
+            if (!HasOption(options, "task") && texts.Length > 0)
+                options["task"] = ToElement(string.Join('\n', texts));
+        }
         else
         {
             options["query"] = ToElement(RequireText(texts));
@@ -224,6 +235,7 @@ internal sealed class JigsawStackProvider(IHttpClientFactory clients, IProviderC
             "ai/translate" => Display(Property(safe, "translated_text")),
             "ai/sentiment" => Display(Property(safe, "sentiment")),
             "ai/prediction" => Display(Property(safe, "prediction"), prefix: "- "),
+            "classification" => Display(Property(safe, "predictions"), prefix: "- "),
             _ => SearchText(safe)
         };
         return (text ?? safe.GetRawText(), safe);
@@ -252,6 +264,9 @@ internal sealed class JigsawStackProvider(IHttpClientFactory clients, IProviderC
 
     private static bool HasDatasetOption(Dictionary<string, JsonElement> options)
         => options.TryGetValue("dataset", out var value) && value.ValueKind == JsonValueKind.Array && value.GetArrayLength() > 0;
+
+    private static bool HasLabelsOption(Dictionary<string, JsonElement> options)
+        => options.TryGetValue("labels", out var value) && value.ValueKind == JsonValueKind.Array && value.GetArrayLength() > 0;
 
     private static string? StringOption(Dictionary<string, JsonElement> options, string name)
         => options.GetValueOrDefault(name) switch
