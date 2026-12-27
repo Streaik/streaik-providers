@@ -52,7 +52,7 @@ internal sealed class JinaProvider(IHttpClientFactory clients, IProviderCredenti
             ct.ThrowIfCancellationRequested();
             if (String(item, "id") is not { Length: > 0 } id) continue;
             var normalized = NormalizeModelId(id);
-            foreach (var type in ModelTypes(normalized))
+            foreach (var type in ModelTypes(normalized, item))
             {
                 if (!seen.Add((normalized, type))) continue;
                 var name = String(item, "name");
@@ -220,7 +220,7 @@ internal sealed class JinaProvider(IHttpClientFactory clients, IProviderCredenti
         _ => null
     };
 
-    private static IEnumerable<string> ModelTypes(string id)
+    private static IEnumerable<string> ModelTypes(string id, JsonElement? item = null)
     {
         if (id.StartsWith("jina-decision", StringComparison.OrdinalIgnoreCase)) return ["decision"];
         if (id.StartsWith("jina-reranker", StringComparison.OrdinalIgnoreCase))
@@ -230,6 +230,17 @@ internal sealed class JinaProvider(IHttpClientFactory clients, IProviderCredenti
         if (id.Contains("embedding", StringComparison.OrdinalIgnoreCase) || id.StartsWith("jina-clip", StringComparison.OrdinalIgnoreCase))
             return ["embedding"];
         if (id is "jina-deepsearch-v1" or "jina-ocr-v1") return ["model"];
+        if (item is { ValueKind: JsonValueKind.Object })
+        {
+            var outputs = Array(Property(item.Value, "output_modalities"))
+                .Where(modality => modality.ValueKind == JsonValueKind.String)
+                .Select(modality => modality.GetString())
+                .Where(modality => !string.IsNullOrWhiteSpace(modality))
+                .Select(modality => modality!.Trim())
+                .ToHashSet(StringComparer.OrdinalIgnoreCase);
+            if (outputs.Contains("embeddings")) return ["embedding"];
+            if (outputs.Contains("text")) return ["model"];
+        }
         return [];
     }
 
