@@ -18,10 +18,11 @@ public static class IONOSProviderRegistration
 }
 
 internal sealed partial class IonosProvider(IHttpClientFactory clients, IProviderCredentials credentials)
-    : CompatibleChatEmbeddingProvider(clients, credentials, Id, ""), IRerankingProvider, IImageModelRoutingProvider, IStreamingImagesProvider
+    : CompatibleChatEmbeddingProvider(clients, credentials, Id, ""), IResponsesProvider, IRerankingProvider, IImageModelRoutingProvider, IStreamingImagesProvider
 {
     internal const string Id = "ionos";
     internal const string DeliveryClient = "ionos-media-delivery";
+    private const string LightOnOcr = "lightonai/LightOnOCR-2-1B";
     private static readonly HashSet<string> RerankFields = new(StringComparer.OrdinalIgnoreCase)
         { "model", "query", "documents", "top_n", "topN", "stream" };
 
@@ -31,13 +32,24 @@ internal sealed partial class IonosProvider(IHttpClientFactory clients, IProvide
         await foreach (var model in base.ListModelsAsync(ct))
         {
             if (!seen.Add(model.Id)) continue;
-            if (model.Type is null or "model" or "") model.Type = InferType(model.Id);
+            if (IsOcrModel(model.Id))
+            {
+                model.Type = "language";
+                if (model.Name == model.Id) model.Name = "LightOnOCR-2-1B";
+                model.Description ??= "Multilingual OCR for document images, with Markdown output. Inline PDFs are rendered to images by the gateway.";
+                model.ContextWindow ??= 16_384;
+            }
+            else if (model.Type is null or "model" or "") model.Type = InferType(model.Id);
             yield return model;
         }
     }
 
     public Task<bool> IsImageModelAsync(string model, CancellationToken ct)
         => Task.FromResult(InferType(model) == "image");
+
+    internal static bool IsOcrModel(string model) => model.Equals(LightOnOcr, StringComparison.OrdinalIgnoreCase);
+    internal static bool SupportsNativeResponses(string model) => !IsOcrModel(model)
+        && !model.Equals("openai/whisper-large-v3", StringComparison.OrdinalIgnoreCase) && InferType(model) == "language";
 
     private static string InferType(string model)
     {
