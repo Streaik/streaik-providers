@@ -1,9 +1,11 @@
 using System.Runtime.CompilerServices;
+using System.Text;
 using System.Text.Json;
 using Microsoft.Extensions.DependencyInjection;
 using Streaik.OpenAI.Models;
 using Streaik.Responses;
 using Streaik.Responses.Streaming;
+using Streaik.Vercel.Models;
 using static Streaik.Providers.MediaHttp;
 
 namespace Streaik.Providers;
@@ -18,11 +20,12 @@ public static class JigsawStackRegistration
 }
 
 internal sealed class JigsawStackProvider(IHttpClientFactory clients, IProviderCredentials credentials)
-    : IModelListingProvider, IResponsesProvider, INativeChatOptionsProvider, IEmbeddingMetadataProvider
+    : IModelListingProvider, IResponsesProvider, INativeChatOptionsProvider, IEmbeddingMetadataProvider, ITranscriptionProvider, IChatAudioRoutingProvider
 {
     internal const string Id = "jigsawstack";
     private const string Translate = "translate/";
     private const string EmbeddingV2 = "embedding-v2";
+    private const string SpeechToText = "speech-to-text";
     private static readonly (string Id, string Name)[] Operations =
     [
         ("summary/text", "Text Summary"), ("summary/points", "Bullet Point Summary"),
@@ -47,13 +50,19 @@ internal sealed class JigsawStackProvider(IHttpClientFactory clients, IProviderC
     { "model", "stream", "text", "query", "type", "target_language" };
     private static readonly HashSet<string> EmbeddingControls = new(StringComparer.OrdinalIgnoreCase)
     { "model", "input", "encoding_format", "dimensions", "user", "text", "url", "file_store_key", "type" };
+    private static readonly HashSet<string> TranscriptionControls = new(StringComparer.OrdinalIgnoreCase)
+    { "model", "file", "audio" };
 
     public IAsyncEnumerable<Model> ListModelsAsync(CancellationToken ct)
         => (string.IsNullOrWhiteSpace(credentials.GetApiKey(Id)) ? Enumerable.Empty<Model>() : Operations.Select(op =>
             new Model { Id = op.Id, Name = op.Name, Type = "language", OwnedBy = "JigsawStack" }).Concat(Languages.Select(language =>
             new Model { Id = Translate + language.Code, Name = "Translate to " + language.Name, Type = "language",
                 OwnedBy = "JigsawStack", Tags = ["translate", language.Code] })).Concat(
-            [new Model { Id = EmbeddingV2, Name = "Embedding v2", Type = "embedding", OwnedBy = "JigsawStack" }])).ToAsyncEnumerable();
+            [new Model { Id = EmbeddingV2, Name = "Embedding v2", Type = "embedding", OwnedBy = "JigsawStack" },
+             new Model { Id = SpeechToText, Name = "Speech to Text", Type = "transcription", OwnedBy = "JigsawStack" }])).ToAsyncEnumerable();
+
+    public bool IsSpeechModel(string model) => false;
+    public bool IsTranscriptionModel(string model) => string.Equals(model, SpeechToText, StringComparison.OrdinalIgnoreCase);
 
     public async Task<ResponseResult> CreateResponseAsync(ResponseRequest request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
     {
@@ -153,6 +162,65 @@ internal sealed class JigsawStackProvider(IHttpClientFactory clients, IProviderC
             Data = data.ToArray(),
             Usage = new() { PromptTokens = promptTokens, TotalTokens = totalTokens }
         }, metadata, responseHeaders);
+    }
+
+    public async Task<TranscriptionResponse> TranscribeAsync(string model, Stream audio, string mediaType, string fileName,
+        string? language, IReadOnlyDictionary<string, JsonElement>? options, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
+    {
+        if (!IsTranscriptionModel(model))
+            throw new ProviderRequestException($"JigsawStack transcription requires model '{SpeechToText}'.");
+
+        var fields = NativeMediaOptions.Read(Id, options, TranscriptionControls);
+        if (!string.IsNullOrWhiteSpace(language) && !HasOption(fields, "language"))
+            fields["language"] = ToElement(language.Trim());
+        if (TryReadBoolean(fields, "stream", out var stream) && stream)
+            throw new ProviderRequestException("JigsawStack streaming transcription is not supported on this endpoint.");
+        if (TryReadString(fields, "webhook_url", out var webhook) && !string.IsNullOrWhiteSpace(webhook))
+            throw new ProviderRequestException("JigsawStack webhook transcription is not supported on this endpoint.");
+
+        var hasUrl = TryReadString(fields, "url", out var url) && !string.IsNullOrWhiteSpace(url);
+        var hasStoreKey = TryReadString(fields, "file_store_key", out var key) && !string.IsNullOrWhiteSpace(key);
+        if (hasUrl && hasStoreKey)
+            throw new ProviderRequestException("JigsawStack transcription accepts either url or file_store_key, not both.");
+
+        using var client = clients.CreateClient(Id);
+        var apiKey = RequiredKey(credentials, Id);
+        JsonElement body;
+        Dictionary<string, string> responseHeaders;
+        if (hasUrl || hasStoreKey)
+        {
+            var (raw, upstream) = await NativeHttp.PostJsonAsync(client, "ai/transcribe", fields, h => h.Add("x-api-key", apiKey), headers, Json, ct);
+            body = raw;
+            responseHeaders = NativeHttp.SafeResponseMetadataHeaders(upstream);
+        }
+        else
+        {
+            using var form = new MultipartFormDataContent();
+            AddFile(form, "file", audio, mediaType, fileName);
+            foreach (var (name, value) in fields.Where(field => field.Value.ValueKind != JsonValueKind.Null))
+                form.Add(new StringContent(FormValue(value), Encoding.UTF8), name);
+            using var requestMessage = new HttpRequestMessage(HttpMethod.Post, "ai/transcribe") { Content = form };
+            requestMessage.Headers.Add("x-api-key", apiKey);
+            NativeHttp.ApplyHeaders(requestMessage, headers);
+            using var response = await NativeHttp.SendAsync(client, requestMessage, ct);
+            body = await NativeHttp.ReadAsync<JsonElement>(response, Json, ct);
+            responseHeaders = NativeHttp.SafeResponseMetadataHeaders(response);
+        }
+
+        var safe = NativeMediaOptions.SafeResult(body, apiKey);
+        if (Property(safe, "success").ValueKind == JsonValueKind.False)
+            throw new ProviderRequestException("JigsawStack transcription request failed.");
+        var text = String(safe, "text") ?? throw new JsonException("JigsawStack did not return transcription text.");
+        var segments = ParseSegments(safe);
+        return new()
+        {
+            Text = text,
+            Language = String(safe, "language_detected") ?? language,
+            DurationInSeconds = segments.Length == 0 ? null : segments.Max(segment => segment.EndSecond),
+            Segments = segments,
+            ProviderMetadata = new() { [Id] = safe },
+            Response = new() { ModelId = model, Body = safe, Headers = responseHeaders, Timestamp = DateTime.UtcNow }
+        };
     }
 
     private async Task<(string Text, JsonElement Raw)> ExecuteAsync(ResponseRequest request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
@@ -299,4 +367,55 @@ internal sealed class JigsawStackProvider(IHttpClientFactory clients, IProviderC
 
     private static int? Int(JsonElement item, string name)
         => Property(item, name) is { ValueKind: JsonValueKind.Number } value && value.TryGetInt32(out var number) ? number : null;
+
+    private static bool TryReadString(Dictionary<string, JsonElement> options, string name, out string? value)
+    {
+        value = null;
+        if (!options.TryGetValue(name, out var item) || item.ValueKind is JsonValueKind.Null or JsonValueKind.Undefined) return false;
+        if (item.ValueKind != JsonValueKind.String)
+            throw new ProviderRequestException($"JigsawStack option '{name}' must be a string.");
+        value = item.GetString();
+        return true;
+    }
+
+    private static bool TryReadBoolean(Dictionary<string, JsonElement> options, string name, out bool value)
+    {
+        value = false;
+        if (!options.TryGetValue(name, out var item) || item.ValueKind is JsonValueKind.Null or JsonValueKind.Undefined) return false;
+        value = item.ValueKind switch
+        {
+            JsonValueKind.True => true,
+            JsonValueKind.False => false,
+            JsonValueKind.String => item.GetString()?.Trim().ToLowerInvariant() switch
+            {
+                "true" or "1" => true,
+                "false" or "0" => false,
+                _ => throw new ProviderRequestException($"JigsawStack option '{name}' must be a boolean.")
+            },
+            JsonValueKind.Number when item.TryGetInt32(out var number) && number is 0 or 1 => number == 1,
+            _ => throw new ProviderRequestException($"JigsawStack option '{name}' must be a boolean.")
+        };
+        return true;
+    }
+
+    private static string FormValue(JsonElement value) => value.ValueKind switch
+    {
+        JsonValueKind.String => value.GetString()!,
+        JsonValueKind.True => "true",
+        JsonValueKind.False => "false",
+        _ => value.GetRawText()
+    };
+
+    private static TranscriptionSegment[] ParseSegments(JsonElement body)
+    {
+        var parts = Array(Property(body, "chunks"));
+        if (!parts.Any()) parts = Array(Property(body, "speakers"));
+        return parts.Select(part =>
+        {
+            var times = Array(Property(part, "timestamp")).ToArray();
+            var start = times.Length > 0 && times[0].ValueKind == JsonValueKind.Number && times[0].TryGetDouble(out var from) ? from : 0;
+            var end = times.Length > 1 && times[1].ValueKind == JsonValueKind.Number && times[1].TryGetDouble(out var to) ? to : start;
+            return new TranscriptionSegment { Text = String(part, "text") ?? "", StartSecond = start, EndSecond = end };
+        }).ToArray();
+    }
 }
