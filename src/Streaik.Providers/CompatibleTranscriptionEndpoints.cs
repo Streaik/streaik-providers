@@ -20,7 +20,8 @@ internal sealed class CompatibleTranscriptionEndpoints(IHttpClientFactory client
     Func<HttpResponseMessage, decimal?>? billedCost = null, Func<HttpResponseMessage, Dictionary<string, string>>? responseHeaders = null,
     Func<HttpResponseMessage, double?>? audioSeconds = null, Func<JsonElement, IEnumerable<JsonElement>>? transcriptSegments = null,
     bool preserveJsonMultipart = false, Func<JsonElement, string?>? errorCode = null, Func<JsonElement, decimal?>? usageCost = null,
-    int? maxMultipartBytes = null, bool extendedAudioFormats = false, Func<JsonElement, double?>? transcriptDuration = null)
+    int? maxMultipartBytes = null, bool extendedAudioFormats = false, Func<JsonElement, double?>? transcriptDuration = null,
+    bool preserveBatchStreamDetails = false)
 {
     private const int MaxAudioBytes = 25 * 1024 * 1024;
     private static readonly HashSet<string> Controls = new(StringComparer.OrdinalIgnoreCase) { "model", "file", "stream" };
@@ -97,9 +98,7 @@ internal sealed class CompatibleTranscriptionEndpoints(IHttpClientFactory client
         var result = new TranscriptionResponse { Text = plain && body.ValueKind == JsonValueKind.String ? body.GetString()! : TranscriptText(body),
             Language = String(body, "language") ?? detectedLanguage?.Invoke(body),
             DurationInSeconds = Number(body, "duration") ?? transcriptDuration?.Invoke(body) ?? audioSeconds?.Invoke(response),
-            Segments = (transcriptSegments?.Invoke(body) ?? Array(Property(body, "segments"))).Select(part => new TranscriptionSegment { Text = String(part, "text") ?? "",
-                StartSecond = Number(part, "start") ?? (acceptPlainText ? Number(part, "start_second") ?? Number(part, "startSecond") : null) ?? 0,
-                EndSecond = Number(part, "end") ?? (acceptPlainText ? Number(part, "end_second") ?? Number(part, "endSecond") : null) ?? 0 }).ToArray(),
+            Segments = ReadSegments(body),
             ProviderMetadata = Metadata(response, metadata) };
         if (includeResponseMetadata)
             result.Response = new() { ModelId = model, Body = metadata, Timestamp = DateTime.UtcNow, Headers = Headers(response) };
@@ -140,16 +139,21 @@ internal sealed class CompatibleTranscriptionEndpoints(IHttpClientFactory client
             Headers = includeResponseMetadata ? Headers(response) : null };
         if (emulate)
         {
-            var plain = acceptSubtitles && IsTextFormat(fields);
+            var plain = acceptSubtitles && IsTextFormat(fields)
+                || preserveBatchStreamDetails && acceptPlainText && response.Content.Headers.ContentType?.MediaType == "text/plain";
             var body = plain ? JsonSerializer.SerializeToElement(await response.Content.ReadAsStringAsync(ct))
                 : await NativeHttp.ReadAsync<JsonElement>(response, Json, ct);
             var text = plain ? body.GetString()! : TranscriptText(body);
             var metadata = SafeMetadata(body);
             if (request.IncludeRawChunks == true) yield return new TranscriptionRawPart { RawValue = metadata };
             if (text.Length > 0) yield return new TranscriptionDeltaPart { Delta = text };
-            yield return new TranscriptionFinishPart { Text = text, ProviderMetadata = NativeMediaOptions.Metadata(id, metadata),
+            yield return new TranscriptionFinishPart { Text = text, ProviderMetadata = preserveBatchStreamDetails
+                    ? Metadata(response, metadata) : NativeMediaOptions.Metadata(id, metadata),
+                Language = preserveBatchStreamDetails ? String(body, "language") ?? detectedLanguage?.Invoke(body) : null,
+                DurationInSeconds = preserveBatchStreamDetails ? Number(body, "duration") ?? transcriptDuration?.Invoke(body) ?? audioSeconds?.Invoke(response) : null,
+                Usage = preserveBatchStreamDetails ? TranscriptionJson.Usage(metadata) : null,
                 // Preserve segments: null on the wire when segment extraction is not configured.
-                Segments = prepareFields is null ? null! : Array(Property(body, "segments")).Select(part => new TranscriptionSegment
+                Segments = preserveBatchStreamDetails ? ReadSegments(body) : prepareFields is null ? null! : Array(Property(body, "segments")).Select(part => new TranscriptionSegment
                 { Text = String(part, "text") ?? "", StartSecond = Number(part, "start") ?? 0, EndSecond = Number(part, "end") ?? 0 }).ToArray() };
             yield break;
         }
@@ -277,6 +281,15 @@ internal sealed class CompatibleTranscriptionEndpoints(IHttpClientFactory client
         ?? (Property(body, "segments").ValueKind == JsonValueKind.Array
             ? string.Join(" ", Array(Property(body, "segments")).Select(part => String(part, "text")).Where(text => !string.IsNullOrWhiteSpace(text)))
             : throw new JsonException("Missing transcription text."));
+
+    private TranscriptionSegment[] ReadSegments(JsonElement body)
+        => (transcriptSegments?.Invoke(body) ?? Array(Property(body, "segments"))).Select(part =>
+        {
+            var start = Number(part, "start") ?? (acceptPlainText ? Number(part, "start_second") ?? Number(part, "startSecond") : null) ?? 0;
+            var end = Number(part, "end") ?? (acceptPlainText ? Number(part, "end_second") ?? Number(part, "endSecond") : null) ?? 0;
+            return new TranscriptionSegment { Text = String(part, "text") ?? "", StartSecond = start,
+                EndSecond = preserveBatchStreamDetails ? Math.Max(start, end) : end };
+        }).ToArray();
 
     private static TranscriptionResponse ReadSubRip(string body)
     {
