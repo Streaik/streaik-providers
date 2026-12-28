@@ -55,14 +55,17 @@ public sealed partial class AnthropicProvider(IHttpClientFactory clients, IProvi
         var key = credentials.GetApiKey(Id);
         if (string.IsNullOrWhiteSpace(key)) yield break;
         using var client = clients.CreateClient(Id);
-        var path = "v1/models?limit=1000";
+        const string activeModels = "v1/models?limit=1000&lifecycle%5B%5D=active";
+        var path = activeModels;
         var cursors = new HashSet<string>(StringComparer.Ordinal);
         while (true)
         {
-            var page = await NativeHttp.GetAsync<ModelPage>(client, path, h => Authenticate(h, key, "2023-06-01"), ct, ProviderModelJson.Options);
+            var page = await NativeHttp.GetAsync<ModelPage>(client, path, h => Authenticate(h, key, "2026-10-21"), ct, ProviderModelJson.Options);
             foreach (var item in page.Data)
             {
+                if (MediaHttp.String(item, "lifecycle") is { } lifecycle && lifecycle != "active") continue;
                 if (item.Deserialize<Model>(ProviderModelJson.Options) is not { } model) continue;
+                if (MediaHttp.String(item, "display_name") is { } name && !string.IsNullOrWhiteSpace(name)) model.Name = name;
                 model.Created ??= ProviderModelJson.ReadCreated(item);
                 yield return model;
             }
@@ -70,7 +73,7 @@ public sealed partial class AnthropicProvider(IHttpClientFactory clients, IProvi
             if (!page.HasMore) break;
             if (page.LastId is not { Length: > 0 } cursor || !cursors.Add(cursor))
                 throw new HttpRequestException("Invalid Anthropic model list cursor.");
-            path = $"v1/models?limit=1000&after_id={Uri.EscapeDataString(cursor)}";
+            path = $"{activeModels}&after_id={Uri.EscapeDataString(cursor)}";
         }
 
         IReadOnlyList<Model> agents;

@@ -17,6 +17,13 @@ internal sealed partial class CohereProvider : IEmbeddingMetadataProvider, IRera
     private static bool IsTranscriptionModel(string model) => model.Contains("transcrib", StringComparison.OrdinalIgnoreCase)
         || model.Contains("transcription", StringComparison.OrdinalIgnoreCase) || model.Contains("speech-to-text", StringComparison.OrdinalIgnoreCase);
 
+    internal static bool SupportsModernTranscription(string model)
+    {
+        const string prefix = "cohere-transcribe-";
+        return model.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)
+            && Version.TryParse(model[prefix.Length..].Split('-', 2)[0], out var version) && version.Major >= 2;
+    }
+
     public async Task<OpenAIEmbeddingResponse> EmbedAsync(OpenAIEmbeddingRequest request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
         => (await EmbedWithMetadataAsync(request, headers, ct)).Result;
 
@@ -139,13 +146,22 @@ internal sealed partial class CohereProvider : IEmbeddingMetadataProvider, IRera
     {
         if (string.IsNullOrWhiteSpace(language) && options?.TryGetValue("language", out var lang) == true && lang.ValueKind == JsonValueKind.String)
             language = lang.GetString();
-        if (string.IsNullOrWhiteSpace(language)) throw new ProviderRequestException("Cohere transcription requires a language.");
+        if (string.IsNullOrWhiteSpace(language))
+        {
+            if (!SupportsModernTranscription(model)) throw new ProviderRequestException("Cohere transcription requires a language for this model.");
+            language = "auto";
+        }
+        else language = language.Trim();
         using var client = Client();
         using var form = new MultipartFormDataContent();
-        var fields = CopyOptions(options, "model", "file", "language", "response_format", "stream");
+        var fields = CopyOptions(options, "model", "file", "language", "stream", "timestamp_granularities", "timestamp_granularities[]");
+        var granularities = new[] { "timestamp_granularities", "timestamp_granularities[]" }
+            .SelectMany(name => ReadGranularities(options?.GetValueOrDefault(name) ?? default)).Distinct(StringComparer.Ordinal).ToArray();
+        if (granularities.Length > 0) fields["response_format"] ??= JsonValue.Create("verbose_json");
         fields["model"] = model;
         fields["language"] = language;
         AddFields(form, fields);
+        foreach (var granularity in granularities) form.Add(new StringContent(granularity), "timestamp_granularities[]");
         AddFile(form, "file", audio, mediaType, fileName);
         using var request = new HttpRequestMessage(HttpMethod.Post, "v2/audio/transcriptions") { Content = form };
         Auth()(request.Headers);
@@ -156,7 +172,9 @@ internal sealed partial class CohereProvider : IEmbeddingMetadataProvider, IRera
         return new()
         {
             Text = text,
-            Language = String(raw, "language") ?? language,
+            Language = String(raw, "language") ?? (language == "auto" ? null : language),
+            DurationInSeconds = HttpFileTranscription.Number(raw, "duration"),
+            Words = Property(raw, "words").ValueKind == JsonValueKind.Array ? HttpFileTranscription.Timings(raw, "words", "word").ToArray() : null,
             ProviderMetadata = Scoped(raw),
             Response = new()
             {
@@ -169,13 +187,22 @@ internal sealed partial class CohereProvider : IEmbeddingMetadataProvider, IRera
         };
     }
 
+    private static IEnumerable<string> ReadGranularities(JsonElement value) => value.ValueKind switch
+    {
+        JsonValueKind.Array => Array(value).Where(item => item.ValueKind == JsonValueKind.String).Select(item => item.GetString()!),
+        JsonValueKind.String when value.GetString() is { Length: > 0 } granularity => [granularity],
+        _ => []
+    };
+
     public async Task<HttpResponseMessage> TranscribeNativeAsync(string model, IFormCollection request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
     {
         var format = request["response_format"].ToString().Trim().ToLowerInvariant();
         if (format is not ("" or "json" or "text" or "verbose_json")) throw new ProviderRequestException("Unsupported Cohere transcription response format.");
         var file = request.Files.GetFile("file") ?? throw new ProviderRequestException("An audio file is required.");
         var options = request.Where(p => p.Key is not ("model" or "file" or "language" or "response_format" or "stream"))
-            .ToDictionary(p => p.Key, p => JsonSerializer.SerializeToElement(p.Value.ToString()), StringComparer.Ordinal);
+            .ToDictionary(p => p.Key, p => p.Key is "timestamp_granularities" or "timestamp_granularities[]"
+                ? JsonSerializer.SerializeToElement(p.Value.ToArray()) : JsonSerializer.SerializeToElement(p.Value.ToString()), StringComparer.Ordinal);
+        if (format is "json" or "verbose_json") options["response_format"] = JsonSerializer.SerializeToElement(format);
         await using var audio = file.OpenReadStream();
         var result = await TranscribeAsync(model, audio, file.ContentType, file.FileName, request["language"], options, headers, ct);
         if (request["stream"] == "true")
@@ -186,19 +213,8 @@ internal sealed partial class CohereProvider : IEmbeddingMetadataProvider, IRera
             Frame(new OpenAITranscriptionTextDone { Text = result.Text });
             return new() { Content = new StringContent(sse.ToString(), Encoding.UTF8, "text/event-stream") };
         }
-        HttpContent content = format switch
-        {
-            "text" => new StringContent(result.Text, Encoding.UTF8, "text/plain"),
-            "verbose_json" => JsonContent.Create(new OpenAITranscriptionVerboseResponse
-            {
-                Text = result.Text,
-                Language = result.Language!,
-                Duration = result.DurationInSeconds ?? 0,
-                Segments = [],
-                Words = []
-            }, options: Json),
-            _ => JsonContent.Create(new OpenAITranscriptionResponse { Text = result.Text }, options: Json)
-        };
+        HttpContent content = format == "text" ? new StringContent(result.Text, Encoding.UTF8, "text/plain")
+            : JsonContent.Create(result.Response.Body, options: Json);
         return new() { Content = content };
     }
 
