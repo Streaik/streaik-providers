@@ -30,7 +30,8 @@ internal sealed class JigsawStackProvider(IHttpClientFactory clients, IProviderC
     [
         ("summary/text", "Text Summary"), ("summary/points", "Bullet Point Summary"),
         ("web/search", "Web Search"), ("web/deep_research", "Deep Research"),
-        ("sentiment", "Sentiment Analysis"), ("prediction", "Time-Series Prediction")
+        ("sentiment", "Sentiment Analysis"), ("prediction", "Time-Series Prediction"),
+        ("text-to-sql", "Text to SQL")
     ];
     private static readonly (string Code, string Name)[] Languages =
     [
@@ -47,7 +48,7 @@ internal sealed class JigsawStackProvider(IHttpClientFactory clients, IProviderC
         ("zh", "Chinese"), ("zu", "Zulu")
     ];
     private static readonly HashSet<string> Controls = new(StringComparer.OrdinalIgnoreCase)
-    { "model", "stream", "text", "query", "type", "target_language" };
+    { "model", "stream", "text", "query", "type", "target_language", "prompt", "sql_schema", "database", "file_store_key" };
     private static readonly HashSet<string> EmbeddingControls = new(StringComparer.OrdinalIgnoreCase)
     { "model", "input", "encoding_format", "dimensions", "user", "text", "url", "file_store_key", "type" };
     private static readonly HashSet<string> TranscriptionControls = new(StringComparer.OrdinalIgnoreCase)
@@ -239,6 +240,7 @@ internal sealed class JigsawStackProvider(IHttpClientFactory clients, IProviderC
             "web/deep_research" => "web/deep_research",
             "sentiment" => "ai/sentiment",
             "prediction" => "ai/prediction",
+            "text-to-sql" => "ai/sql",
             _ when target is { Length: > 0 and <= 35 } && char.IsAsciiLetter(target[0])
                 && target.All(c => char.IsAsciiLetterOrDigit(c) || c == '-') => "ai/translate",
             _ => throw new ProviderRequestException("Unknown JigsawStack operation.", 404)
@@ -273,6 +275,15 @@ internal sealed class JigsawStackProvider(IHttpClientFactory clients, IProviderC
             if (!HasDatasetOption(options))
                 throw new ProviderRequestException("JigsawStack prediction requires a dataset array in provider options.");
         }
+        else if (path == "ai/sql")
+        {
+            var prompt = StringOption(options, "prompt");
+            if (prompt is null) options["prompt"] = ToElement(RequireText(texts));
+            else if (texts.Length > 0)
+                throw new ProviderRequestException("JigsawStack text-to-sql accepts either input text or provider options prompt, not both.");
+            if (StringOption(options, "sql_schema") is not null && StringOption(options, "file_store_key") is not null)
+                throw new ProviderRequestException("JigsawStack text-to-sql accepts either sql_schema or file_store_key, not both.");
+        }
         else
         {
             options["query"] = ToElement(RequireText(texts));
@@ -292,6 +303,7 @@ internal sealed class JigsawStackProvider(IHttpClientFactory clients, IProviderC
             "ai/translate" => Display(Property(safe, "translated_text")),
             "ai/sentiment" => Display(Property(safe, "sentiment")),
             "ai/prediction" => Display(Property(safe, "prediction"), prefix: "- "),
+            "ai/sql" => Display(Property(safe, "sql")),
             _ => SearchText(safe)
         };
         return (text ?? safe.GetRawText(), safe);
