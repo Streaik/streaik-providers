@@ -12,11 +12,12 @@ public static class JassieAIRegistration
     public static IServiceCollection AddJassieAI(this IServiceCollection services)
     {
         ProviderServiceCollectionExtensions.AddClient(services, JassieAIProvider.Id, "https://api.jassie.ai/v1/");
+        PublicMediaDelivery.AddClient(services, JassieAIProvider.Assets);
         return services.AddProvider<JassieAIProvider>(JassieAIProvider.Id);
     }
 }
 
-internal sealed class JassieAIProvider(IHttpClientFactory clients, IProviderCredentials credentials)
+internal sealed partial class JassieAIProvider(IHttpClientFactory clients, IProviderCredentials credentials)
     : IChatCompletionsProvider, IModelListingProvider, INativeChatOptionsProvider
 {
     internal const string Id = "jassieai";
@@ -31,9 +32,12 @@ internal sealed class JassieAIProvider(IHttpClientFactory clients, IProviderCred
 
     public async Task<ChatCompletion> CompleteChatAsync(ChatCompletionOptions request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
     {
-        var (path, payload) = BuildRequest(request, stream: false);
         var key = RequiredKey(credentials, Id);
         using var client = clients.CreateClient(Id);
+        if (UseCodeChat(request))
+            return await NativeHttp.PostAsync<Dictionary<string, JsonElement>, ChatCompletion>(client, "chat/completions",
+                CodeChatPayload(request, false), NativeHttp.Bearer(key), headers, Json, ct);
+        var (path, payload) = BuildRequest(request, stream: false);
         using var response = await SendAsync(client, path, payload, key, headers, stream: false, ct);
         var body = SafeEvent(await NativeHttp.ReadAsync<JsonElement>(response, Json, ct), key);
         var content = String(body, "content");
@@ -55,9 +59,15 @@ internal sealed class JassieAIProvider(IHttpClientFactory clients, IProviderCred
     public async IAsyncEnumerable<ChatCompletionUpdate> StreamChatAsync(ChatCompletionOptions request,
         IReadOnlyDictionary<string, string> headers, [EnumeratorCancellation] CancellationToken ct)
     {
-        var (path, payload) = BuildRequest(request, stream: true);
         var key = RequiredKey(credentials, Id);
         using var client = clients.CreateClient(Id);
+        if (UseCodeChat(request))
+        {
+            await foreach (var update in NativeHttp.StreamAsync<Dictionary<string, JsonElement>, ChatCompletionUpdate>(client, "chat/completions",
+                CodeChatPayload(request, true), NativeHttp.Bearer(key), headers, Json, _ => false, ct)) yield return update;
+            yield break;
+        }
+        var (path, payload) = BuildRequest(request, stream: true);
         using var response = await SendAsync(client, path, payload, key, headers, stream: true, ct);
         await using var stream = await response.Content.ReadAsStreamAsync(ct);
         using var reader = new StreamReader(stream);
@@ -96,11 +106,22 @@ internal sealed class JassieAIProvider(IHttpClientFactory clients, IProviderCred
         };
     }
 
+    private static bool UseCodeChat(ChatCompletionOptions request) => request.Model == "jassie-code"
+        && (request.Tools?.Any() == true || request.Functions?.Any() == true
+            || request.Messages?.Any(message => message.Role is "tool" or "function" || message.ToolCalls?.Any() == true) == true);
+
+    private static Dictionary<string, JsonElement> CodeChatPayload(ChatCompletionOptions request, bool stream)
+    {
+        var payload = NativeOptionsPayload.Build(request, Id, Json, stream, mediaOptions: true);
+        payload.Remove("store");
+        return payload;
+    }
+
     private static (string Path, Dictionary<string, JsonElement> Payload) BuildRequest(ChatCompletionOptions request, bool stream)
     {
         if (request.Tools?.Any() == true || request.Functions?.Any() == true)
             throw new ProviderRequestException("JassieAI does not support function tools.", 422);
-        if (request.Model is "jassie-pixel" or "jassie-pixel-x" or "jassie-vibe" or "jassie-motion" or "jassie-cinema-4k" or "jassie-beat")
+        if (IsImageModel(request.Model) || request.Model is "jassie-premiere" or "jassie-cinema" or Beat)
             throw new ProviderRequestException("This JassieAI model is not supported by the text endpoints.", 422);
 
         var payload = NativeMediaOptions.Read(Id, request.AdditionalProperties, Controls);
@@ -109,11 +130,6 @@ internal sealed class JassieAIProvider(IHttpClientFactory clients, IProviderCred
         var messages = request.Messages?.Select(Message).ToArray() ?? [];
         if (messages.Length == 0) throw new ProviderRequestException("JassieAI requires at least one message.");
         var model = request.Model;
-        if (model.Equals("jassie-web", StringComparison.OrdinalIgnoreCase))
-        {
-            model = "jassie-pulse";
-            NativeMediaOptions.Set(payload, "web", "auto");
-        }
         if (request.Temperature is { } temperature) NativeMediaOptions.Set(payload, "temperature", temperature);
         if ((request.MaxCompletionTokens ?? request.MaxTokens) is { } tokens) NativeMediaOptions.Set(payload, "maxTokens", tokens);
         if (images.Count > 0) NativeMediaOptions.Set<object>(payload, "image", images.Count == 1 ? images[0] : images);
