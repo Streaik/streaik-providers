@@ -34,14 +34,14 @@ internal sealed class TelnyxProvider(IHttpClientFactory clients, IProviderCreden
     private static readonly string[] DecisionModels = ["decision-flash", "decision-pro"];
     private static readonly HashSet<string> SpeechControls = new(StringComparer.OrdinalIgnoreCase)
     {
-        "model", "input", "text", "voice", "output_type", "response_format", "stream_format", "stream", "speed", "instructions"
+        "model", "input", "text", "output_type", "response_format", "stream_format", "stream", "speed", "instructions"
     };
 
     private readonly BearerTextEndpoints text = new(clients, credentials, Id, prefix: "ai/", responsesPath: "openai/responses",
         messagesPath: "anthropic/v1/messages", defaultAnthropicVersion: "2023-06-01", providerOptionsEnvelope: true, legacyMetadata: true);
     private readonly CompatibleTranscriptionEndpoints transcription = new(clients, credentials, Id, path: "ai/audio/transcriptions",
         includeResponseMetadata: true, batchResponseFormat: null, acceptPlainText: true, acceptSubtitles: true,
-        sanitizeResponseMetadata: true, legacyMetadata: true, preserveJsonMultipart: true);
+        sanitizeResponseMetadata: true, legacyMetadata: true, preserveJsonMultipart: true, prepareFields: PrepareTranscription);
 
     public bool UsesScopedChatOptions => true;
     protected override Dictionary<string, JsonElement> ChatPayload(ChatCompletionOptions request, bool stream)
@@ -111,6 +111,16 @@ internal sealed class TelnyxProvider(IHttpClientFactory clients, IProviderCreden
         IReadOnlyDictionary<string, string> headers, CancellationToken ct)
         => transcription.NativeAsync(model, request, headers, ct, emulateStreaming: true, bracketArrays: true);
 
+    private static void PrepareTranscription(Dictionary<string, JsonElement> fields)
+    {
+        if (fields.Remove("timestamp_granularities", out var granularity) && granularity.ValueKind == JsonValueKind.String)
+            fields.TryAdd("timestamp_granularities[]", granularity);
+        else if (granularity.ValueKind != JsonValueKind.Undefined) fields.TryAdd("timestamp_granularities", granularity);
+        if (new[] { "timestamp_granularities", "timestamp_granularities[]" }.Any(name => fields.GetValueOrDefault(name) switch
+            { { ValueKind: JsonValueKind.Array } array => array.GetArrayLength() > 0, { ValueKind: JsonValueKind.String } text => !string.IsNullOrWhiteSpace(text.GetString()), _ => false }))
+            NativeMediaOptions.Set(fields, "response_format", "verbose_json");
+    }
+
     public Task<HttpResponseMessage> SpeakStreamingAsync(AudioSpeechRequest request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
         => SpeakAsync(request, headers, ct);
 
@@ -120,9 +130,8 @@ internal sealed class TelnyxProvider(IHttpClientFactory clients, IProviderCreden
             throw new ProviderRequestException("Telnyx requires text and a text-to-speech model.");
         var key = ApiKey();
         var payload = NativeMediaOptions.Read(Id, request.AdditionalProperties, SpeechControls, legacyMetadata: true);
-        var nativeVoice = NativeMediaOptions.Read(Id, request.AdditionalProperties, new HashSet<string>(), legacyMetadata: true).GetValueOrDefault("voice");
         var voice = request.Model.StartsWith(Speech + "/", StringComparison.OrdinalIgnoreCase) ? request.Model[(Speech.Length + 1)..].Trim()
-            : request.Voice?.Trim() ?? (nativeVoice.ValueKind == JsonValueKind.String ? nativeVoice.GetString() : null);
+            : request.Voice?.Trim() ?? NativeMediaOptions.StringOption(payload, "voice")?.Trim();
         if (string.IsNullOrWhiteSpace(voice)) throw new ProviderRequestException("Telnyx requires a voice in the request or model ID.");
         NativeMediaOptions.Set(payload, "text", request.Input);
         NativeMediaOptions.Set(payload, "voice", voice);

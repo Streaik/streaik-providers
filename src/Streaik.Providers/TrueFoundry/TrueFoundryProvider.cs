@@ -26,14 +26,14 @@ internal sealed partial class TrueFoundryProvider(IHttpClientFactory clients, IP
     private static readonly HashSet<string> RerankControls = new(StringComparer.OrdinalIgnoreCase) { "model", "query", "documents", "top_n" };
     private static readonly HashSet<string> SpeechOptions = new(StringComparer.Ordinal) { "voice", "speed", "response_format", "instructions" };
 
-    protected override string ReadModelType(JsonElement row)
+    protected override string? ReadModelType(JsonElement row)
     {
         var type = String(row, "type") ?? String(row, "model_type");
         return type?.ToLowerInvariant() switch
         {
             "embeddings" => "embedding", "rerank" or "reranker" => "reranking", "tts" or "text-to-speech" => "speech",
             "stt" or "asr" or "speech-to-text" => "transcription", "image_generation" or "text-to-image" => "image",
-            null or "model" or "chat" or "text" => "language", _ => type
+            "chat" or "text" => "language", _ => type
         };
     }
 
