@@ -10,43 +10,58 @@ namespace Streaik.Providers.Decisions;
 internal static class KeyedDecisions
 {
     internal static async Task<DecisionResponse> SendAsync(HttpClient client, string provider, string key,
-        DecisionRequest request, IReadOnlyDictionary<string, string> headers, CancellationToken ct, bool jev = false, bool greenPT = false, bool decisionNode = false)
+        DecisionRequest request, IReadOnlyDictionary<string, string> headers, CancellationToken ct, bool jev = false, bool greenPT = false,
+        bool decisionNode = false, bool telnyx = false)
     {
         DecisionRequests.Validate(request, requiresInstructions: !decisionNode);
-        if (!decisionNode && request.Questions.Count > (greenPT ? 32 : jev ? 64 : 400)) throw new ProviderRequestException("Too many decision questions.");
+        if (!decisionNode && request.Questions.Count > (greenPT ? 32 : jev || telnyx ? 64 : 400)) throw new ProviderRequestException("Too many decision questions.");
+        var model = telnyx ? TelnyxModel(request.Model) : request.Model;
+        var scoredSystemOne = greenPT || telnyx;
         var state = DecisionRequests.State(request);
         if (state.ValueKind is JsonValueKind.Null or JsonValueKind.Undefined) throw new ProviderRequestException("Decision state cannot be null.");
+        if (telnyx && ContainsDecisionMedia(state)) throw new ProviderRequestException("Telnyx Decisions supports text-only inputs.");
         if (decisionNode && request.State is not [DecisionJsonPart]) state = SystemOneState(state);
         var questions = new Dictionary<string, object>();
         foreach (var (id, question) in request.Questions)
         {
             if ((jev || greenPT) && (id.Length > 128 || id == "__proto__")) throw new ProviderRequestException("Invalid decision question ID.");
             var instructions = question.Instructions?.Value;
-            if (!jev && !greenPT && !decisionNode && instructions?.ValueKind != JsonValueKind.String) throw new ProviderRequestException("Keln decision instructions must be text.");
+            if (!jev && !scoredSystemOne && !decisionNode && instructions?.ValueKind != JsonValueKind.String) throw new ProviderRequestException("Keln decision instructions must be text.");
+            if (telnyx && instructions is { } instruction && ContainsDecisionMedia(instruction))
+                throw new ProviderRequestException("Telnyx Decisions supports text-only instructions.");
             var item = new Dictionary<string, object?> { ["type"] = Type(question) };
             if (!decisionNode || instructions is not null)
-                item["instructions"] = greenPT || decisionNode ? instructions : Render(question.Instructions);
+                item["instructions"] = scoredSystemOne || decisionNode ? instructions : Render(question.Instructions);
             switch (question)
             {
                 case DecisionBooleanQuestion { Criteria: { } criteria }:
-                    item["criteria"] = jev ? new Dictionary<string, string?> { ["true"] = Render(criteria.True), ["false"] = Render(criteria.False) } : criteria;
+                    if (telnyx)
+                    {
+                        var descriptions = new Dictionary<string, string>();
+                        if (criteria.True is { } yes) descriptions["true"] = TextCriterion(yes);
+                        if (criteria.False is { } no) descriptions["false"] = TextCriterion(no);
+                        item["criteria"] = descriptions;
+                    }
+                    else item["criteria"] = jev ? new Dictionary<string, string?> { ["true"] = Render(criteria.True), ["false"] = Render(criteria.False) } : criteria;
                     break;
                 case DecisionChoiceQuestion choice:
                     if (greenPT && choice.Criteria.Count > 255) throw new ProviderRequestException("GreenPT supports at most 255 choice keys.");
-                    if (jev && (choice.Criteria.Count > 64 || choice.Criteria.Keys.Any(string.IsNullOrWhiteSpace)))
-                        throw new ProviderRequestException("JEV supports at most 64 nonempty choice keys.");
-                    item["criteria"] = jev ? choice.Criteria.ToDictionary(x => x.Key, x => Render(x.Value)) : choice.Criteria;
+                    if ((jev || telnyx) && (choice.Criteria.Count > 64 || choice.Criteria.Keys.Any(string.IsNullOrWhiteSpace)))
+                        throw new ProviderRequestException("This provider supports at most 64 nonempty choice keys.");
+                    item["criteria"] = telnyx ? choice.Criteria.ToDictionary(x => x.Key, x => x.Value is { } value ? TextCriterion(value) : null)
+                        : jev ? choice.Criteria.ToDictionary(x => x.Key, x => Render(x.Value)) : choice.Criteria;
                     break;
                 case DecisionScoreQuestion score:
                     if (greenPT && score.Criteria.Count() > 10) throw new ProviderRequestException("GreenPT supports at most 10 score levels.");
                     if (jev && (score.Criteria.Count() > 64 || score.Criteria.Any(x => x is null)))
                         throw new ProviderRequestException("JEV supports at most 64 non-null score levels.");
-                    item["criteria"] = jev ? score.Criteria.Select(Render).ToArray() : score.Criteria;
+                    if (telnyx && score.Criteria.Count() > 64) throw new ProviderRequestException("Telnyx supports at most 64 score levels.");
+                    item["criteria"] = telnyx ? score.Criteria.Select(TextCriterion).ToArray() : jev ? score.Criteria.Select(Render).ToArray() : score.Criteria;
                     break;
             }
             questions.Add(id, item);
         }
-        var payload = new Dictionary<string, object> { ["model"] = request.Model, ["state"] = state, ["questions"] = questions };
+        var payload = new Dictionary<string, object> { ["model"] = model, ["state"] = state, ["questions"] = questions };
         foreach (var option in DecisionRequests.Options(request, provider))
         {
             if (!(decisionNode && option.Name is "assets" or "images")
@@ -58,18 +73,22 @@ internal static class KeyedDecisions
         }
         var wire = JsonSerializer.SerializeToElement(payload, DecisionRequests.Json);
         if (jev) ValidateSize(wire);
-        var (body, upstream) = await NativeHttp.PostJsonAsync(client, decisionNode ? "v1/systemone" : greenPT ? "systemone" : "v1/decisions",
+        var (body, upstream) = await NativeHttp.PostJsonAsync(client, telnyx ? "ai/typesafe/v1/systemone" : decisionNode ? "v1/systemone" : greenPT ? "systemone" : "v1/decisions",
             wire, NativeHttp.Bearer(key), headers, DecisionRequests.Json, ct, decisionNode ? DecisionNodeError : null,
             decisionNode ? DecisionNodeErrorCode : null);
         body = NativeMediaOptions.SafeResult(body, key);
-        if (greenPT && String(body, "model") != request.Model) throw new JsonException("Decision response model mismatch.");
+        if (scoredSystemOne && String(body, "model") != model) throw new JsonException("Decision response model mismatch.");
         var native = Property(body, "answers");
-        if (native.ValueKind != JsonValueKind.Object || native.EnumerateObject().Count() != questions.Count)
+        if (native.ValueKind != JsonValueKind.Object || native.EnumerateObject().Count() != questions.Count
+            || telnyx && native.EnumerateObject().Select(field => field.Name).Distinct(StringComparer.Ordinal).Count() != questions.Count)
             throw new JsonException("The decision response must answer each question exactly once.");
-        var answers = request.Questions.ToDictionary(x => x.Key, x => ReadAnswer(x.Value, Property(native, x.Key), jev, greenPT, decisionNode), StringComparer.Ordinal);
+        var answers = request.Questions.ToDictionary(x => x.Key, x => ReadAnswer(x.Value, Property(native, x.Key), jev, scoredSystemOne, decisionNode, telnyx), StringComparer.Ordinal);
         var usage = Property(body, "usage");
         var output = jev && Property(usage, "output_tokens").ValueKind == JsonValueKind.Undefined ? 0 : Integer(usage, "output_tokens");
         var responseHeaders = NativeHttp.SafeResponseMetadataHeaders(upstream);
+        if (telnyx)
+            foreach (var header in responseHeaders.Where(field => field.Value?.Contains(key, StringComparison.Ordinal) == true).ToArray())
+                responseHeaders.Remove(header.Key);
         if (decisionNode)
             foreach (var (name, value) in upstream)
                 if (name.ToLowerInvariant() is "x-decisionnode-request-id" or "x-decisionnode-model" or "x-decisionnode-latency-ms"
@@ -95,7 +114,7 @@ internal static class KeyedDecisions
             throw new ProviderRequestException("SurplusIntelligence decisions are limited to 10 MB.", 413);
     }
 
-    private static DecisionAnswer ReadAnswer(DecisionQuestion question, JsonElement body, bool jev, bool greenPT, bool decisionNode)
+    private static DecisionAnswer ReadAnswer(DecisionQuestion question, JsonElement body, bool jev, bool greenPT, bool decisionNode, bool telnyx)
     {
         var type = String(body, "type");
         if (jev && type == "refusal") return new DecisionRefusalAnswer();
@@ -118,7 +137,8 @@ internal static class KeyedDecisions
                 {
                     _ = Probability(Property(body, "confidence"));
                     var legend = Property(body, "legend");
-                    if (legend.ValueKind != JsonValueKind.Object || legend.EnumerateObject().Count() != keys.Length || keys.Any(key => !legend.TryGetProperty(key, out _)))
+                    if (legend.ValueKind != JsonValueKind.Object || legend.EnumerateObject().Count() != keys.Length
+                        || keys.Any(key => !legend.TryGetProperty(key, out var label) || telnyx && label.ValueKind != JsonValueKind.String))
                         throw new JsonException("Invalid System One decision score legend.");
                 }
                 var levels = ReadDistribution(probabilities, keys, jev || greenPT || decisionNode);
@@ -141,19 +161,40 @@ internal static class KeyedDecisions
     private static string? Render(DecisionInput? input) => input is null ? null : input.Value.ValueKind == JsonValueKind.String
         ? input.Value.GetString() : input.Value.GetRawText();
 
+    private static string TelnyxModel(string model) => model.ToLowerInvariant() switch
+    {
+        "decision-flash" or "telnyx/decision-flash" => "telnyx/decision-flash",
+        "decision-pro" or "telnyx/decision-pro" => "telnyx/decision-pro",
+        _ => throw new ProviderRequestException("Unsupported Telnyx decision model.", 422)
+    };
+
+    private static string TextCriterion(DecisionInput? input) => input?.Value.ValueKind == JsonValueKind.String
+        ? input.Value.GetString()! : throw new ProviderRequestException("Telnyx decision criteria must be text.");
+
+    private static bool ContainsDecisionMedia(JsonElement value) => value.ValueKind switch
+    {
+        JsonValueKind.Array => value.EnumerateArray().Any(ContainsDecisionMedia),
+        JsonValueKind.Object => String(value, "type") is "input_image" or "input_audio" or "image" or "image_url" or "audio"
+            || value.EnumerateObject().Any(field => ContainsDecisionMedia(field.Value)),
+        _ => false
+    };
+
     internal static async Task<OpenAIDecisionResponse> SendSystemOneAsync(HttpClient client, string provider, string key,
-        OpenAIDecisionRequest request, IReadOnlyDictionary<string, string> headers, CancellationToken ct, bool greenPT = false, bool decisionNode = false)
+        OpenAIDecisionRequest request, IReadOnlyDictionary<string, string> headers, CancellationToken ct, bool greenPT = false, bool decisionNode = false,
+        bool telnyx = false)
     {
         DecisionRequests.Validate(request);
         if (request.SafetyIdentifier is not null || !decisionNode && request.AdditionalProperties?.Count > 0
             || request.PromptCacheKey is not null || request.PromptCacheOptions is not null)
             throw new ProviderRequestException("System One does not support additional OpenAI decision options.");
-        var state = greenPT && request.Input.Text is null ? JsonSerializer.SerializeToElement(new { messages = request.Input }, DecisionRequests.Json)
+        var scoredSystemOne = greenPT || telnyx;
+        if (telnyx && request.Questions.Count > 64) throw new ProviderRequestException("Too many Telnyx decision questions.");
+        var state = scoredSystemOne && request.Input.Text is null ? JsonSerializer.SerializeToElement(new { messages = request.Input }, DecisionRequests.Json)
             : JsonSerializer.SerializeToElement(request.Input, DecisionRequests.Json);
         var mapped = new DecisionRequest { Model = request.Model, State = [new DecisionJsonPart(decisionNode ? SystemOneState(state) : state)] };
         if (decisionNode && request.AdditionalProperties is { Count: > 0 } options)
             mapped.ProviderOptions = new() { [provider] = JsonSerializer.SerializeToElement(options, DecisionRequests.Json) };
-        string QuestionId(int i) => (greenPT ? "question-" : "") + DecisionRequests.Index(i);
+        string QuestionId(int i) => (scoredSystemOne ? "question-" : "") + DecisionRequests.Index(i);
         for (var i = 0; i < request.Questions.Count; i++)
         {
             var question = request.Questions[i];
@@ -161,11 +202,11 @@ internal static class KeyedDecisions
             {
                 OpenAIDecisionPredicateQuestion => (DecisionQuestion)new DecisionBooleanQuestion(),
                 OpenAIDecisionChoiceQuestion choice => new DecisionChoiceQuestion { Criteria = choice.Choices.Select((option, j) =>
-                    KeyValuePair.Create((greenPT ? "option-" : "") + DecisionRequests.Index(j), Describe(option.Value.Value.ToString(), option.Description))).ToDictionary() },
+                    KeyValuePair.Create((scoredSystemOne ? "option-" : "") + DecisionRequests.Index(j), Describe(option.Value.Value.ToString(), option.Description))).ToDictionary() },
                 OpenAIDecisionScoreQuestion score => new DecisionScoreQuestion { Criteria = score.Levels.Select(level => Describe(level.Label, level.Description)).ToArray() },
                 _ => throw new ProviderRequestException("Unsupported decision question.")
             };
-            if (greenPT || decisionNode)
+            if (scoredSystemOne || decisionNode)
             {
                 var instructions = JsonSerializer.SerializeToElement(question.InstructionContent, DecisionRequests.Json);
                 item.Instructions = new DecisionInput(decisionNode ? SystemOneState(instructions) : instructions);
@@ -174,7 +215,7 @@ internal static class KeyedDecisions
                 ?? throw new ProviderRequestException("Keln decision instructions must be text."));
             mapped.Questions.Add(QuestionId(i), item);
         }
-        var result = await SendAsync(client, provider, key, mapped, headers, ct, greenPT: greenPT, decisionNode: decisionNode);
+        var result = await SendAsync(client, provider, key, mapped, headers, ct, greenPT: greenPT, decisionNode: decisionNode, telnyx: telnyx);
         var body = (JsonElement)result.Response!.Body!;
         var usage = Property(body, "usage").Deserialize<OpenAIDecisionUsage>(DecisionRequests.Json)!;
         usage.TotalTokens = checked(usage.InputTokens + usage.OutputTokens);
@@ -182,7 +223,7 @@ internal static class KeyedDecisions
         {
             Model = RequiredModel(body), Usage = usage,
             Answers = request.Questions.Select((question, i) => OpenAIAnswer(question, result.Answers[QuestionId(i)],
-                greenPT || decisionNode ? Property(Property(body, "answers"), QuestionId(i)) : default, greenPT)).ToArray(),
+                scoredSystemOne || decisionNode ? Property(Property(body, "answers"), QuestionId(i)) : default, scoredSystemOne)).ToArray(),
             AdditionalProperties = new() { ["providerMetadata"] = JsonSerializer.SerializeToElement(result.ProviderMetadata) }
         };
     }
