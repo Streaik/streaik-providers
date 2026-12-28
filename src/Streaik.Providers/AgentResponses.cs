@@ -126,9 +126,11 @@ internal sealed class AgentResponses(string model, string provider, string? resp
     internal ResponseReasoningSummaryTextDelta ReasoningDelta(int index, string delta, string? itemId = null) => new()
     { SequenceNumber = sequence++, OutputIndex = index, ItemId = itemId ?? ReasoningId, SummaryIndex = 0, Delta = delta };
 
-    internal IEnumerable<ResponseStreamPart> EndReasoning(int index, string text, string? itemId = null)
+    internal IEnumerable<ResponseStreamPart> EndReasoning(int index, string text, string? itemId = null,
+        Dictionary<string, JsonElement>? additionalProperties = null)
     {
-        var item = new ResponseReasoningItem { Id = itemId ?? ReasoningId, Status = "completed", Summary = [new() { Text = text }] };
+        var item = new ResponseReasoningItem { Id = itemId ?? ReasoningId, Status = "completed", Summary = [new() { Text = text }],
+            AdditionalProperties = additionalProperties };
         output[index] = item;
         yield return new ResponseReasoningSummaryTextDone { SequenceNumber = sequence++, OutputIndex = index, ItemId = item.Id, SummaryIndex = 0, Text = text };
         yield return new ResponseOutputItemDone { SequenceNumber = sequence++, OutputIndex = index, Item = WireItem(item) };
