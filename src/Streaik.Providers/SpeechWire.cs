@@ -1,11 +1,25 @@
 using System.Net.Http.Headers;
+using System.Runtime.CompilerServices;
 using System.Text.Json;
+using Streaik.Vercel.Models;
 using static Streaik.Providers.MediaHttp;
 
 namespace Streaik.Providers;
 
 internal static class SpeechWire
 {
+    internal static async IAsyncEnumerable<StreamingSpeechPart> CompletedAsync(Func<CancellationToken, Task<HttpResponseMessage>> send,
+        [EnumeratorCancellation] CancellationToken ct)
+    {
+        using var response = await send(ct);
+        using var stream = await response.Content.ReadAsStreamAsync(ct);
+        var audio = await BoundedBase64Async(stream, 25 * 1024 * 1024, ct);
+        if (audio.Length == 0) throw new IOException("The provider returned empty speech audio.");
+        yield return new SpeechStreamStartPart();
+        yield return new SpeechAudioPart { Audio = audio };
+        yield return new SpeechFinishPart { ProviderMetadata = (response as SpeechProviderResponse)?.ProviderMetadata };
+    }
+
     internal static string Format(string? format) => format?.Trim().ToLowerInvariant() switch
     {
         null or "" or "audio/mpeg" or "audio/mp3" or "mpeg" => "mp3",

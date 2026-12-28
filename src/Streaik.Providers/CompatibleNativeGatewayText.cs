@@ -4,8 +4,9 @@ using Streaik.Responses.Streaming;
 
 namespace Streaik.Providers;
 
-internal abstract class CompatibleNativeGatewayText(IHttpClientFactory clients, IProviderCredentials credentials, string id)
-    : CompatibleGatewayAudio(clients, credentials, id), IResponsesProvider, IMessagesProvider
+internal abstract class CompatibleNativeGatewayText(IHttpClientFactory clients, IProviderCredentials credentials, string id,
+    bool preserveBatchTranscriptDetails = false)
+    : CompatibleGatewayAudio(clients, credentials, id, preserveBatchTranscriptDetails: preserveBatchTranscriptDetails), IResponsesProvider, IMessagesProvider
 {
     private readonly BearerTextEndpoints text = new(clients, credentials, id, messagesPath: "messages",
         defaultAnthropicVersion: "2023-06-01", providerOptionsEnvelope: true, legacyMetadata: true);
