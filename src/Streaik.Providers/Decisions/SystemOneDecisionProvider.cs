@@ -174,11 +174,12 @@ internal abstract class SystemOneDecisionProvider(IHttpClientFactory clients, IP
         var input = TokenCount(usage, "input_tokens");
         var output = TokenCount(usage, "output_tokens");
         if ((long)(input ?? 0) + (output ?? 0) > int.MaxValue) throw new JsonException("Invalid Decision API token total.");
-        var model = RequiredModel(result);
+        var model = ResolveResponseModel(result, request.Model);
         return new(model, safe, safeHeaders, answers, input, output, await DecisionCostAsync(client, model, usage, ct));
     }
 
     protected virtual bool ForwardDirectHeaders => false;
+    protected virtual string ResolveResponseModel(JsonElement result, string requestedModel) => RequiredModel(result);
     protected virtual bool AdditionalResponseHeader(string name) => DirectResult && name.Equals("Inference-Id", StringComparison.OrdinalIgnoreCase);
 
     protected virtual Task<(JsonElement Body, Dictionary<string, string?> Headers)> PostDecisionAsync(HttpClient client, JsonElement payload,

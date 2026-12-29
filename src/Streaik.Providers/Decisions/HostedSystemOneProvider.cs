@@ -41,7 +41,7 @@ internal abstract class HostedSystemOneProvider(IHttpClientFactory clients, IPro
 
     protected override Task ValidateModelAsync(string model, CancellationToken ct) => Task.CompletedTask;
 
-    protected sealed override OpenAIDecisionUsage? MapOpenAIUsage(JsonElement usage, int? input, int? output)
+    protected override OpenAIDecisionUsage? MapOpenAIUsage(JsonElement usage, int? input, int? output)
         // The compatibility contract cannot represent partial counts. Native usage and telemetry can.
         => input is { } knownInput && output is { } knownOutput ? new()
         {
@@ -141,13 +141,13 @@ internal abstract class HostedSystemOneProvider(IHttpClientFactory clients, IPro
                     && choice.Criteria.Keys.All(key => !string.IsNullOrWhiteSpace(key) && key.Length <= ChoiceNameLimit):
                     item["criteria"] = choice.Criteria;
                     break;
-                case DecisionScoreQuestion score when score.Criteria.Count is >= 2 and <= 10:
+                case DecisionScoreQuestion score when score.Criteria.Count >= MinimumScoreLevels && score.Criteria.Count <= 10:
                     item["criteria"] = score.Criteria;
                     break;
                 case DecisionBooleanQuestion boolean:
                     if (boolean.Criteria is { } criteria) item["criteria"] = criteria;
                     break;
-                default: throw new ProviderRequestException($"Choice requires {MinimumChoices}–{limit} named options and Score requires 2–10 ordered levels.");
+                default: throw new ProviderRequestException($"Choice requires {MinimumChoices}–{limit} named options and Score requires {MinimumScoreLevels}–10 ordered levels.");
             }
             questions.Add(name, item);
         }
@@ -155,4 +155,5 @@ internal abstract class HostedSystemOneProvider(IHttpClientFactory clients, IPro
     }
 
     protected virtual int ChoiceNameLimit => int.MaxValue;
+    protected virtual int MinimumScoreLevels => 2;
 }

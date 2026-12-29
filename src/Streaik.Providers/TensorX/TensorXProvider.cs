@@ -8,11 +8,11 @@ public static class TensorXRegistration
     public static IServiceCollection AddTensorX(this IServiceCollection services)
     {
         ProviderServiceCollectionExtensions.AddClient(services, TensorXProvider.Id, "https://api.tensorx.ai/v1/");
-        return services.AddProvider<TensorXProvider>(TensorXProvider.Id, "anthropic-version", "anthropic-beta");
+        return services.AddProvider<TensorXProvider>(TensorXProvider.Id, "anthropic-version", "anthropic-beta", "x-request-id");
     }
 }
 
-internal sealed class TensorXProvider(IHttpClientFactory clients, IProviderCredentials credentials)
+internal sealed partial class TensorXProvider(IHttpClientFactory clients, IProviderCredentials credentials)
     : CompatibleBatchGatewayAudio(clients, credentials, Id, defaultSpeechFormat: "mp3"), IStreamingTranscriptionProvider
 {
     internal const string Id = "tensorx";
