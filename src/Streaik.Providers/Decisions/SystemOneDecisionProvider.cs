@@ -292,7 +292,7 @@ internal abstract class SystemOneDecisionProvider(IHttpClientFactory clients, IP
         var expected = question is DecisionBooleanQuestion ? "noul" : question.Type;
         if (String(answer, "type") != expected) throw new JsonException("Decision API answer type does not match the question.");
         var probabilities = Property(answer, "probabilities");
-        if (question is DecisionBooleanQuestion) return new DecisionBooleanAnswer { Probability = Probability(Property(answer, "noul")) };
+        if (question is DecisionBooleanQuestion) return new DecisionBooleanAnswer { Probability = ReadNoul(answer) };
         if (DirectResult && question is DecisionScoreQuestion directScore && probabilities.ValueKind is JsonValueKind.Undefined or JsonValueKind.Null
             && Number(Property(answer, "score")) is var directLevel && directLevel >= 0 && directLevel <= directScore.Criteria.Count - 1)
             return new DecisionScoreAnswer { Score = directLevel };
@@ -304,6 +304,8 @@ internal abstract class SystemOneDecisionProvider(IHttpClientFactory clients, IP
             return new DecisionScoreAnswer { Score = level, Probabilities = Distribution(entries, Enumerable.Range(0, score.Criteria.Count).Select(Index)) };
         throw new JsonException("Decision API returned an invalid choice or score.");
     }
+
+    protected virtual double ReadNoul(JsonElement answer) => Probability(Property(answer, "noul"));
 
     private static OpenAIDecisionAnswer OpenAIAnswer(OpenAIDecisionQuestion question, DecisionAnswer value, JsonElement native)
     {

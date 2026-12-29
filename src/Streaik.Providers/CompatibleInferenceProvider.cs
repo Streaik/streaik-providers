@@ -23,7 +23,7 @@ internal abstract class CompatibleInferenceProvider(IHttpClientFactory clients, 
     public abstract bool IsSpeechModel(string model);
     public abstract bool IsTranscriptionModel(string model);
 
-    public async Task<HttpResponseMessage> SpeakAsync(AudioSpeechRequest request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
+    public virtual async Task<HttpResponseMessage> SpeakAsync(AudioSpeechRequest request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
     {
         var body = NativeOptionsPayload.Build(request, ProviderId, Json, mediaOptions: true, legacyMetadata: true);
         var options = NativeMediaOptions.Read(ProviderId, request.AdditionalProperties, SpeechControls, legacyMetadata: true);
