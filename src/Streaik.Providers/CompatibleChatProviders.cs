@@ -13,6 +13,25 @@ namespace Streaik.Providers;
 
 public static class CompatibleChatProviderRegistration
 {
+    public static IServiceCollection AddSolheim(this IServiceCollection services)
+        => Add<Solheim>(services, "solheim", "https://api.solheim.ai/v1/");
+
+    public static IServiceCollection AddEZOLabs(this IServiceCollection services)
+    {
+        InferenceResponseHeaders.Register(services, "ezolabs", "x-sbr-ignored", "retry-after");
+        return Add<EZOLabs>(services, "ezolabs", "https://router.ezo.dev/v1/", "Idempotency-Key");
+    }
+
+    public static IServiceCollection AddTrueOpen(this IServiceCollection services)
+    {
+        ProviderServiceCollectionExtensions.AddClient(services, TrueOpenProvider.Id, (_, client) =>
+        {
+            client.BaseAddress = new Uri("https://llm.trueopen.ai/v1/");
+            client.Timeout = TimeSpan.FromMinutes(16);
+        });
+        return services.AddProvider<TrueOpenProvider>(TrueOpenProvider.Id);
+    }
+
     public static IServiceCollection AddLexiCo(this IServiceCollection services)
         => Add<LexiCo>(services, "lexico", "https://api.lexisaas.com/v1/");
 
@@ -573,6 +592,18 @@ public static class CompatibleChatProviderRegistration
             price.Output /= 1_000_000m;
             return price;
         }
+    }
+    private sealed class Solheim(IHttpClientFactory clients, IProviderCredentials credentials)
+        : CompatibleChatProvider(clients, credentials, "solheim"), INativeChatOptionsProvider
+    {
+        public override IAsyncEnumerable<Model> ListModelsAsync(CancellationToken ct)
+            => StaticModelListing.ListAsync(ProviderId, ConfiguredApiKey(), ct);
+    }
+    private sealed class EZOLabs(IHttpClientFactory clients, IProviderCredentials credentials)
+        : CompatibleChatProvider(clients, credentials, "ezolabs"), INativeChatOptionsProvider
+    {
+        public override IAsyncEnumerable<Model> ListModelsAsync(CancellationToken ct)
+            => StaticModelListing.ListAsync(ProviderId, ConfiguredApiKey(), ct);
     }
     private sealed class Deepbricks(IHttpClientFactory clients, IProviderCredentials credentials)
         : CompatibleChatProvider(clients, credentials, "deepbricks"), INativeChatOptionsProvider

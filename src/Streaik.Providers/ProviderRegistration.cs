@@ -104,6 +104,7 @@ public static class ProviderServiceCollectionExtensions
                 SystemOneModels.SystemOneModelsProvider.Id => configuration["SYSTEMONE_API_KEY"],
                 "broadrouter" => configuration["BROADNET_API_KEY"],
                 "decisionsapi" => configuration["DECISIONS_API_KEY"],
+                "ezolabs" => configuration["EZO_API_KEY"],
                 "audiopodai" => configuration["AUDIOPOD_API_KEY"],
                 TegeurinAIProvider.Id => configuration["TEGEURIN_API_KEY"],
                 FaurInferProvider.Id => configuration["FAUR_API_KEY"],

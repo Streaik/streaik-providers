@@ -6,13 +6,9 @@ using static Streaik.Providers.MediaHttp;
 
 namespace Streaik.Providers;
 
-public static class PaulShengsuanyunProviderRegistration
+public static class ShengsuanyunProviderRegistration
 {
-    public static IServiceCollection AddPaul(this IServiceCollection services)
-    {
-        ProviderServiceCollectionExtensions.AddClient(services, PaulProvider.Id, "https://api.fatherpaulai.com/v1/");
-        return services.AddProvider<PaulProvider>(PaulProvider.Id);
-    }
+   
 
     public static IServiceCollection AddShengsuanyun(this IServiceCollection services)
     {
@@ -21,14 +17,6 @@ public static class PaulShengsuanyunProviderRegistration
     }
 }
 
-internal sealed class PaulProvider(IHttpClientFactory clients, IProviderCredentials credentials)
-    : CompatibleChatProvider(clients, credentials, Id), INativeChatOptionsProvider
-{
-    internal const string Id = "paul";
-    public bool UsesScopedChatOptions => true;
-    protected override bool AcceptChatOptionEnvelopes => true;
-    protected override string ReadModelType(JsonElement model) => base.ReadModelType(model) ?? "language";
-}
 
 internal sealed class ShengsuanyunProvider(IHttpClientFactory clients, IProviderCredentials credentials)
     : CompatibleChatProvider(clients, credentials, Id), INativeChatOptionsProvider
