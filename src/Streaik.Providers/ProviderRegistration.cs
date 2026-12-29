@@ -98,10 +98,16 @@ public static class ProviderServiceCollectionExtensions
         public string? GetModelKey(string provider, string model) => configuration[$"Providers:{provider}:Models:{model}:ApiKey"];
 
         public string? GetApiKey(string providerId) => configuration[$"Providers:{providerId}:ApiKey"]
-            ?? configuration[providerId == SystemOne.SystemOneProvider.Id ? "SYSTEM_ONE_API_KEY" : $"{providerId.ToUpperInvariant()}_API_KEY"]
+            ?? configuration[providerId switch
+            {
+                SystemOne.SystemOneProvider.Id => "SYSTEM_ONE_API_KEY",
+                GPUtwProvider.Id => "GPUTW_MODEL_KEY", // GPUTW_API_KEY controls infrastructure, not inference.
+                _ => $"{providerId.ToUpperInvariant()}_API_KEY"
+            }]
             ?? (providerId switch
             {
                 SystemOneModels.SystemOneModelsProvider.Id => configuration["SYSTEMONE_API_KEY"],
+                GeluAIProvider.Id => configuration["GELU_API_KEY"],
                 "broadrouter" => configuration["BROADNET_API_KEY"],
                 "decisionsapi" => configuration["DECISIONS_API_KEY"],
                 "ezolabs" => configuration["EZO_API_KEY"],

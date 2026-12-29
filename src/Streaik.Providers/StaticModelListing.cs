@@ -14,6 +14,26 @@ internal static class StaticModelListing
         foreach (var model in Read(providerId, ct)) yield return model;
     }
 
+    // The catalog supplies verified capabilities, never availability. Only the authenticated
+    // upstream list can make a model visible, including when a key is restricted.
+    internal static async IAsyncEnumerable<Model> IntersectAsync(string providerId, IAsyncEnumerable<Model> discovered,
+        [EnumeratorCancellation] CancellationToken ct)
+    {
+        var mappings = Read(providerId, ct).ToLookup(model => model.Id, StringComparer.Ordinal);
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        await foreach (var item in discovered.WithCancellation(ct))
+        {
+            if (!seen.Add(item.Id)) continue;
+            foreach (var model in mappings[item.Id])
+            {
+                model.Created = item.Created ?? model.Created;
+                model.ContextWindow = item.ContextWindow ?? model.ContextWindow;
+                model.MaxTokens = item.MaxTokens ?? model.MaxTokens;
+                yield return model;
+            }
+        }
+    }
+
     internal static IEnumerable<Model> Read(string providerId, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
