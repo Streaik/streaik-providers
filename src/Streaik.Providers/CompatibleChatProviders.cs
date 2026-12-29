@@ -688,7 +688,7 @@ internal abstract class CompatibleChatProvider(IHttpClientFactory clients, IProv
         // Together uses a bare array; the others use the OpenAI-style data envelope.
         foreach (var item in Array(result.ValueKind == JsonValueKind.Array ? result : Property(result, "data")))
         {
-            if (String(item, "id") is not { Length: > 0 } model || Property(item, "active").ValueKind == JsonValueKind.False) continue;
+            if (String(item, "id") is not { Length: > 0 } model || !IsModelAvailable(item)) continue;
             if (id == "google")
             {
                 // Return the native ID; the gateway adds its own routing prefix.
@@ -721,6 +721,7 @@ internal abstract class CompatibleChatProvider(IHttpClientFactory clients, IProv
         if (request.Store == false) request.Store = null; // These endpoints do not define OpenAI's store flag.
     }
 
+    protected virtual bool IsModelAvailable(JsonElement model) => Property(model, "active").ValueKind != JsonValueKind.False;
     protected virtual ModelPricing? Pricing(JsonElement model) => null;
     protected virtual string? ReadModelDescription(JsonElement model) => String(model, "description");
     protected virtual string? ReadModelType(JsonElement model) => String(model, "type");
