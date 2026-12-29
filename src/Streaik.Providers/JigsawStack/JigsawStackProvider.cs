@@ -31,7 +31,7 @@ internal sealed class JigsawStackProvider(IHttpClientFactory clients, IProviderC
         ("summary/text", "Text Summary"), ("summary/points", "Bullet Point Summary"),
         ("web/search", "Web Search"), ("web/deep_research", "Deep Research"),
         ("sentiment", "Sentiment Analysis"), ("prediction", "Time-Series Prediction"),
-        ("text-to-sql", "Text to SQL")
+        ("text-to-sql", "Text to SQL"), ("classification", "Classification")
     ];
     private static readonly (string Code, string Name)[] Languages =
     [
@@ -48,7 +48,8 @@ internal sealed class JigsawStackProvider(IHttpClientFactory clients, IProviderC
         ("zh", "Chinese"), ("zu", "Zulu")
     ];
     private static readonly HashSet<string> Controls = new(StringComparer.OrdinalIgnoreCase)
-    { "model", "stream", "text", "query", "type", "target_language", "prompt", "sql_schema", "database", "file_store_key" };
+    { "model", "stream", "text", "query", "type", "target_language", "prompt", "sql_schema", "database", "file_store_key",
+        "dataset", "labels", "multiple_labels", "task" };
     private static readonly HashSet<string> EmbeddingControls = new(StringComparer.OrdinalIgnoreCase)
     { "model", "input", "encoding_format", "dimensions", "user", "text", "url", "file_store_key", "type" };
     private static readonly HashSet<string> TranscriptionControls = new(StringComparer.OrdinalIgnoreCase)
@@ -241,6 +242,7 @@ internal sealed class JigsawStackProvider(IHttpClientFactory clients, IProviderC
             "sentiment" => "ai/sentiment",
             "prediction" => "ai/prediction",
             "text-to-sql" => "ai/sql",
+            "classification" => "classification",
             _ when target is { Length: > 0 and <= 35 } && char.IsAsciiLetter(target[0])
                 && target.All(c => char.IsAsciiLetterOrDigit(c) || c == '-') => "ai/translate",
             _ => throw new ProviderRequestException("Unknown JigsawStack operation.", 404)
@@ -284,6 +286,17 @@ internal sealed class JigsawStackProvider(IHttpClientFactory clients, IProviderC
             if (StringOption(options, "sql_schema") is not null && StringOption(options, "file_store_key") is not null)
                 throw new ProviderRequestException("JigsawStack text-to-sql accepts either sql_schema or file_store_key, not both.");
         }
+        else if (path == "classification")
+        {
+            if (HasDatasetOption(options))
+            {
+                if (texts.Length > 0)
+                    throw new ProviderRequestException("JigsawStack classification accepts either input text or provider options dataset, not both.");
+            }
+            else options["dataset"] = ToElement(TextDataset(texts));
+            if (!HasLabelsOption(options))
+                throw new ProviderRequestException("JigsawStack classification requires a labels array in provider options.");
+        }
         else
         {
             options["query"] = ToElement(RequireText(texts));
@@ -304,6 +317,7 @@ internal sealed class JigsawStackProvider(IHttpClientFactory clients, IProviderC
             "ai/sentiment" => Display(Property(safe, "sentiment")),
             "ai/prediction" => Display(Property(safe, "prediction"), prefix: "- "),
             "ai/sql" => Display(Property(safe, "sql")),
+            "classification" => ClassificationText(Property(safe, "predictions")),
             _ => SearchText(safe)
         };
         return (text ?? safe.GetRawText(), safe);
@@ -332,6 +346,14 @@ internal sealed class JigsawStackProvider(IHttpClientFactory clients, IProviderC
 
     private static bool HasDatasetOption(Dictionary<string, JsonElement> options)
         => options.TryGetValue("dataset", out var value) && value.ValueKind == JsonValueKind.Array && value.GetArrayLength() > 0;
+
+    private static bool HasLabelsOption(Dictionary<string, JsonElement> options)
+        => options.TryGetValue("labels", out var value) && value.ValueKind == JsonValueKind.Array && value.GetArrayLength() > 0;
+
+    private static object[] TextDataset(string[] texts)
+        => texts.Length != 0
+            ? texts.Where(text => !string.IsNullOrWhiteSpace(text)).Select(text => new { type = "text", value = text }).ToArray<object>()
+            : throw new ProviderRequestException("JigsawStack requires user text.");
 
     private static string? StringOption(Dictionary<string, JsonElement> options, string name)
         => options.GetValueOrDefault(name) switch
@@ -375,6 +397,19 @@ internal sealed class JigsawStackProvider(IHttpClientFactory clients, IProviderC
             .Where(text => !string.IsNullOrWhiteSpace(text)).Take(10).Select(text => "- " + text).ToArray();
         if (sources.Length > 0) sections.Add("Sources:\n" + string.Join('\n', sources));
         return sections.Count > 0 ? string.Join("\n\n", sections) : null;
+    }
+
+    private static string? ClassificationText(JsonElement predictions)
+    {
+        if (predictions.ValueKind != JsonValueKind.Array) return null;
+        var rows = predictions.EnumerateArray().Select(prediction => prediction.ValueKind switch
+        {
+            JsonValueKind.String => prediction.GetString(),
+            JsonValueKind.Array => string.Join(", ", prediction.EnumerateArray().Where(item => item.ValueKind == JsonValueKind.String)
+                .Select(item => item.GetString()).Where(item => !string.IsNullOrWhiteSpace(item))),
+            _ => prediction.GetRawText()
+        }).Where(value => !string.IsNullOrWhiteSpace(value)).Select(value => "- " + value).ToArray();
+        return rows.Length == 0 ? null : string.Join('\n', rows);
     }
 
     private static int? Int(JsonElement item, string name)
