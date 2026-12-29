@@ -114,6 +114,7 @@ public static class ProviderServiceCollectionExtensions
                 "audiopodai" => configuration["AUDIOPOD_API_KEY"],
                 TegeurinAIProvider.Id => configuration["TEGEURIN_API_KEY"],
                 FaurInferProvider.Id => configuration["FAUR_API_KEY"],
+                DataVaultProvider.Id => configuration["DV_API_KEY"],
                 _ => null
             });
     }

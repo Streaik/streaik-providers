@@ -86,4 +86,22 @@ internal static class HttpSpeechMedia
         return new SpeechProviderResponse(content, NativeMediaOptions.Metadata(provider, new { headers, job = result }))
         { ResponseHeaders = headers, ResponseBody = result, StatusCode = response.StatusCode };
     }
+
+    internal static Dictionary<string, string> AudioHeaders(HttpResponseMessage response, params string[] names)
+    {
+        var headers = NativeHttp.SafeResponseMetadataHeaders(response);
+        foreach (var name in names)
+            if (response.Headers.TryGetValues(name, out var values)) headers[name] = string.Join(", ", values);
+        return headers;
+    }
+
+    internal static SpeechProviderResponse BinarySpeech(HttpResponseMessage response, Dictionary<string, string> headers,
+        Dictionary<string, JsonElement> metadata, JsonElement? usage)
+    {
+        if (response.Content.Headers.ContentLength == 0 || response.Content.Headers.ContentType?.MediaType is not { } mime
+            || !mime.StartsWith("audio/", StringComparison.OrdinalIgnoreCase)) throw new IOException("Expected audio from speech provider.");
+        var result = new SpeechProviderResponse(response.Content, metadata) { ResponseHeaders = headers, Usage = usage };
+        response.Content = null;
+        return result;
+    }
 }
