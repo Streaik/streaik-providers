@@ -10,6 +10,21 @@ internal static class HttpFileTranscription
     internal static double? Number(JsonElement item, string name) => Property(item, name) is { ValueKind: JsonValueKind.Number } number
         && number.TryGetDouble(out var value) && double.IsFinite(value) ? value : null;
 
+    internal static async Task<TranscriptionResponse> ReadTextAsync(HttpResponseMessage upstream, string id, string model,
+        string key, string secondsField, CancellationToken ct)
+    {
+        var body = NativeMediaOptions.SafeResult(await NativeHttp.ReadAsync<JsonElement>(upstream, Json, ct), key);
+        var headers = NativeHttp.SafeResponseMetadataHeaders(upstream);
+        var seconds = Number(body, secondsField);
+        return new()
+        {
+            Text = String(body, "text") ?? throw new JsonException($"Missing {id} transcript."), Language = String(body, "language"),
+            DurationInSeconds = seconds is >= 0 ? seconds : null, Usage = seconds is >= 0 ? UsageCounts(body, secondsField) : null,
+            ProviderMetadata = Metadata(id, body, headers),
+            Response = new() { ModelId = model, Timestamp = DateTime.UtcNow, Body = body, Headers = headers }
+        };
+    }
+
     internal static IEnumerable<TranscriptionSegment> Timings(JsonElement raw, string array, string text)
     {
         foreach (var item in Array(Property(raw, array)))

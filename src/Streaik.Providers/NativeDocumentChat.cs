@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using Streaik.ChatCompletions.Models;
 
 namespace Streaik.Providers;
@@ -56,6 +57,27 @@ internal static class NativeDocumentChat
         var fileData = value.StartsWith("data:", StringComparison.OrdinalIgnoreCase) ? EmbeddedAttachment.FromDataUrl(value, filename)
             : EmbeddedAttachment.FromBase64(value, "application/octet-stream", filename);
         return new(filename, Convert.ToBase64String(fileData.Bytes), null, fileData.MediaType);
+    }
+
+    internal static async Task<ChatCompletion> PostFilesAsync(HttpClient client, string provider, string model,
+        string path, string keyHeader, string key, IReadOnlyDictionary<string, string> headers, Document[] documents,
+        string fileField, JsonObject fields, string textField, CancellationToken ct)
+    {
+        var files = new List<object>();
+        var texts = new List<string>();
+        foreach (var file in documents)
+        {
+            using var form = EmbeddedAttachment.FromBase64(file.Base64!, file.MediaType, file.Filename).Multipart(fieldName: fileField);
+            MediaHttp.AddFields(form, fields);
+            using var request = new HttpRequestMessage(HttpMethod.Post, path) { Content = form };
+            request.Headers.Add(keyHeader, key);
+            NativeHttp.ApplyHeaders(request, headers);
+            using var upstream = await NativeHttp.SendAsync(client, request, ct);
+            var response = NativeMediaOptions.SafeResult(await NativeHttp.ReadAsync<JsonElement>(upstream, MediaHttp.Json, ct), key);
+            texts.Add(MediaHttp.String(response, textField) ?? throw new JsonException($"Missing {provider} document content."));
+            files.Add(new { file.Filename, file.MediaType, response });
+        }
+        return NativeTextTask.Result(model, provider, string.Join("\n\n", texts), new { files });
     }
 
     internal sealed record Document(string Filename, string? Base64, string? Url, string? MediaType);
