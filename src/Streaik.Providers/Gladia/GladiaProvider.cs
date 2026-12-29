@@ -37,9 +37,11 @@ internal sealed class GladiaProvider(IHttpClientFactory clients, IProviderCreden
 {
     internal const string Id = "gladia";
     private const string Solaria1 = "solaria-1";
-    private const string LiveModel = "solaria-3";
+    private const string Solaria3 = "solaria-3";
+    private const string SolariaFusion = "solaria-fusion";
+    private const string LiveModel = Solaria1;
     private const string Prerecorded = "v2/pre-recorded";
-    private static readonly string[] FileModels = [Solaria1, LiveModel];
+    private static readonly string[] FileModels = [Solaria1, Solaria3, SolariaFusion];
     private static readonly HashSet<string> TranscriptionControls = new(StringComparer.OrdinalIgnoreCase)
     {
         "model", "file", "audio_url", "from_session_id", "language", "callback", "callback_url", "callback_config", "webhook_config",
@@ -54,8 +56,10 @@ internal sealed class GladiaProvider(IHttpClientFactory clients, IProviderCreden
         foreach (var model in FileModels)
         {
             ct.ThrowIfCancellationRequested();
-            yield return new Model { Id = model, Name = model == Solaria1 ? "Solaria 1" : "Solaria 3", Type = "transcription", OwnedBy = Id,
-                Tags = model == LiveModel ? ["realtime"] : null };
+            var name = model switch { Solaria1 => "Solaria 1", Solaria3 => "Solaria 3", _ => "Solaria Fusion" };
+            yield return new Model { Id = model, Name = name, Type = "transcription", OwnedBy = Id };
+            if (model == LiveModel)
+                yield return new Model { Id = model, Name = name, Type = "transcription", OwnedBy = Id, Tags = ["realtime"] };
         }
     }
 
