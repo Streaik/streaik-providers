@@ -21,7 +21,7 @@ internal sealed class CompatibleTranscriptionEndpoints(IHttpClientFactory client
     Func<HttpResponseMessage, double?>? audioSeconds = null, Func<JsonElement, IEnumerable<JsonElement>>? transcriptSegments = null,
     bool preserveJsonMultipart = false, Func<JsonElement, string?>? errorCode = null, Func<JsonElement, decimal?>? usageCost = null,
     int? maxMultipartBytes = null, bool extendedAudioFormats = false, Func<JsonElement, double?>? transcriptDuration = null,
-    bool preserveBatchStreamDetails = false)
+    bool preserveBatchStreamDetails = false, IReadOnlySet<string>? streamingFormats = null, bool requireStreamSentinel = false)
 {
     private const int MaxAudioBytes = 25 * 1024 * 1024;
     private static readonly HashSet<string> Controls = new(StringComparer.OrdinalIgnoreCase) { "model", "file", "stream" };
@@ -157,25 +157,40 @@ internal sealed class CompatibleTranscriptionEndpoints(IHttpClientFactory client
                 { Text = String(part, "text") ?? "", StartSecond = Number(part, "start") ?? 0, EndSecond = Number(part, "end") ?? 0 }).ToArray() };
             yield break;
         }
-        await foreach (var part in NativeHttp.ReadSseAsync<JsonElement>(response, Json, part => String(part, "type") is "transcript.text.done" or "error", ct))
+        var streamedSegments = requireStreamSentinel ? new List<JsonElement>() : null;
+        TranscriptionFinishPart? finish = null;
+        await foreach (var part in NativeHttp.ReadSseAsync<JsonElement>(response, Json,
+            part => String(part, "type") == "error" || !requireStreamSentinel && String(part, "type") == "transcript.text.done", ct))
         {
             var type = String(part, "type");
-            var metadata = request.IncludeRawChunks == true || responseHeaders is not null || includeResponseMetadata && type == "transcript.text.done" ? SafeMetadata(part) : part;
+            var metadata = request.IncludeRawChunks == true || responseHeaders is not null
+                || includeResponseMetadata && type == "transcript.text.done" || requireStreamSentinel && type == "transcript.text.segment" ? SafeMetadata(part) : part;
             if (request.IncludeRawChunks == true) yield return new TranscriptionRawPart { RawValue = metadata };
             switch (type)
             {
+                case "transcript.text.segment": streamedSegments?.Add(metadata); break;
                 case "transcript.text.delta": yield return new TranscriptionDeltaPart { Delta = String(metadata, "delta") ?? "",
                     ProviderMetadata = responseHeaders is null ? null : NativeMediaOptions.Metadata(id, metadata) }; break;
                 case "transcript.text.done":
-                    yield return new TranscriptionFinishPart { Text = TranscriptText(metadata),
+                    finish = new TranscriptionFinishPart { Text = TranscriptText(metadata),
                         Language = detectedLanguage?.Invoke(part),
                         DurationInSeconds = audioSeconds is null ? null : Number(part, "duration") ?? audioSeconds(response),
                         ProviderMetadata = includeResponseMetadata || billedCost is not null ? Metadata(response, metadata) : null,
                         Usage = includeResponseMetadata ? TranscriptionJson.Usage(metadata) : null };
-                    yield break;
+                    if (!requireStreamSentinel) { yield return finish; yield break; }
+                    if (streamedSegments is { Count: > 0 })
+                    {
+                        var native = metadata.EnumerateObject().ToDictionary(field => field.Name, field => field.Value);
+                        native.TryAdd("segments", JsonSerializer.SerializeToElement(streamedSegments, Json));
+                        var terminalBody = JsonSerializer.SerializeToElement(native, Json);
+                        finish.Segments = ReadSegments(terminalBody);
+                        finish.ProviderMetadata = Metadata(response, terminalBody);
+                    }
+                    break;
                 case "error": throw new IOException("Provider transcription stream failed.");
             }
         }
+        if (finish is not null) { yield return finish; yield break; }
         throw new IOException("Provider transcription stream ended without completion.");
     }
 
@@ -229,6 +244,9 @@ internal sealed class CompatibleTranscriptionEndpoints(IHttpClientFactory client
             if (fields.Remove("responseFormat", out var format)) fields.TryAdd("response_format", format);
             if (fields.Remove("timestampGranularities", out var granularities)) fields.TryAdd("timestamp_granularities", granularities);
             prepareFields?.Invoke(fields);
+            if (stream && streamingFormats is not null && fields.GetValueOrDefault("response_format") is { ValueKind: not (JsonValueKind.Undefined or JsonValueKind.Null) } wire
+                && (wire.ValueKind != JsonValueKind.String || !streamingFormats.Contains(wire.GetString()!)))
+                throw new ProviderRequestException("This response format is not supported for streaming transcription.", 422);
             if (defaultFormat is not null && (fields.ContainsKey("timestamp_granularities") || fields.ContainsKey("timestamp_granularities[]")))
                 fields["response_format"] = JsonSerializer.SerializeToElement("verbose_json");
             if (defaultFormat is not null) fields.TryAdd("response_format", JsonSerializer.SerializeToElement(defaultFormat));
