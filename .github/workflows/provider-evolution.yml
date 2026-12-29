@@ -9,7 +9,6 @@ on:
 permissions:
   contents: write
   pull-requests: write
-  copilot-requests: write
 
 concurrency:
   group: provider-evolution
@@ -35,9 +34,11 @@ jobs:
       - name: Evolve provider
         env:
           GITHUB_TOKEN: ${{ github.token }}
+          COPILOT_GITHUB_TOKEN: ${{ secrets.COPILOT_GITHUB_TOKEN }}
           GH_TOKEN: ${{ github.token }}
         run: |
           copilot \
             -p "$(cat .github/prompts/provider-evolution.md)" \
             --allow-all-tools \
-            --allow-all-urls
+            --allow-all-urls \
+            --no-ask-user
