@@ -32,7 +32,6 @@ internal abstract class CompatibleChatEmbeddingProvider(IHttpClientFactory clien
     }
 
     protected virtual Action<System.Net.Http.Headers.HttpRequestHeaders> ChatAuthFor(string model) => ChatAuth();
-    protected virtual Action<object, HttpResponseMessage>? ObserveTextResponse => null;
     protected virtual Func<JsonElement, string?>? NativeErrorCode => null;
 
     protected virtual Dictionary<string, JsonElement> ChatPayload(ChatCompletionOptions request, bool stream)

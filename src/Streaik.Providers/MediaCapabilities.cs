@@ -58,9 +58,10 @@ public sealed class SpeechProviderResponse : HttpResponseMessage
     internal Dictionary<string, string>? ResponseHeaders { get; init; }
 
     // The caller can dispose the upstream envelope after transferring its unbuffered audio.
-    internal static SpeechProviderResponse TakeAudio(HttpResponseMessage upstream, object requestBody)
+    internal static SpeechProviderResponse TakeAudio(HttpResponseMessage upstream, object requestBody,
+        Dictionary<string, JsonElement>? providerMetadata = null)
     {
-        var result = new SpeechProviderResponse(upstream.Content, null)
+        var result = new SpeechProviderResponse(upstream.Content, providerMetadata)
         {
             StatusCode = upstream.StatusCode, ReasonPhrase = upstream.ReasonPhrase, Version = upstream.Version,
             RequestMessage = upstream.RequestMessage, RequestBody = requestBody, ResponseHeaders = NativeHttp.SafeResponseMetadataHeaders(upstream)

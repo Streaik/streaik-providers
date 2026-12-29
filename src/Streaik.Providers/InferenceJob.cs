@@ -64,7 +64,7 @@ internal static class InferenceJob
                 if (requireStatus) status = status?.ToLowerInvariant();
                 if (status == completed || !requireStatus && status is null) return result;
                 if (status is "queued" or "running" or "processing" || requireStatus && status == "pending") continue;
-                if (status is "failed" or "cancelled" or "canceled")
+                if (status is "failed" or "cancelled" or "canceled" or "expired")
                     throw failure?.Invoke(result.Body) ?? new ProviderRequestException(NativeVideoMedia.Failure(result.Body, key, $"{provider} inference failed."), 502);
                 throw new JsonException($"Unexpected {provider} job status.");
             }

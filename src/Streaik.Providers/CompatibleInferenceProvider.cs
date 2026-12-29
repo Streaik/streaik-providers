@@ -100,30 +100,37 @@ internal abstract class CompatibleInferenceProvider(IHttpClientFactory clients, 
 
     public async Task<RerankingResponse> RerankAsync(RerankingRequest request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
     {
+        using var client = CreateClient();
+        return await RerankAsync(client, ProviderId, ApiKey(), request, headers, ct, ModelLessReranker);
+    }
+
+    internal static async Task<RerankingResponse> RerankAsync(HttpClient client, string provider, string key,
+        RerankingRequest request, IReadOnlyDictionary<string, string> headers, CancellationToken ct, bool modelLess = false,
+        Func<JsonElement, string?>? errorCode = null)
+    {
         var documents = request.Documents?.Values ?? default;
         if (documents.ValueKind != JsonValueKind.Array || documents.GetArrayLength() == 0 || Array(documents).Any(x => x.ValueKind != JsonValueKind.String))
             throw new ProviderRequestException("Reranking requires a nonempty array of strings.");
         if (request.TopN is <= 0) throw new ProviderRequestException("topN must be positive.");
 
-        var body = NativeMediaOptions.ReadScoped(ProviderId, request.ProviderOptions, RerankFields);
+        var body = NativeMediaOptions.ReadScoped(provider, request.ProviderOptions, RerankFields);
         NativeMediaOptions.Set(body, "query", request.Query);
-        body[ModelLessReranker ? "texts" : "documents"] = documents;
-        if (!ModelLessReranker)
+        body[modelLess ? "texts" : "documents"] = documents;
+        if (!modelLess)
         {
             NativeMediaOptions.Set(body, "model", request.Model);
             if (request.TopN is { } n) NativeMediaOptions.Set(body, "top_n", n);
         }
-        using var client = CreateClient();
-        var (raw, responseHeaders) = await NativeHttp.PostJsonAsync(client, "rerank", body, Bearer(ApiKey()), headers, Json, ct);
-        var results = ModelLessReranker ? raw : Property(raw, "results");
-        if (results.ValueKind != JsonValueKind.Array) throw new JsonException($"Missing {ProviderId} reranking results.");
+        var (raw, responseHeaders) = await NativeHttp.PostJsonAsync(client, "rerank", body, Bearer(key), headers, Json, ct, errorCode: errorCode);
+        var results = modelLess ? raw : Property(raw, "results");
+        if (results.ValueKind != JsonValueKind.Array) throw new JsonException($"Missing {provider} reranking results.");
         var ranking = Array(results).Take(request.TopN ?? int.MaxValue).Select(item => new RerankingRanking
         {
-            Index = item.GetProperty("index").GetInt32(), RelevanceScore = item.GetProperty(ModelLessReranker ? "score" : "relevance_score").GetDouble()
+            Index = item.GetProperty("index").GetInt32(), RelevanceScore = item.GetProperty(modelLess ? "score" : "relevance_score").GetDouble()
         }).ToArray();
         return new()
         {
-            Ranking = ranking, ProviderMetadata = NativeMediaOptions.Metadata(ProviderId, raw),
+            Ranking = ranking, ProviderMetadata = NativeMediaOptions.Metadata(provider, raw),
             Response = new() { Body = raw, ModelId = String(raw, "model") ?? request.Model, Id = String(raw, "id"),
                 Timestamp = DateTime.UtcNow, Headers = NativeHttp.SafeResponseMetadataHeaders(responseHeaders).Where(x => x.Value is not null)
                     .ToDictionary(x => x.Key, x => x.Value!) }

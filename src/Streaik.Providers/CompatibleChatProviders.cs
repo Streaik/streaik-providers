@@ -650,6 +650,7 @@ internal abstract class CompatibleChatProvider(IHttpClientFactory clients, IProv
     protected virtual Task<string> ResolveChatEndpointAsync(ChatCompletionOptions request, CancellationToken ct)
         => Task.FromResult(ChatEndpointFor(request.Model));
     protected virtual bool HasPublicCatalog => false;
+    protected virtual Action<object, HttpResponseMessage>? ObserveTextResponse => null;
 
     public virtual async Task<ChatCompletion> CompleteChatAsync(ChatCompletionOptions request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
     {
@@ -658,7 +659,7 @@ internal abstract class CompatibleChatProvider(IHttpClientFactory clients, IProv
         PrepareCompatibleRequest(request);
         var endpoint = await ResolveChatEndpointAsync(request, ct);
         return await NativeHttp.PostAsync<object, ChatCompletion>(client, endpoint, BuildCompatiblePayload(request, false), auth, headers, Json, ct,
-            errorCode: errorCode);
+            observe: ObserveTextResponse, errorCode: errorCode);
     }
 
     public virtual async IAsyncEnumerable<ChatCompletionUpdate> StreamChatAsync(ChatCompletionOptions request, IReadOnlyDictionary<string, string> headers,
@@ -669,7 +670,7 @@ internal abstract class CompatibleChatProvider(IHttpClientFactory clients, IProv
         PrepareCompatibleRequest(request);
         var endpoint = await ResolveChatEndpointAsync(request, ct);
         await foreach (var part in NativeHttp.StreamAsync<object, ChatCompletionUpdate>(client, endpoint, BuildCompatiblePayload(request, true), auth, headers, Json, _ => false, ct,
-            errorCode: errorCode))
+            observe: ObserveTextResponse, errorCode: errorCode))
             yield return part;
     }
 
