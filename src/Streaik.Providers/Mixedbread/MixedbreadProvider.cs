@@ -30,7 +30,9 @@ internal sealed class MixedbreadProvider(IHttpClientFactory clients, IProviderCr
     private static readonly (string Model, string Type)[] RetrievalModels =
     [
         ("mixedbread-ai/mxbai-embed-large-v1", "embedding"),
-        ("mixedbread-ai/mxbai-rerank-v4", "reranking")
+        ("mixedbread-ai/mxbai-rerank-v4", "reranking"),
+        ("mixedbread-ai/mxbai-rerank-v3.1-listwise", "reranking"),
+        ("mixedbread-ai/mxbai-rerank-large-v2", "reranking")
     ];
 
     public override async IAsyncEnumerable<Model> ListModelsAsync([EnumeratorCancellation] CancellationToken ct)
