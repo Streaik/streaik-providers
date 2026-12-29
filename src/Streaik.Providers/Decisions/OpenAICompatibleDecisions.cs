@@ -49,6 +49,12 @@ public static class OpenAICompatibleDecisions
         var (body, upstreamHeaders) = await NativeHttp.PostJsonAsync(client, path, payload, h => h.Authorization = new("Bearer", key), headers, DecisionRequests.Json, ct);
 
         var normalized = normalize is null ? body : normalize(body);
+        ValidateResult(normalized, request, allowNullDistributions);
+        return (normalized, body, upstreamHeaders);
+    }
+
+    internal static void ValidateResult(JsonElement normalized, OpenAIDecisionRequest request, bool allowNullDistributions = false)
+    {
         DecisionResults.RequiredModel(normalized);
         DecisionResults.Usage(normalized);
         var usage = DecisionResults.Property(normalized, "usage");
@@ -90,7 +96,6 @@ public static class OpenAICompatibleDecisions
                     break;
             }
         }
-        return (normalized, body, upstreamHeaders);
     }
 
     internal static DecisionAnswer MapAnswer(DecisionQuestion question, OpenAIDecisionAnswer answer)
