@@ -106,11 +106,12 @@ internal abstract class CompatibleInferenceProvider(IHttpClientFactory clients, 
 
     internal static async Task<RerankingResponse> RerankAsync(HttpClient client, string provider, string key,
         RerankingRequest request, IReadOnlyDictionary<string, string> headers, CancellationToken ct, bool modelLess = false,
-        Func<JsonElement, string?>? errorCode = null)
+        Func<JsonElement, string?>? errorCode = null, bool allowDocumentObjects = false)
     {
         var documents = request.Documents?.Values ?? default;
-        if (documents.ValueKind != JsonValueKind.Array || documents.GetArrayLength() == 0 || Array(documents).Any(x => x.ValueKind != JsonValueKind.String))
-            throw new ProviderRequestException("Reranking requires a nonempty array of strings.");
+        if (documents.ValueKind != JsonValueKind.Array || documents.GetArrayLength() == 0 || Array(documents).Any(x =>
+            x.ValueKind != JsonValueKind.String && !(allowDocumentObjects && x.ValueKind == JsonValueKind.Object)))
+            throw new ProviderRequestException(allowDocumentObjects ? "Expected strings or document objects." : "Reranking requires a nonempty array of strings.");
         if (request.TopN is <= 0) throw new ProviderRequestException("topN must be positive.");
 
         var body = NativeMediaOptions.ReadScoped(provider, request.ProviderOptions, RerankFields);
