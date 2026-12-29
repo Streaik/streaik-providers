@@ -10,11 +10,16 @@ internal static class StaticModelListing
     public static async IAsyncEnumerable<Model> ListAsync(string providerId, string? apiKey, [EnumeratorCancellation] CancellationToken ct)
     {
         if (string.IsNullOrWhiteSpace(apiKey)) yield break;
+        await Task.CompletedTask;
+        foreach (var model in Read(providerId, ct)) yield return model;
+    }
+
+    internal static IEnumerable<Model> Read(string providerId, CancellationToken ct)
+    {
         ct.ThrowIfCancellationRequested();
         var list = ProviderCatalog.ReadModels(providerId)?.Deserialize<ModelResponse>(MediaHttp.Json)
             ?? throw new InvalidOperationException($"Missing model catalog for '{providerId}'.");
         var prefix = $"{providerId}/";
-        await Task.CompletedTask;
         foreach (var model in list.Data)
         {
             ct.ThrowIfCancellationRequested();

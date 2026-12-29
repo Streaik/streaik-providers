@@ -16,7 +16,7 @@ internal abstract class CompatibleChatEmbeddingProvider(IHttpClientFactory clien
         var payload = ChatPayload(request, false);
         var endpoint = await RouteChatAsync(request, payload, ct);
         return await NativeHttp.PostAsync<Dictionary<string, JsonElement>, ChatCompletion>(client, endpoint,
-            payload, ChatAuth(), headers, Json, ct, ObserveTextResponse, NativeErrorCode);
+            payload, ChatAuthFor(request.Model), headers, Json, ct, ObserveTextResponse, NativeErrorCode);
     }
 
     public override async IAsyncEnumerable<ChatCompletionUpdate> StreamChatAsync(ChatCompletionOptions request,
@@ -27,10 +27,11 @@ internal abstract class CompatibleChatEmbeddingProvider(IHttpClientFactory clien
         var payload = ChatPayload(request, true);
         var endpoint = await RouteChatAsync(request, payload, ct);
         await foreach (var part in NativeHttp.StreamAsync<Dictionary<string, JsonElement>, ChatCompletionUpdate>(client, endpoint,
-            payload, ChatAuth(), headers, Json,
+            payload, ChatAuthFor(request.Model), headers, Json,
             part => part.AdditionalProperties?.ContainsKey("error") == true, ct, observe: ObserveTextResponse, errorCode: NativeErrorCode)) yield return part;
     }
 
+    protected virtual Action<System.Net.Http.Headers.HttpRequestHeaders> ChatAuthFor(string model) => ChatAuth();
     protected virtual Action<object, HttpResponseMessage>? ObserveTextResponse => null;
     protected virtual Func<JsonElement, string?>? NativeErrorCode => null;
 

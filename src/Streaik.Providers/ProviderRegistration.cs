@@ -6,6 +6,12 @@ namespace Streaik.Providers;
 
 public sealed record ProviderRegistration(string Id, IReadOnlyList<string> AdditionalHeaders);
 
+// Only hosts with explicitly scoped credentials may call independently provisioned services.
+internal interface IModelCredentials : IProviderCredentials
+{
+    string? GetModelKey(string provider, string model);
+}
+
 /// <summary>Caller-supplied endpoint settings. Registered only by HeaderAuth hosts.</summary>
 public interface IProviderRequestSettings
 {
@@ -87,8 +93,10 @@ public static class ProviderServiceCollectionExtensions
             .ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler { UseCookies = false, AllowAutoRedirect = false });
     }
 
-    private sealed class ConfigurationProviderCredentials(IConfiguration configuration) : IProviderCredentials
+    private sealed class ConfigurationProviderCredentials(IConfiguration configuration) : IModelCredentials
     {
+        public string? GetModelKey(string provider, string model) => configuration[$"Providers:{provider}:Models:{model}:ApiKey"];
+
         public string? GetApiKey(string providerId) => configuration[$"Providers:{providerId}:ApiKey"]
             ?? configuration[providerId == SystemOne.SystemOneProvider.Id ? "SYSTEM_ONE_API_KEY" : $"{providerId.ToUpperInvariant()}_API_KEY"]
             ?? (providerId switch

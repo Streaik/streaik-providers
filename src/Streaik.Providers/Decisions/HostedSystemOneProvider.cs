@@ -141,13 +141,13 @@ internal abstract class HostedSystemOneProvider(IHttpClientFactory clients, IPro
                     && choice.Criteria.Keys.All(key => !string.IsNullOrWhiteSpace(key) && key.Length <= ChoiceNameLimit):
                     item["criteria"] = choice.Criteria;
                     break;
-                case DecisionScoreQuestion score when score.Criteria.Count >= MinimumScoreLevels && score.Criteria.Count <= 10:
+                case DecisionScoreQuestion score when score.Criteria.Count >= MinimumScoreLevels && score.Criteria.Count <= MaximumScoreLevels:
                     item["criteria"] = score.Criteria;
                     break;
                 case DecisionBooleanQuestion boolean:
                     if (boolean.Criteria is { } criteria) item["criteria"] = criteria;
                     break;
-                default: throw new ProviderRequestException($"Choice requires {MinimumChoices}–{limit} named options and Score requires {MinimumScoreLevels}–10 ordered levels.");
+                default: throw new ProviderRequestException($"Choice requires {MinimumChoices}–{limit} named options and Score requires {MinimumScoreLevels}–{MaximumScoreLevels} ordered levels.");
             }
             questions.Add(name, item);
         }
@@ -156,4 +156,5 @@ internal abstract class HostedSystemOneProvider(IHttpClientFactory clients, IPro
 
     protected virtual int ChoiceNameLimit => int.MaxValue;
     protected virtual int MinimumScoreLevels => 2;
+    protected virtual int MaximumScoreLevels => 10;
 }
