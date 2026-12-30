@@ -1,4 +1,3 @@
-using System.Runtime.CompilerServices;
 using System.Text.Json;
 using Microsoft.Extensions.DependencyInjection;
 using Streaik.OpenAI.Models;
@@ -44,41 +43,9 @@ internal sealed partial class TrueFoundryProvider(IHttpClientFactory clients, IP
     public IAsyncEnumerable<StreamingTranscriptionPart> StreamTranscriptionAsync(StreamingTranscriptionRequest request,
         IReadOnlyDictionary<string, string> headers, CancellationToken ct) => Transcriptions.StreamAsync(request, headers, ct);
 
-    public async IAsyncEnumerable<StreamingSpeechPart> StreamSpeechAsync(AudioSpeechRequest request,
-        IReadOnlyDictionary<string, string> headers, [EnumeratorCancellation] CancellationToken ct)
-    {
-        if (string.IsNullOrWhiteSpace(request.Input)) throw new ProviderRequestException("Speech requires text input.");
-        var key = ApiKey();
-        var payload = NativeOptionsPayload.Build(request, Id, Json, mediaOptions: true, legacyMetadata: true, scopedOverrides: SpeechOptions);
-        // Typed OpenAI fields win when both forms of the same option are supplied.
-        if (request.Voice is { } voice) NativeMediaOptions.Set(payload, "voice", voice);
-        if (request.Speed is { } speed) NativeMediaOptions.Set(payload, "speed", speed);
-        if (request.ResponseFormat is { } format) NativeMediaOptions.Set(payload, "response_format", format);
-        if (request.Instructions is { } instructions) NativeMediaOptions.Set(payload, "instructions", instructions);
-        NativeMediaOptions.Set(payload, "stream_format", "sse");
-        using var client = CreateClient();
-        using var message = NativeHttp.Post("audio/speech", payload, Bearer(key), headers, Json, "text/event-stream");
-        using var upstream = await NativeHttp.SendAsync(client, message, ct);
-        if (upstream.Content.Headers.ContentType?.MediaType != "text/event-stream") throw new IOException("TrueFoundry did not return speech events.");
-        yield return new SpeechStreamStartPart();
-        await foreach (var frame in NativeHttp.ReadSseAsync<JsonElement>(upstream, Json, part => String(part, "type") is "speech.audio.done" or "error", ct))
-        {
-            var safe = NativeMediaOptions.SafeResult(frame, key);
-            switch (String(frame, "type"))
-            {
-                case "speech.audio.delta" when String(safe, "audio") is { Length: > 0 } audio:
-                    var fields = ToObject(safe);
-                    fields.Remove("audio");
-                    yield return new SpeechAudioPart { Audio = audio, ProviderMetadata = NativeMediaOptions.Metadata(Id, fields) };
-                    break;
-                case "speech.audio.done":
-                    yield return new SpeechFinishPart { ProviderMetadata = NativeMediaOptions.Metadata(Id, safe) };
-                    yield break;
-                case "error": throw new IOException("TrueFoundry speech stream failed.");
-            }
-        }
-        throw new IOException("TrueFoundry speech stream ended without completion.");
-    }
+    public IAsyncEnumerable<StreamingSpeechPart> StreamSpeechAsync(AudioSpeechRequest request,
+        IReadOnlyDictionary<string, string> headers, CancellationToken ct)
+        => StreamCompatibleSpeechAsync(request, headers, ct);
 
     public IAsyncEnumerable<StreamingSpeechPart> StreamSpeechAsync(StreamingSpeechRequest request,
         IReadOnlyDictionary<string, string> headers, CancellationToken ct)

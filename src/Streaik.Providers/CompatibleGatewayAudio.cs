@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using System.Text.Json;
 using Microsoft.AspNetCore.Http;
 using Streaik.ChatCompletions.Models;
@@ -55,7 +56,49 @@ internal abstract class CompatibleGatewayAudio(IHttpClientFactory clients, IProv
         return await NativeHttp.SendAsync(client, message, ct, errorCode: NativeErrorCode);
     }
 
-    public Task<TranscriptionResponse> TranscribeAsync(string model, Stream audio, string mediaType, string fileName,
+    protected async IAsyncEnumerable<StreamingSpeechPart> StreamCompatibleSpeechAsync(AudioSpeechRequest request,
+        IReadOnlyDictionary<string, string> headers, [EnumeratorCancellation] CancellationToken ct)
+    {
+        if (string.IsNullOrWhiteSpace(request.Input)) throw new ProviderRequestException("Speech requires text input.");
+        var key = ApiKey();
+        var payload = NativeOptionsPayload.Build(request, ProviderId, Json, mediaOptions: true, legacyMetadata: true, scopedOverrides: SpeechOptions);
+        // Typed OpenAI fields win when both forms of the same option are supplied.
+        if (request.Voice is { } voice) NativeMediaOptions.Set(payload, "voice", voice);
+        if (request.Speed is { } speed) NativeMediaOptions.Set(payload, "speed", speed);
+        if (request.ResponseFormat is { } format) NativeMediaOptions.Set(payload, "response_format", format);
+        if (request.Instructions is { } instructions) NativeMediaOptions.Set(payload, "instructions", instructions);
+        NativeMediaOptions.Set(payload, "stream_format", "sse");
+        using var client = CreateClient();
+        using var message = NativeHttp.Post("audio/speech", payload, Bearer(key), headers, Json, "text/event-stream");
+        using var upstream = await NativeHttp.SendAsync(client, message, ct, errorCode: NativeErrorCode);
+        if (upstream.Content.Headers.ContentType?.MediaType != "text/event-stream") throw new IOException("The provider did not return speech events.");
+        yield return new SpeechStreamStartPart();
+        await foreach (var frame in NativeHttp.ReadSseAsync<JsonElement>(upstream, Json, part => String(part, "type") is "speech.audio.done" or "error", ct))
+        {
+            var safe = NativeMediaOptions.SafeResult(frame, key);
+            switch (String(frame, "type"))
+            {
+                case "speech.audio.delta" when String(safe, "audio") is { Length: > 0 } audio:
+                    var fields = ToObject(safe);
+                    fields.Remove("audio");
+                    yield return new SpeechAudioPart { Audio = audio, AudioFormat = new() { Type = NativeMediaOptions.StringOption(payload, "response_format") ?? "mp3" },
+                        ProviderMetadata = NativeMediaOptions.Metadata(ProviderId, fields) };
+                    break;
+                case "speech.audio.done":
+                    yield return new SpeechFinishPart { ProviderMetadata = NativeMediaOptions.Metadata(ProviderId, safe),
+                        Usage = NativeUsage(safe) is { ValueKind: JsonValueKind.Object } usage ? new()
+                        {
+                            InputTokens = ProviderModelJson.ReadInt32(usage, "input_tokens"), OutputTokens = ProviderModelJson.ReadInt32(usage, "output_tokens"),
+                            Raw = usage.EnumerateObject().ToDictionary(p => p.Name, p => p.Value)
+                        } : null };
+                    yield break;
+                case "error": throw new IOException("The provider speech stream failed.");
+            }
+        }
+        throw new IOException("The provider speech stream ended without completion.");
+    }
+
+    public virtual Task<TranscriptionResponse> TranscribeAsync(string model, Stream audio, string mediaType, string fileName,
         string? language, IReadOnlyDictionary<string, JsonElement>? options, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
         => Transcriptions.TranscribeAsync(model, audio, mediaType, fileName, language, options, headers, ct);
 
