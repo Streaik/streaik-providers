@@ -139,7 +139,7 @@ internal sealed partial class SonioxProvider
             {
                 "language_hints" => value is JsonArray hints && hints.All(hint => Text(hint) is not null),
                 "client_reference_id" => Text(value) is { Length: <= 256 },
-                "context" => value is JsonObject,
+                "context" => value is JsonObject || Text(value) is not null,
                 _ => value is JsonValue flag && flag.TryGetValue<bool>(out _)
             };
             if (!valid) throw new ProviderRequestException($"Invalid Soniox {key} option.");
