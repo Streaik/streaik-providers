@@ -8,6 +8,8 @@ namespace Streaik.Providers;
 internal sealed partial class RunwayProvider
 {
     private const string Upscale = "magnific_video_upscaler_creative";
+    private const string FrameRate = "enhance_frame_rate";
+    private const string Hdr = "ruby";
     private static readonly HashSet<string> Presets = new(StringComparer.OrdinalIgnoreCase)
         { "game-character", "music-superstar", "game-character-man", "cat-character", "influencer", "tennis-coach", "human-resource", "fashion-designer", "cooking-teacher" };
 
@@ -18,19 +20,23 @@ internal sealed partial class RunwayProvider
         var references = request.InputReferences?.ToArray() ?? [];
         var warnings = new List<object>();
         void Unsupported(string feature, bool when) { if (when) warnings.Add(new { type = "unsupported", feature }); }
-        Unsupported("fps", request.Fps is not null);
+        var frameRate = model.Equals(FrameRate, StringComparison.OrdinalIgnoreCase);
+        Unsupported("fps", request.Fps is not null && !frameRate);
         Unsupported("n", request.N is > 1);
         Unsupported("frameImages", request.FrameImages?.Any() == true);
         payload["model"] = model;
         string path;
-        if (model.Equals(Upscale, StringComparison.OrdinalIgnoreCase))
+        if (model.Equals(Upscale, StringComparison.OrdinalIgnoreCase) || frameRate || model.Equals(Hdr, StringComparison.OrdinalIgnoreCase))
         {
-            path = "video_upscale";
-            payload["model"] = Upscale;
+            var upscale = model.Equals(Upscale, StringComparison.OrdinalIgnoreCase);
+            path = upscale || frameRate ? "video_upscale" : "video_to_hdr";
+            payload["model"] = upscale ? Upscale : frameRate ? FrameRate : Hdr;
             var video = references.FirstOrDefault(r => HasType(r, "video/")) ?? (HasType(request.Image, "video/") ? request.Image : null);
             if (video is not null) payload["videoUri"] = VideoUri(video);
-            RequireNativeString(payload, "videoUri", "Runway upscaling requires a video reference.");
-            if (payload["resolution"] is null && request.Resolution is { } resolution) payload["resolution"] = resolution;
+            RequireNativeString(payload, "videoUri", "Runway video processing requires a video reference.");
+            if (upscale && payload["resolution"] is null && request.Resolution is { } resolution) payload["resolution"] = resolution;
+            else Unsupported("resolution", !upscale && request.Resolution is not null);
+            if (frameRate && payload["targetFramerate"] is null && request.Fps is { } fps) payload["targetFramerate"] = fps.ToString(System.Globalization.CultureInfo.InvariantCulture);
             Unsupported("prompt", !string.IsNullOrWhiteSpace(request.Prompt));
             Unsupported("duration", request.Duration is not null);
             Unsupported("seed", request.Seed is not null);
