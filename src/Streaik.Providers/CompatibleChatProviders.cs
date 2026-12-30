@@ -41,6 +41,9 @@ public static class CompatibleChatProviderRegistration
     public static IServiceCollection AddDeepSeek(this IServiceCollection services)
         => Add<DeepSeek>(services, "deepseek", "https://api.deepseek.com/", "anthropic-version", "anthropic-beta");
 
+    public static IServiceCollection AddKraftonAI(this IServiceCollection services)
+        => Add<KraftonAI>(services, "kraftonai", "https://raon-api.krafton.ai/v1/", "anthropic-version");
+
     public static IServiceCollection AddGroq(this IServiceCollection services)
         => Add<GroqProvider>(services, "groq", "https://api.groq.com/openai/v1/");
 
@@ -203,6 +206,23 @@ public static class CompatibleChatProviderRegistration
 
     private sealed class DeepSeek(IHttpClientFactory clients, IProviderCredentials credentials)
         : CompatibleTextProvider(clients, credentials, "deepseek", "anthropic/v1/messages");
+
+    private sealed class KraftonAI(IHttpClientFactory clients, IProviderCredentials credentials)
+        : CompatibleTextProvider(clients, credentials, "kraftonai", "messages", nativeOptionEnvelopes: true, messagesApiKeyOnly: true)
+    {
+        protected override string ReadModelType(JsonElement model) => "language";
+        protected override bool AcceptChatOptionEnvelopes => true;
+
+        protected override void PrepareCompatibleRequest(ChatCompletionOptions request)
+        {
+            base.PrepareCompatibleRequest(request);
+            // Raon emits reasoning but expects reasoning_content on replay, including tool turns.
+            foreach (var message in request.Messages)
+                if (message.Role == "assistant" && message.AdditionalProperties is { } fields
+                    && fields.Remove("reasoning", out var reasoning))
+                    fields.TryAdd("reasoning_content", reasoning);
+        }
+    }
 
     private sealed class IndieRouter(IHttpClientFactory clients, IProviderCredentials credentials)
         : CompatibleTextProvider(clients, credentials, "indierouter", "messages", nativeOptionEnvelopes: true, errorCode: OpenAIErrorCode)
@@ -647,11 +667,11 @@ public static class CompatibleChatProviderRegistration
 }
 
 internal abstract class CompatibleTextProvider(IHttpClientFactory clients, IProviderCredentials credentials, string id, string messagesPath, string prefix = "",
-    bool nativeOptionEnvelopes = false, Func<JsonElement, string?>? errorCode = null)
+    bool nativeOptionEnvelopes = false, Func<JsonElement, string?>? errorCode = null, bool messagesApiKeyOnly = false)
     : CompatibleChatProvider(clients, credentials, id, prefix, errorCode), IResponsesProvider, IMessagesProvider, INativeChatOptionsProvider
 {
     private readonly BearerTextEndpoints _text = new(clients, credentials, id, prefix: prefix, defaultAnthropicVersion: "2023-06-01", messagesPath: messagesPath,
-        providerOptionsEnvelope: nativeOptionEnvelopes, legacyMetadata: nativeOptionEnvelopes, errorCode: errorCode);
+        providerOptionsEnvelope: nativeOptionEnvelopes, legacyMetadata: nativeOptionEnvelopes, errorCode: errorCode, messagesApiKeyOnly: messagesApiKeyOnly);
 
     public Task<ResponseResult> CreateResponseAsync(ResponseRequest request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
         => _text.CreateResponseAsync(request, headers, ct);
