@@ -25,6 +25,22 @@ internal static class HttpFileTranscription
         };
     }
 
+    internal static TranscriptionResponse TimedTranscript(JsonElement raw, string id, string model, string key,
+        string durationField, HttpResponseMessage response)
+    {
+        var body = NativeMediaOptions.SafeResult(raw, key);
+        var headers = NativeHttp.SafeResponseMetadataHeaders(response);
+        var words = Timings(body, "words", "text").Where(w => !string.IsNullOrWhiteSpace(w.Text)).ToArray();
+        return new()
+        {
+            Text = String(body, "text") ?? throw new JsonException($"Missing {id} transcript."),
+            Language = String(body, "language_code"), DurationInSeconds = Number(body, durationField),
+            Words = words, Segments = Property(body, "segments").ValueKind == JsonValueKind.Array ? Timings(body, "segments", "text").ToArray() : words,
+            Usage = UsageCounts(body, durationField), ProviderMetadata = Metadata(id, body, headers),
+            Response = new() { ModelId = model, Timestamp = DateTime.UtcNow, Body = body, Headers = headers }
+        };
+    }
+
     internal static IEnumerable<TranscriptionSegment> Timings(JsonElement raw, string array, string text)
     {
         foreach (var item in Array(Property(raw, array)))
