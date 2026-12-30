@@ -108,6 +108,7 @@ public static class ProviderServiceCollectionExtensions
             {
                 SystemOneModels.SystemOneModelsProvider.Id => configuration["SYSTEMONE_API_KEY"],
                 GeluAIProvider.Id => configuration["GELU_API_KEY"],
+                SawtakArabiProvider.Id => configuration["SAWTAK_API_KEY"],
                 GenZiAIProvider.Id => configuration["GENZI_API_KEY"],
                 "broadrouter" => configuration["BROADNET_API_KEY"],
                 "decisionsapi" => configuration["DECISIONS_API_KEY"],

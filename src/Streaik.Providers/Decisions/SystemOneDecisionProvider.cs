@@ -176,9 +176,10 @@ internal abstract class SystemOneDecisionProvider(IHttpClientFactory clients, IP
         var output = TokenCount(usage, "output_tokens");
         if ((long)(input ?? 0) + (output ?? 0) > int.MaxValue) throw new JsonException("Invalid Decision API token total.");
         var model = ResolveResponseModel(result, request.Model);
-        return new(model, safe, safeHeaders, answers, input, output, HeaderCost(safeHeaders) ?? await DecisionCostAsync(client, model, usage, ct));
+        return new(model, safe, safeHeaders, answers, input, output, ResponseCost(safe, safeHeaders) ?? await DecisionCostAsync(client, model, usage, ct));
     }
 
+    protected virtual decimal? ResponseCost(JsonElement body, Dictionary<string, string?> headers) => HeaderCost(headers);
     protected virtual decimal? HeaderCost(Dictionary<string, string?> headers) => null;
     protected virtual string ChoiceDescription(OpenAIDecisionChoiceValue value, string? description) => Describe(value.Value.ToString(), description);
     protected virtual bool ForwardDirectHeaders => false;
