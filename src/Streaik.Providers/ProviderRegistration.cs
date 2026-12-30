@@ -114,6 +114,8 @@ public static class ProviderServiceCollectionExtensions
                 "decisionsapi" => configuration["DECISIONS_API_KEY"],
                 "ezolabs" => configuration["EZO_API_KEY"],
                 "audiopodai" => configuration["AUDIOPOD_API_KEY"],
+                SimularProvider.Id => configuration["SAI_API_KEY"],
+                WaveTranscribeProvider.Id => configuration["WAVE_TRANSCRIBE_API_KEY"],
                 TegeurinAIProvider.Id => configuration["TEGEURIN_API_KEY"],
                 FaurInferProvider.Id => configuration["FAUR_API_KEY"],
                 DataVaultProvider.Id => configuration["DV_API_KEY"],

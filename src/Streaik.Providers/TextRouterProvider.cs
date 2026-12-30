@@ -53,12 +53,15 @@ internal abstract partial class RouterChatTransport(IHttpClientFactory clients, 
     protected virtual bool SupportsCompletions => this is HopscotchLabsProvider;
     protected virtual bool RequestStreamUsage => false;
     protected virtual bool AnonymousDiscovery => HasPublicCatalog;
+    protected virtual void ValidateEnvelope(JsonElement raw) { }
     private async Task<IEnumerable<JsonElement>> RowsAsync(CancellationToken ct)
     {
         if (catalog is null)
         {
             using var client = CreateClient();
-            catalog = await NativeHttp.GetAsync<JsonElement>(client, "models", AnonymousDiscovery ? _ => { } : ChatAuth(), ct);
+            var result = await NativeHttp.GetAsync<JsonElement>(client, "models", AnonymousDiscovery ? _ => { } : ChatAuth(), ct);
+            ValidateEnvelope(result);
+            catalog = result;
         }
         return Array(Property(catalog.Value, "data")).Where(IsModelAvailable);
     }
@@ -116,10 +119,15 @@ internal abstract partial class RouterChatTransport(IHttpClientFactory clients, 
     {
         var body = NativeOptionsPayload.Build(request, ProviderId, json, stream, mediaOptions: true, legacyMetadata: true,
             scopedOverrides: path == "chat/completions" ? ChatOverrides : null);
-        if (path == "responses" && this is PowerspringProvider or HackrouterProvider &&
+        if (path == "responses" && this is PowerspringProvider or HackrouterProvider or SoniloProvider &&
             (body.GetValueOrDefault("background").ValueKind == JsonValueKind.True || body.GetValueOrDefault("store").ValueKind == JsonValueKind.True
             || new[] { "previous_response_id", "conversation", "prompt" }.Any(k => body.GetValueOrDefault(k).ValueKind is not (JsonValueKind.Null or JsonValueKind.Undefined))))
             throw new ProviderRequestException("This Responses endpoint is stateless. Send the full input.", 422);
+        if (this is SoniloProvider)
+        {
+            if (body.GetValueOrDefault("store").ValueKind == JsonValueKind.False) body.Remove("store");
+            if (body.GetValueOrDefault("background").ValueKind == JsonValueKind.False) body.Remove("background");
+        }
         if (path == "chat/completions" && stream && RequestStreamUsage)
         {
             var options = body.GetValueOrDefault("stream_options");
@@ -147,6 +155,7 @@ internal abstract partial class RouterChatTransport(IHttpClientFactory clients, 
         var legacy = message.RequestUri?.OriginalString == "completions";
         using var response = await NativeHttp.SendAsync(client, message, ct, errorCode: ErrorCode);
         var raw = await NativeHttp.ReadAsync<JsonElement>(response, Json, ct);
+        ValidateEnvelope(raw);
         if (legacy) raw = HopscotchLabsProvider.FromCompletion(raw, false);
         var receipt = await TextReceiptAsync(response, raw, path, false, default, ct);
         return Enrich(raw, receipt, path).Deserialize<TResult>(json) ?? throw new JsonException("Missing inference response.");
@@ -166,6 +175,7 @@ internal abstract partial class RouterChatTransport(IHttpClientFactory clients, 
         {
             if (frame.Data == "[DONE]") { done = true; break; }
             var raw = TrustedMetadata(JsonSerializer.Deserialize<JsonElement>(frame.Data));
+            ValidateEnvelope(raw);
             var type = String(raw, "type");
             if (frame.Event == "error" && type != "error" && Property(raw, "error").ValueKind != JsonValueKind.Object)
                 throw new IOException("Upstream stream terminated with an error.");
