@@ -315,6 +315,7 @@ internal abstract class SystemOneDecisionProvider(IHttpClientFactory clients, IP
         double Confidence(double fallback) => confidence.ValueKind is JsonValueKind.Undefined or JsonValueKind.Null ? fallback : Probability(confidence);
         return (question, value) switch
         {
+            (_, DecisionRefusalAnswer) => new OpenAIDecisionRefusalAnswer { Name = question.Name },
             (OpenAIDecisionPredicateQuestion, DecisionBooleanAnswer answer) => new OpenAIDecisionPredicateAnswer { Name = question.Name, Probability = answer.Probability },
             (OpenAIDecisionChoiceQuestion choice, DecisionChoiceAnswer { Probabilities: { } probabilities } answer) => new OpenAIDecisionChoiceAnswer
             { Name = question.Name, Choice = choice.Choices[int.Parse(answer.Choice.AsSpan("option-".Length), CultureInfo.InvariantCulture)].Value,
