@@ -259,7 +259,7 @@ internal sealed partial class GoogleGeminiProvider : IChatBridgeProvider
         }
     }
 
-    private static InteractionRequest ChatInteraction(ChatCompletionOptions request, bool stream, JsonElement? options,
+    internal static InteractionRequest ChatInteraction(ChatCompletionOptions request, bool stream, JsonElement? options,
         IReadOnlyList<InteractionMcpServerTool>? mcp)
     {
         var isAgent = GoogleModelIds.IsAgent(request.Model);
@@ -425,7 +425,7 @@ internal sealed partial class GoogleGeminiProvider : IChatBridgeProvider
         catch (Exception ex) when (ex is JsonException or InvalidOperationException) { throw UnsupportedTool(); }
     }
 
-    private static ChatCompletionMessageToolCall FunctionCall(JsonElement step)
+    internal static ChatCompletionMessageToolCall FunctionCall(JsonElement step)
     {
         var id = String(step, "id") ?? throw new JsonException("Missing Google function call ID.");
         var name = String(step, "name") ?? throw new JsonException("Missing Google function name.");
@@ -507,7 +507,7 @@ internal sealed partial class GoogleGeminiProvider : IChatBridgeProvider
 
     private static ProviderRequestException InteractionFailed() => new("The Google request did not complete successfully.", 502);
 
-    private static ChatCompletionUsage? ParseInteractionUsage(JsonElement usage)
+    internal static ChatCompletionUsage? ParseInteractionUsage(JsonElement usage)
     {
         if (Tokens("total_input_tokens") is not { } input || Tokens("total_output_tokens") is not { } output) return null;
         var cached = Tokens("total_cached_tokens");

@@ -35,7 +35,8 @@ internal static class InferenceJob
     internal static async Task<Snapshot> WaitAsync(HttpClient client, HttpResponseMessage accepted, string provider,
         string key, IReadOnlyDictionary<string, string> headers, string route, string completed, TimeSpan interval, CancellationToken ct,
         string? apiKeyHeader = null, bool requireStatus = false, TimeSpan? waitLimit = null,
-        TimeSpan? maximumInterval = null, Func<JsonElement, ProviderRequestException>? failure = null)
+        TimeSpan? maximumInterval = null, Func<JsonElement, ProviderRequestException>? failure = null,
+        TimeSpan? minimumInterval = null, bool retryServerErrors = false)
     {
         var timeout = waitLimit ?? WaitLimit;
         using var budget = CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -47,6 +48,7 @@ internal static class InferenceJob
             while (true)
             {
                 var delay = retry?.Delta ?? retry?.Date - DateTimeOffset.UtcNow ?? interval;
+                if (minimumInterval is { } floor && delay < floor) delay = floor;
                 await Task.Delay(delay < MinimumDelay ? MinimumDelay : delay > timeout ? timeout : delay, token);
                 if (maximumInterval is { } maximum)
                     interval = TimeSpan.FromMilliseconds(Math.Min(maximum.TotalMilliseconds, interval.TotalMilliseconds * 2));
@@ -56,7 +58,7 @@ internal static class InferenceJob
                 NativeHttp.ApplyHeaders(request, headers);
                 using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, token);
                 retry = response.Headers.RetryAfter;
-                if (response.StatusCode is HttpStatusCode.TooManyRequests or HttpStatusCode.ServiceUnavailable) continue;
+                if (response.StatusCode is HttpStatusCode.TooManyRequests or HttpStatusCode.ServiceUnavailable || retryServerErrors && (int)response.StatusCode >= 500) continue;
                 await NativeHttp.EnsureSuccessAsync(response, request, client.DefaultRequestHeaders, token);
                 if (response.StatusCode == HttpStatusCode.Accepted) continue;
                 var result = await ReadAsync(response, token);

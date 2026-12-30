@@ -144,6 +144,8 @@ internal static class NativeMediaOptions
         completed.Quality = result.Quality;
         completed.Size = result.Size;
         var wire = (JsonObject)JsonSerializer.SerializeToNode(completed, completed.GetType(), Json)!;
+        if (result.Usage is null && ImageProviderUsage.Get(result) is { ValueKind: JsonValueKind.Object } usage)
+            wire["usage"] = Copy(usage);
         if (result.AdditionalProperties?.TryGetValue("providerMetadata", out var metadata) == true)
             wire["providerMetadata"] = Copy(metadata);
         return JsonSerializer.SerializeToElement(wire, Json);
