@@ -35,7 +35,7 @@ public static class DecisionRequests
         }
     }
 
-    internal static void Validate(DecisionRequest request, bool requiresInstructions = true)
+    internal static void Validate(DecisionRequest request, bool requiresInstructions = true, bool supportsBox = false)
     {
         if (string.IsNullOrWhiteSpace(request.Model) || request.State is null || request.Questions is not { Count: > 0 })
             throw new ProviderRequestException("Decisions requires a model, state, and at least one question.");
@@ -45,6 +45,7 @@ public static class DecisionRequests
         {
             if (string.IsNullOrWhiteSpace(id) || question is null || requiresInstructions && question.Instructions is null)
                 throw new ProviderRequestException("Every decision question requires a nonempty ID and instructions.");
+            if (supportsBox && question is DecisionBoxQuestion { Instructions: not null }) continue;
             if (question is not (DecisionBooleanQuestion or DecisionChoiceQuestion { Criteria.Count: > 0 } or DecisionScoreQuestion { Criteria.Count: > 0 }))
                 throw new ProviderRequestException($"Unsupported question type or invalid criteria for '{id}'.");
         }

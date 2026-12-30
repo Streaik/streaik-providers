@@ -10,19 +10,11 @@ using static Streaik.Providers.Decisions.DecisionResults;
 namespace Streaik.Providers.Decisions;
 
 internal abstract class HostedSystemOneProvider(IHttpClientFactory clients, IProviderCredentials credentials, string id)
-    : SystemOneDecisionProvider(clients, credentials, id)
+    : DirectSystemOneProvider(clients, credentials, id)
 {
-    private static readonly JsonSerializerOptions HostedJson = new(Json) { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
-    protected sealed override bool DirectResult => true;
-    protected sealed override JsonSerializerOptions WireJson => HostedJson;
-    protected sealed override bool IsNoulOnly(string model) => false;
     protected abstract string ModelsPath { get; }
     protected abstract string ModelsField { get; }
     protected abstract Model? DescribeModel(JsonElement row);
-    protected virtual bool SupportsImages => false;
-
-    internal bool IsTrackingHeader(string name) => AdditionalResponseHeader(name) || name.ToLowerInvariant() is
-        "x-request-id" or "x-ratelimit-limit" or "x-ratelimit-remaining" or "x-ratelimit-reset" or "retry-after";
 
     public sealed override async IAsyncEnumerable<Model> ListModelsAsync([EnumeratorCancellation] CancellationToken ct)
     {
@@ -40,6 +32,20 @@ internal abstract class HostedSystemOneProvider(IHttpClientFactory clients, IPro
     }
 
     protected override Task ValidateModelAsync(string model, CancellationToken ct) => Task.CompletedTask;
+}
+
+// Direct System One results are independent of whether discovery is static or hosted.
+internal abstract class DirectSystemOneProvider(IHttpClientFactory clients, IProviderCredentials credentials, string id)
+    : SystemOneDecisionProvider(clients, credentials, id)
+{
+    private static readonly JsonSerializerOptions HostedJson = new(Json) { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
+    protected sealed override bool DirectResult => true;
+    protected sealed override JsonSerializerOptions WireJson => HostedJson;
+    protected sealed override bool IsNoulOnly(string model) => false;
+    protected virtual bool SupportsImages => false;
+
+    internal bool IsTrackingHeader(string name) => AdditionalResponseHeader(name) || name.ToLowerInvariant() is
+        "x-request-id" or "x-ratelimit-limit" or "x-ratelimit-remaining" or "x-ratelimit-reset" or "retry-after";
 
     protected override OpenAIDecisionUsage? MapOpenAIUsage(JsonElement usage, int? input, int? output)
         // The compatibility contract cannot represent partial counts. Native usage and telemetry can.
@@ -147,6 +153,7 @@ internal abstract class HostedSystemOneProvider(IHttpClientFactory clients, IPro
                 case DecisionBooleanQuestion boolean:
                     if (boolean.Criteria is { } criteria) item["criteria"] = criteria;
                     break;
+                case DecisionBoxQuestion when SupportsBox: break;
                 default: throw new ProviderRequestException($"Choice requires {MinimumChoices}–{limit} named options and Score requires {MinimumScoreLevels}–{MaximumScoreLevels} ordered levels.");
             }
             questions.Add(name, item);

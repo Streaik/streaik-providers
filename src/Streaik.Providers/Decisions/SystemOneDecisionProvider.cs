@@ -25,6 +25,7 @@ internal abstract class SystemOneDecisionProvider(IHttpClientFactory clients, IP
     protected virtual int QuestionLimit => 8;
     protected virtual int MinimumChoices => 2;
     protected virtual bool RequiresInstructions => true;
+    protected virtual bool SupportsBox => false;
     protected virtual bool DirectResult => false;
     protected virtual string DecisionPath => "v1/systemone";
     protected string ProviderId => id;
@@ -133,7 +134,7 @@ internal abstract class SystemOneDecisionProvider(IHttpClientFactory clients, IP
 
     private async Task<Reply> SendAsync(DecisionRequest request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
     {
-        Validate(request, requiresInstructions: RequiresInstructions);
+        Validate(request, requiresInstructions: RequiresInstructions, supportsBox: SupportsBox);
         await ValidateModelAsync(request.Model, ct);
         if (request.Questions.Count > QuestionLimit) throw new ProviderRequestException($"Decision API accepts at most {QuestionLimit} questions.");
 
@@ -288,7 +289,7 @@ internal abstract class SystemOneDecisionProvider(IHttpClientFactory clients, IP
         && !string.IsNullOrWhiteSpace(String(item, "content")) && (output ? String(item, "role") == "assistant"
             : String(item, "role") is "system" or "user" or "assistant" or "tool");
 
-    private DecisionAnswer ReadAnswer(DecisionQuestion question, JsonElement answer)
+    protected virtual DecisionAnswer ReadAnswer(DecisionQuestion question, JsonElement answer)
     {
         var expected = question is DecisionBooleanQuestion ? "noul" : question.Type;
         if (String(answer, "type") != expected) throw new JsonException("Decision API answer type does not match the question.");
