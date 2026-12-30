@@ -57,7 +57,9 @@ internal sealed class VoyageAIProvider(IHttpClientFactory clients, IProviderCred
         }
         else if (contextual)
         {
-            if (!fields.ContainsKey("inputs")) fields["inputs"] = ContextualInputs(request.Input);
+            if (!fields.ContainsKey("inputs"))
+                fields["inputs"] = fields["enable_auto_chunking"]?.GetValueKind() == JsonValueKind.True
+                    ? AutoChunkInputs(request.Input) : ContextualInputs(request.Input);
         }
         else if (request.Input.ValueKind == JsonValueKind.String || IsStrings(request.Input)) fields["input"] = Copy(request.Input);
         else throw new ProviderRequestException("Voyage text embeddings require a string or an array of strings.");
@@ -127,6 +129,14 @@ internal sealed class VoyageAIProvider(IHttpClientFactory clients, IProviderCred
 
     private static bool IsStrings(JsonElement input) => input.ValueKind == JsonValueKind.Array
         && input.EnumerateArray().All(item => item.ValueKind == JsonValueKind.String);
+
+    // Auto chunking requires a flat list of full-document strings.
+    private static JsonNode? AutoChunkInputs(JsonElement input)
+    {
+        if (input.ValueKind == JsonValueKind.String) return new JsonArray(Copy(input));
+        if (IsStrings(input)) return Copy(input);
+        throw new ProviderRequestException("Voyage auto-chunked contextual embeddings require a string or an array of strings.");
+    }
 
     private static JsonNode? ContextualInputs(JsonElement input)
     {
