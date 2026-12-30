@@ -107,6 +107,7 @@ public static class ProviderServiceCollectionExtensions
             ?? (providerId switch
             {
                 SystemOneModels.SystemOneModelsProvider.Id => configuration["SYSTEMONE_API_KEY"],
+                SiemaAIProvider.Id => configuration["SIEMA_API_KEY"],
                 GeluAIProvider.Id => configuration["GELU_API_KEY"],
                 SawtakArabiProvider.Id => configuration["SAWTAK_API_KEY"],
                 GenZiAIProvider.Id => configuration["GENZI_API_KEY"],
