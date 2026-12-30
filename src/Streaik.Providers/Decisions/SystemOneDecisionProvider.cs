@@ -132,9 +132,11 @@ internal abstract class SystemOneDecisionProvider(IHttpClientFactory clients, IP
         return (state, default, state);
     }
 
+    protected virtual bool HasNativeQuestions(DecisionRequest request) => false;
+
     private async Task<Reply> SendAsync(DecisionRequest request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
     {
-        Validate(request, requiresInstructions: RequiresInstructions, supportsBox: SupportsBox);
+        Validate(request, requiresInstructions: RequiresInstructions, supportsBox: SupportsBox, hasNativeQuestions: HasNativeQuestions(request));
         await ValidateModelAsync(request.Model, ct);
         if (request.Questions.Count > QuestionLimit) throw new ProviderRequestException($"Decision API accepts at most {QuestionLimit} questions.");
 

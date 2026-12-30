@@ -35,9 +35,9 @@ public static class DecisionRequests
         }
     }
 
-    internal static void Validate(DecisionRequest request, bool requiresInstructions = true, bool supportsBox = false)
+    internal static void Validate(DecisionRequest request, bool requiresInstructions = true, bool supportsBox = false, bool hasNativeQuestions = false)
     {
-        if (string.IsNullOrWhiteSpace(request.Model) || request.State is null || request.Questions is not { Count: > 0 })
+        if (string.IsNullOrWhiteSpace(request.Model) || request.State is null || request.Questions is null || request.Questions.Count == 0 && !hasNativeQuestions)
             throw new ProviderRequestException("Decisions requires a model, state, and at least one question.");
         if (request.MaxOutputTokens is not null || request.Reasoning is not null)
             throw new ProviderRequestException("This Decisions provider does not support maxOutputTokens or reasoning.");
