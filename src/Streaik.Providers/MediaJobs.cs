@@ -52,12 +52,13 @@ internal static class MediaJobs
         return fields;
     }
 
-    internal static SpeechProviderResponse Speech(string id, ArraySegment<byte> bytes, string mime, JsonElement metadata, JsonElement? usage)
+    internal static SpeechProviderResponse Speech(string id, ArraySegment<byte> bytes, string mime, JsonElement metadata, JsonElement? usage,
+        Dictionary<string, string>? responseHeaders = null)
     {
         if (bytes.Count == 0) throw new JsonException("Missing speech audio.");
         var content = new ByteArrayContent(bytes.Array!, bytes.Offset, bytes.Count);
         content.Headers.ContentType = new(mime);
-        return new(content, NativeMediaOptions.Metadata(id, metadata)) { ResponseBody = metadata, Usage = usage };
+        return new(content, NativeMediaOptions.Metadata(id, metadata)) { ResponseBody = metadata, Usage = usage, ResponseHeaders = responseHeaders };
     }
 
     internal static TranscriptionResponse Transcript(string id, JsonElement data, JsonElement metadata, JsonElement? usage,

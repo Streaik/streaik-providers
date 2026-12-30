@@ -5,9 +5,10 @@ using Streaik.Responses.Streaming;
 namespace Streaik.Providers;
 
 internal abstract class CompatibleNativeGatewayText(IHttpClientFactory clients, IProviderCredentials credentials, string id,
-    bool preserveBatchTranscriptDetails = false, bool messagesApiKeyOnly = false, Func<System.Text.Json.JsonElement, decimal?>? transcriptUsageCost = null)
+    bool preserveBatchTranscriptDetails = false, bool messagesApiKeyOnly = false, Func<System.Text.Json.JsonElement, decimal?>? transcriptUsageCost = null,
+    Func<HttpResponseMessage, decimal?>? transcriptCost = null, Action<Dictionary<string, System.Text.Json.JsonElement>>? transcriptFields = null)
     : CompatibleGatewayAudio(clients, credentials, id, preserveBatchTranscriptDetails: preserveBatchTranscriptDetails,
-        transcriptUsageCost: transcriptUsageCost), IResponsesProvider, IMessagesProvider
+        transcriptUsageCost: transcriptUsageCost, transcriptCost: transcriptCost, transcriptFields: transcriptFields), IResponsesProvider, IMessagesProvider
 {
     private readonly BearerTextEndpoints text = new(clients, credentials, id, messagesPath: "messages",
         defaultAnthropicVersion: "2023-06-01", providerOptionsEnvelope: true, legacyMetadata: true, messagesApiKeyOnly: messagesApiKeyOnly);

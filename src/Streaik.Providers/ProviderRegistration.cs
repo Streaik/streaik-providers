@@ -116,6 +116,8 @@ public static class ProviderServiceCollectionExtensions
                 TegeurinAIProvider.Id => configuration["TEGEURIN_API_KEY"],
                 FaurInferProvider.Id => configuration["FAUR_API_KEY"],
                 DataVaultProvider.Id => configuration["DV_API_KEY"],
+                InferencePortAIProvider.Id => configuration["IP_API_KEY"],
+                S2SpeechProvider.Id => configuration["AIVISION_API_KEY"],
                 _ => null
             });
     }
