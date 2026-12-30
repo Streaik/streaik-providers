@@ -5,9 +5,24 @@ using static Streaik.Providers.MediaHttp;
 
 namespace Streaik.Providers;
 
-internal abstract partial class TextRouterProvider
+internal abstract partial class RouterChatTransport
 {
     protected sealed record Receipt(decimal? Cost, JsonElement Counts, JsonObject Evidence);
+
+    protected virtual JsonElement MessageReceipt(JsonElement delta) => this is PowerspringProvider ? Property(delta, "usage") : default;
+
+    // Echoed application metadata is not evidence of settlement. Reserve the gateway cost for the receipt.
+    private JsonElement TrustedMetadata(JsonElement raw)
+    {
+        if (this is not (EndpointRouterProvider or AuroraProvider)) return raw;
+        if (Property(Property(Property(raw, "metadata"), "gateway"), "cost").ValueKind == JsonValueKind.Undefined) return raw;
+        var clean = JsonObject.Create(raw)!;
+        clean["metadata"]!["gateway"]!.AsObject().Remove("cost");
+        return JsonSerializer.SerializeToElement(clean, Json);
+    }
+
+    protected virtual Task<Receipt> TextReceiptAsync(HttpResponseMessage response, JsonElement raw, string path,
+        bool stream, JsonElement counts, CancellationToken ct) => ReceiptAsync(response, ct, counts);
 
     protected async Task<Receipt> ReceiptAsync(HttpResponseMessage response, CancellationToken ct, JsonElement counts = default)
     {
@@ -85,6 +100,7 @@ internal abstract partial class TextRouterProvider
 
     private JsonElement Enrich(JsonElement raw, Receipt receipt, string path)
     {
+        raw = TrustedMetadata(raw);
         var usage = Property(raw, "usage");
         var evidence = receipt.Evidence;
         if (this is PowerspringProvider && String(usage, "cost") is { } euros) evidence["cost"] = euros;

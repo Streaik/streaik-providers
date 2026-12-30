@@ -77,7 +77,7 @@ internal abstract class SystemOneDecisionProvider(IHttpClientFactory clients, IP
             {
                 OpenAIDecisionPredicateQuestion => new DecisionBooleanQuestion(),
                 OpenAIDecisionChoiceQuestion choice => new DecisionChoiceQuestion { Criteria = choice.Choices.Select((item, index) =>
-                    KeyValuePair.Create<string, DecisionInput?>($"option-{Index(index)}", new(Describe(item.Value.Value.ToString(), item.Description)))).ToDictionary() },
+                    KeyValuePair.Create<string, DecisionInput?>($"option-{Index(index)}", new(ChoiceDescription(item.Value, item.Description)))).ToDictionary() },
                 OpenAIDecisionScoreQuestion score => new DecisionScoreQuestion { Criteria = score.Levels.Select(level =>
                     (DecisionInput?)new DecisionInput(Describe(level.Label, level.Description))).ToArray() },
                 _ => throw new ProviderRequestException("Unsupported Decision API question.")
@@ -176,9 +176,11 @@ internal abstract class SystemOneDecisionProvider(IHttpClientFactory clients, IP
         var output = TokenCount(usage, "output_tokens");
         if ((long)(input ?? 0) + (output ?? 0) > int.MaxValue) throw new JsonException("Invalid Decision API token total.");
         var model = ResolveResponseModel(result, request.Model);
-        return new(model, safe, safeHeaders, answers, input, output, await DecisionCostAsync(client, model, usage, ct));
+        return new(model, safe, safeHeaders, answers, input, output, HeaderCost(safeHeaders) ?? await DecisionCostAsync(client, model, usage, ct));
     }
 
+    protected virtual decimal? HeaderCost(Dictionary<string, string?> headers) => null;
+    protected virtual string ChoiceDescription(OpenAIDecisionChoiceValue value, string? description) => Describe(value.Value.ToString(), description);
     protected virtual bool ForwardDirectHeaders => false;
     protected virtual string ResolveResponseModel(JsonElement result, string requestedModel) => RequiredModel(result);
     protected virtual bool AdditionalResponseHeader(string name) => DirectResult && name.Equals("Inference-Id", StringComparison.OrdinalIgnoreCase);

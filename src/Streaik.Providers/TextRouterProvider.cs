@@ -10,12 +10,16 @@ using static Streaik.Providers.MediaHttp;
 
 namespace Streaik.Providers;
 
-// These compatible routers do not offer embeddings. Keep discovery scoped to the current credentials.
-internal abstract partial class TextRouterProvider(IHttpClientFactory clients, IProviderCredentials credentials, string id)
-    : CompatibleChatProvider(clients, credentials, id), INativeChatOptionsProvider, IResponsesProvider, IMessagesProvider
+// Only register the other two native protocols for routers that expose them.
+internal abstract class TextRouterProvider(IHttpClientFactory clients, IProviderCredentials credentials, string id)
+    : RouterChatTransport(clients, credentials, id), IResponsesProvider, IMessagesProvider;
+
+internal abstract partial class RouterChatTransport(IHttpClientFactory clients, IProviderCredentials credentials, string id)
+    : CompatibleChatProvider(clients, credentials, id), INativeChatOptionsProvider
 {
     internal sealed record Offering(bool Chat, bool Responses, bool Messages, bool Completions = false,
-        bool Image = false, bool Speech = false, bool Transcription = false, bool Translation = false, bool Decision = false)
+        bool Image = false, bool Speech = false, bool Transcription = false, bool Translation = false, bool Decision = false,
+        bool Embedding = false, bool Video = false)
     {
         internal bool LegacyOnly => Completions && !Chat && !Responses && !Messages;
         internal IEnumerable<string> Types()
@@ -24,7 +28,9 @@ internal abstract partial class TextRouterProvider(IHttpClientFactory clients, I
             if (Image) yield return "image";
             if (Speech) yield return "speech";
             if (Transcription || Translation) yield return "transcription";
+            if (Video) yield return "video";
             if (Decision) yield return "decision";
+            if (Embedding) yield return "embedding";
         }
     }
 
@@ -37,12 +43,22 @@ internal abstract partial class TextRouterProvider(IHttpClientFactory clients, I
     private static int? Count(JsonElement row, string name) => Property(row, name) is { ValueKind: JsonValueKind.Number } value
         && value.TryGetInt32(out var n) && n >= 0 ? n : null;
 
+    protected virtual IEnumerable<string> ModelIds(JsonElement row, string model) => [model];
+    protected static string ModelPath(string model)
+    {
+        var segments = model.Split('/');
+        if (segments.Any(segment => segment is "" or "." or "..")) throw new ProviderRequestException("Invalid model ID.");
+        return "models/" + string.Join("/", segments.Select(Uri.EscapeDataString));
+    }
+    protected virtual bool SupportsCompletions => this is HopscotchLabsProvider;
+    protected virtual bool RequestStreamUsage => false;
+    protected virtual bool AnonymousDiscovery => HasPublicCatalog;
     private async Task<IEnumerable<JsonElement>> RowsAsync(CancellationToken ct)
     {
         if (catalog is null)
         {
             using var client = CreateClient();
-            catalog = await NativeHttp.GetAsync<JsonElement>(client, "models", HasPublicCatalog ? _ => { } : ChatAuth(), ct);
+            catalog = await NativeHttp.GetAsync<JsonElement>(client, "models", AnonymousDiscovery ? _ => { } : ChatAuth(), ct);
         }
         return Array(Property(catalog.Value, "data")).Where(IsModelAvailable);
     }
@@ -50,9 +66,12 @@ internal abstract partial class TextRouterProvider(IHttpClientFactory clients, I
     internal virtual async Task<Offering> ResolveAsync(string model, CancellationToken ct)
     {
         foreach (var row in await RowsAsync(ct))
-            if (String(row, "id") == model) return Describe(row);
-        throw new ProviderRequestException($"Model unavailable from {ProviderId}.", 404);
+            if (String(row, "id") is { } primary && ModelIds(row, primary).Contains(model, StringComparer.Ordinal)) return Describe(row);
+        return await ResolveUnlistedAsync(model, ct);
     }
+
+    protected virtual Task<Offering> ResolveUnlistedAsync(string model, CancellationToken ct)
+        => throw new ProviderRequestException($"Model unavailable from {ProviderId}.", 404);
 
     public override async IAsyncEnumerable<Model> ListModelsAsync([EnumeratorCancellation] CancellationToken ct)
     {
@@ -60,20 +79,23 @@ internal abstract partial class TextRouterProvider(IHttpClientFactory clients, I
         var seen = new HashSet<(string, string)>();
         foreach (var row in await RowsAsync(ct))
         {
-            if (String(row, "id") is not { Length: > 0 } model) continue;
+            if (String(row, "id") is not { Length: > 0 } primary) continue;
             var facts = Facts(row);
             var offer = Describe(row);
+            foreach (var model in ModelIds(row, primary))
             foreach (var type in offer.Types())
                 if (seen.Add((model, type))) yield return new Model
                 {
                     Id = model, OwnedBy = ProviderId, Type = type, Name = String(facts, "display_name") ?? String(row, "name") ?? model,
                     Created = ProviderModelJson.ReadCreated(row), Description = ReadModelDescription(row),
-                    MaxTokens = Count(facts, "max_output_tokens"), ContextWindow = Count(facts, "context_window_tokens") ?? ReadContextWindow(row),
+                    MaxTokens = ReadMaxTokens(facts), ContextWindow = Count(facts, "context_window_tokens") ?? ReadContextWindow(row),
                     Tags = type == "transcription" && offer.Translation ? ["translate"] : null,
                     Pricing = type is "language" or "image" or "decision" ? Pricing(row) : null
                 };
         }
     }
+
+    protected override int? ReadMaxTokens(JsonElement model) => Count(model, "max_output_tokens");
 
     public override Task<ChatCompletion> CompleteChatAsync(ChatCompletionOptions request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
         => PostAsync<ChatCompletionOptions, ChatCompletion>("chat/completions", request, headers, Json, ct);
@@ -98,8 +120,18 @@ internal abstract partial class TextRouterProvider(IHttpClientFactory clients, I
             (body.GetValueOrDefault("background").ValueKind == JsonValueKind.True || body.GetValueOrDefault("store").ValueKind == JsonValueKind.True
             || new[] { "previous_response_id", "conversation", "prompt" }.Any(k => body.GetValueOrDefault(k).ValueKind is not (JsonValueKind.Null or JsonValueKind.Undefined))))
             throw new ProviderRequestException("This Responses endpoint is stateless. Send the full input.", 422);
-        if (path == "chat/completions" && this is HopscotchLabsProvider && request is ChatCompletionOptions chat
-            && (body.ContainsKey("prompt") || (await ResolveAsync(chat.Model, ct)).LegacyOnly))
+        if (path == "chat/completions" && stream && RequestStreamUsage)
+        {
+            var options = body.GetValueOrDefault("stream_options");
+            if (options.ValueKind is JsonValueKind.Undefined or JsonValueKind.Null or JsonValueKind.Object)
+            {
+                var fields = options.ValueKind == JsonValueKind.Object ? JsonObject.Create(options)! : new JsonObject();
+                fields.TryAdd("include_usage", true);
+                body["stream_options"] = JsonSerializer.SerializeToElement(fields);
+            }
+        }
+        if (path == "chat/completions" && SupportsCompletions && request is ChatCompletionOptions chat
+            && (body.ContainsKey("prompt") || this is TextRouterProvider && (await ResolveAsync(chat.Model, ct)).LegacyOnly))
         {
             path = "completions";
             HopscotchLabsProvider.PrepareCompletion(body);
@@ -116,7 +148,7 @@ internal abstract partial class TextRouterProvider(IHttpClientFactory clients, I
         using var response = await NativeHttp.SendAsync(client, message, ct, errorCode: ErrorCode);
         var raw = await NativeHttp.ReadAsync<JsonElement>(response, Json, ct);
         if (legacy) raw = HopscotchLabsProvider.FromCompletion(raw, false);
-        var receipt = await ReceiptAsync(response, ct);
+        var receipt = await TextReceiptAsync(response, raw, path, false, default, ct);
         return Enrich(raw, receipt, path).Deserialize<TResult>(json) ?? throw new JsonException("Missing inference response.");
     }
 
@@ -133,8 +165,10 @@ internal abstract partial class TextRouterProvider(IHttpClientFactory clients, I
         await foreach (var frame in NativeHttp.ReadSseFramesAsync(response, ct, observeComment: Observe))
         {
             if (frame.Data == "[DONE]") { done = true; break; }
-            var raw = JsonSerializer.Deserialize<JsonElement>(frame.Data);
+            var raw = TrustedMetadata(JsonSerializer.Deserialize<JsonElement>(frame.Data));
             var type = String(raw, "type");
+            if (frame.Event == "error" && type != "error" && Property(raw, "error").ValueKind != JsonValueKind.Object)
+                throw new IOException("Upstream stream terminated with an error.");
             if (type is "error" or "response.failed" || Property(raw, "error").ValueKind == JsonValueKind.Object)
             {
                 yield return Parse(raw);
@@ -157,11 +191,11 @@ internal abstract partial class TextRouterProvider(IHttpClientFactory clients, I
                     Array(Property(raw, "choices")).All(choice => String(choice, "finish_reason") is not null))
                 { pending = raw; continue; }
             }
-            if (type == "message_delta" && this is PowerspringProvider) counts = Property(raw, "usage");
+            if (type == "message_delta" && MessageReceipt(raw) is { ValueKind: JsonValueKind.Object } delta) counts = delta;
             yield return Parse(raw);
         }
         if (!done) throw new IOException("The upstream did not send a terminal event.");
-        var receipt = await ReceiptAsync(response, ct, counts);
+        var receipt = await TextReceiptAsync(response, pending, path, true, counts, ct);
         if (pending.ValueKind == JsonValueKind.Undefined && path == "chat/completions" && last.ValueKind == JsonValueKind.Object
             && (receipt.Cost.HasValue || receipt.Counts.ValueKind == JsonValueKind.Object))
             pending = JsonSerializer.SerializeToElement(new { id = String(last, "id"), model = String(last, "model"),
