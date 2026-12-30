@@ -23,6 +23,10 @@ internal sealed class ReveProvider(IHttpClientFactory clients, IProviderCredenti
     private const string CurrentVersion = "reve-v2-create@260601";
     private const int MaxReferenceBytes = 16 * 1024 * 1024;
     private static readonly JsonElement Pricing = JsonSerializer.SerializeToElement(ProviderCatalog.ReadPricing(Id), Json);
+    private static readonly HashSet<string> AspectRatios = new(StringComparer.Ordinal)
+    {
+        "auto", "4:1", "3:1", "21:9", "2:1", "17:9", "16:9", "3:2", "4:3", "5:4", "1:1", "4:5", "3:4", "2:3", "9:16", "1:2", "1:3", "1:4"
+    };
     private static readonly HashSet<string> Reserved = new(StringComparer.OrdinalIgnoreCase)
     {
         "model", "version", "prompt", "n", "size", "seed", "stream", "partial_images", "response_format",
@@ -92,6 +96,8 @@ internal sealed class ReveProvider(IHttpClientFactory clients, IProviderCredenti
         var version = string.IsNullOrWhiteSpace(model) || model.Equals("latest", StringComparison.OrdinalIgnoreCase)
             || model.Equals("reve-v2-create@20260601", StringComparison.OrdinalIgnoreCase) ? CurrentVersion : model;
         var payload = options.ToDictionary(pair => pair.Key, pair => (object?)pair.Value, StringComparer.Ordinal);
+        var aspectRatio = options.ContainsKey("aspect_ratio") ? null : AspectRatio(size);
+        if (aspectRatio is not null) payload["aspect_ratio"] = aspectRatio;
         payload["prompt"] = prompt;
         payload["version"] = version;
         if (references is not null)
@@ -119,9 +125,20 @@ internal sealed class ReveProvider(IHttpClientFactory clients, IProviderCredenti
         var warnings = new List<object>();
         if (n is > 1) warnings.Add(new { type = "unsupported", feature = "n", details = "Reve returns one image." });
         if (mask) warnings.Add(new { type = "unsupported", feature = "mask" });
-        if (!string.IsNullOrWhiteSpace(size)) warnings.Add(new { type = "unsupported", feature = "size" });
+        if (!string.IsNullOrWhiteSpace(size) && aspectRatio is null && !options.ContainsKey("aspect_ratio")) warnings.Add(new { type = "unsupported", feature = "size" });
         if (extensions?.ContainsKey("seed") == true) warnings.Add(new { type = "unsupported", feature = "seed" });
         if (warnings.Count != 0) metadata["warnings"] = JsonSerializer.SerializeToElement(warnings, Json);
         return new() { Created = DateTimeOffset.UtcNow.ToUnixTimeSeconds(), Data = [new() { B64Json = image }], OutputFormat = "png", AdditionalProperties = metadata };
+    }
+
+    private static string? AspectRatio(string? size)
+    {
+        if (string.Equals(size, "auto", StringComparison.OrdinalIgnoreCase)) return "auto";
+        if (size?.Split('x', 'X') is not [var w, var h] || !int.TryParse(w, out var width) || !int.TryParse(h, out var height) || width <= 0 || height <= 0)
+            return null;
+        var (a, b) = (width, height);
+        while (b > 0) (a, b) = (b, a % b);
+        var ratio = FormattableString.Invariant($"{width / a}:{height / a}");
+        return AspectRatios.Contains(ratio) ? ratio : null;
     }
 }

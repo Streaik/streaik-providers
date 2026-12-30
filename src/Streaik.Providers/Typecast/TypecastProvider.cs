@@ -24,7 +24,8 @@ internal sealed class TypecastProvider(IHttpClientFactory clients, IProviderCred
     private static readonly HashSet<string> Reserved = new(StringComparer.OrdinalIgnoreCase)
     {
         "authorization", "api_key", "apiKey", "x-api-key", "model", "voice_id", "text", "input", "voice", "response_format", "stream", "stream_format",
-        "language", "prompt", "output", "emotionType", "emotion", "previousText", "nextText", "volume", "audioPitch", "audioTempo", "seed"
+        "language", "prompt", "output", "emotionType", "emotion", "emotionPreset", "emotionIntensity", "previousText", "nextText", "volume", "audioPitch", "audioTempo",
+        "targetLufs", "removeSilenceMs", "seed"
     };
 
     public async IAsyncEnumerable<Model> ListModelsAsync([EnumeratorCancellation] CancellationToken ct)
@@ -32,13 +33,17 @@ internal sealed class TypecastProvider(IHttpClientFactory clients, IProviderCred
         var key = credentials.GetApiKey(Id);
         if (string.IsNullOrWhiteSpace(key)) yield break;
         using var client = clients.CreateClient(Id);
-        var voices = await NativeHttp.GetAsync<JsonElement>(client, "v2/voices", Authenticate(key), ct);
+        var voices = await NativeHttp.GetAsync<JsonElement>(client, "v3/voices", Authenticate(key), ct);
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var voice in Array(voices))
         {
             var voiceId = (String(voice, "voice_id") ?? String(voice, "voiceId") ?? String(voice, "id"))?.Trim();
             if (string.IsNullOrEmpty(voiceId) || voiceId.Contains('/')) continue;
-            var name = String(voice, "voice_name") ?? String(voice, "voiceName") ?? voiceId;
+            var nameValue = Property(voice, "voice_name");
+            var name = nameValue.ValueKind == JsonValueKind.Object
+                ? String(nameValue, "eng") ?? nameValue.EnumerateObject().Select(item => item.Value.ValueKind == JsonValueKind.String ? item.Value.GetString() : null)
+                    .FirstOrDefault(item => !string.IsNullOrWhiteSpace(item)) ?? voiceId
+                : String(voice, "voice_name") ?? String(voice, "voiceName") ?? voiceId;
             var gender = String(voice, "gender");
             var age = String(voice, "age")?.Replace('_', ' ');
             var useCases = Property(voice, "use_cases");
@@ -83,7 +88,9 @@ internal sealed class TypecastProvider(IHttpClientFactory clients, IProviderCred
 
         var prompt = ReadObject(options, "prompt");
         SetPrompt("emotionType", "emotion_type");
-        SetPrompt("emotion", "emotion");
+        SetPrompt("emotion", "emotion_preset");
+        SetPrompt("emotionPreset", "emotion_preset");
+        if (options.TryGetValue("emotionIntensity", out var intensity)) prompt["emotion_intensity"] = Copy(intensity);
         SetPrompt("previousText", "previous_text");
         SetPrompt("nextText", "next_text");
         if (model.Equals("ssfm-v30", StringComparison.OrdinalIgnoreCase) && !prompt.ContainsKey("emotion_type"))
@@ -91,7 +98,11 @@ internal sealed class TypecastProvider(IHttpClientFactory clients, IProviderCred
         if (prompt.Count > 0 || options.ContainsKey("prompt")) payload["prompt"] = prompt;
 
         var output = ReadObject(options, "output");
-        SetNumber("volume", "volume", 100, 0, 200, integral: true);
+        var loudnessTarget = options.ContainsKey("targetLufs") || output.ContainsKey("target_lufs");
+        if (!loudnessTarget) SetNumber("volume", "volume", 100, 0, 200, integral: true);
+        else if (options.ContainsKey("volume")) throw new ProviderRequestException("Typecast 'volume' cannot be combined with 'targetLufs'.");
+        SetNumber("targetLufs", "target_lufs", 0, -70, 0, optional: true);
+        SetNumber("removeSilenceMs", "remove_silence_ms", 0, 0, 1000, integral: true, optional: true);
         SetNumber("audioPitch", "audio_pitch", 0, -12, 12, integral: true);
         SetNumber("audioTempo", "audio_tempo", 1, 0.5, 2);
         var format = string.IsNullOrWhiteSpace(request.ResponseFormat)
@@ -120,10 +131,10 @@ internal sealed class TypecastProvider(IHttpClientFactory clients, IProviderCred
             if (ReadString(options, alias)?.Trim() is { Length: > 0 } text) prompt[name] = text;
         }
 
-        void SetNumber(string alias, string name, int fallback, double min, double max, bool integral = false)
+        void SetNumber(string alias, string name, int fallback, double min, double max, bool integral = false, bool optional = false)
         {
-            if (!options.TryGetValue(alias, out var value)) { if (!output.ContainsKey(name)) output[name] = fallback; return; }
-            if (value.ValueKind == JsonValueKind.Null) { output[name] = fallback; return; }
+            if (!options.TryGetValue(alias, out var value)) { if (!optional && !output.ContainsKey(name)) output[name] = fallback; return; }
+            if (value.ValueKind == JsonValueKind.Null) { if (!optional) output[name] = fallback; return; }
             if (value.ValueKind != JsonValueKind.Number || !value.TryGetDouble(out var number)
                 || !double.IsFinite(number) || number < min || number > max || integral && number != Math.Truncate(number))
                 throw new ProviderRequestException($"Typecast '{alias}' must be {(integral ? "an integer" : "a number")} between {min} and {max}.");
