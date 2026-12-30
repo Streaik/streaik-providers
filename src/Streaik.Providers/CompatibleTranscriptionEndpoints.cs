@@ -21,7 +21,8 @@ internal sealed class CompatibleTranscriptionEndpoints(IHttpClientFactory client
     Func<HttpResponseMessage, double?>? audioSeconds = null, Func<JsonElement, IEnumerable<JsonElement>>? transcriptSegments = null,
     bool preserveJsonMultipart = false, Func<JsonElement, string?>? errorCode = null, Func<JsonElement, decimal?>? usageCost = null,
     int? maxMultipartBytes = null, bool extendedAudioFormats = false, Func<JsonElement, double?>? transcriptDuration = null,
-    bool preserveBatchStreamDetails = false, IReadOnlySet<string>? streamingFormats = null, bool requireStreamSentinel = false)
+    bool preserveBatchStreamDetails = false, IReadOnlySet<string>? streamingFormats = null, bool requireStreamSentinel = false,
+    bool omitModel = false)
 {
     private const int MaxAudioBytes = 25 * 1024 * 1024;
     private static readonly HashSet<string> Controls = new(StringComparer.OrdinalIgnoreCase) { "model", "file", "stream" };
@@ -239,7 +240,7 @@ internal sealed class CompatibleTranscriptionEndpoints(IHttpClientFactory client
         var form = new MultipartFormDataContent();
         try
         {
-            form.Add(new StringContent(model), "model");
+            if (!omitModel) form.Add(new StringContent(model), "model");
             if (stream) form.Add(new StringContent("true"), "stream");
             if (fields.Remove("responseFormat", out var format)) fields.TryAdd("response_format", format);
             if (fields.Remove("timestampGranularities", out var granularities)) fields.TryAdd("timestamp_granularities", granularities);

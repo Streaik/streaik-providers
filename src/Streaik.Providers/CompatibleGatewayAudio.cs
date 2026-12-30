@@ -12,7 +12,8 @@ internal abstract class CompatibleGatewayAudio(IHttpClientFactory clients, IProv
     string? transcriptFormat = null, Action<Dictionary<string, JsonElement>>? transcriptFields = null,
     Func<JsonElement, IEnumerable<JsonElement>>? transcriptSegments = null, Func<JsonElement, string?>? transcriptText = null,
     Func<HttpResponseMessage, decimal?>? transcriptCost = null, Func<JsonElement, string?>? transcriptErrorCode = null,
-    Func<JsonElement, decimal?>? transcriptUsageCost = null, bool preserveBatchTranscriptDetails = false)
+    Func<JsonElement, decimal?>? transcriptUsageCost = null, bool preserveBatchTranscriptDetails = false,
+    string? translationPath = null, bool omitTranscriptModel = false)
     : CompatibleChatEmbeddingProvider(clients, credentials, id, ""),
     ISpeechProvider, ITranscriptionProvider, INativeAudioTranscriptionProvider, INativeChatOptionsProvider
 {
@@ -22,7 +23,8 @@ internal abstract class CompatibleGatewayAudio(IHttpClientFactory clients, IProv
         includeResponseMetadata: true, batchResponseFormat: transcriptFormat, acceptPlainText: true, acceptSubtitles: true,
         sanitizeResponseMetadata: true, legacyMetadata: true, prepareFields: transcriptFields, transcriptSegments: transcriptSegments,
         transcriptText: transcriptText, preserveJsonMultipart: true, billedCost: transcriptCost, errorCode: transcriptErrorCode,
-        usageCost: transcriptUsageCost, preserveBatchStreamDetails: preserveBatchTranscriptDetails);
+        usageCost: transcriptUsageCost, preserveBatchStreamDetails: preserveBatchTranscriptDetails,
+        translationPath: translationPath, omitModel: omitTranscriptModel);
 
     protected override Dictionary<string, JsonElement> ChatPayload(ChatCompletionOptions request, bool stream)
         => NativeOptionsPayload.Build(request, ProviderId, Json, stream, mediaOptions: true, legacyMetadata: true);

@@ -82,10 +82,11 @@ internal static class CompatibleImageGeneration
     internal static async Task<OpenAIImagesResponse> GenerateInlineByDefaultAsync(HttpClient client, HttpClient delivery, string provider, string key,
         OpenAIImageGenerationRequest request, IReadOnlyDictionary<string, string> headers, CancellationToken ct, string fallbackFormat = "png",
         IReadOnlySet<string>? scopedOverrides = null, string path = "images/generations", bool requestDefaultFormat = true,
-        Func<JsonElement, string?>? errorCode = null)
+        Func<JsonElement, string?>? errorCode = null, bool omitModel = false)
     {
         var payload = NativeOptionsPayload.Build(request, provider, Json, mediaOptions: true, legacyMetadata: true,
             scopedOverrides: scopedOverrides ?? ImageOptionOverrides);
+        if (omitModel) payload.Remove("model");
         foreach (var field in payload.Keys.Where(name => name.Equals("partial_images", StringComparison.OrdinalIgnoreCase)
             || name.Equals("stream", StringComparison.OrdinalIgnoreCase)).ToArray()) payload.Remove(field);
         var explicitUrl = request.ResponseFormat == "url" && request.Stream != true;

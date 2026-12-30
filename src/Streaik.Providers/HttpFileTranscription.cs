@@ -66,7 +66,7 @@ internal static class HttpFileTranscription
         if (request.IncludeRawChunks == true && result.Response?.Body is JsonElement raw) yield return new TranscriptionRawPart { RawValue = raw };
         if (result.Text.Length > 0) yield return new TranscriptionDeltaPart { Delta = result.Text };
         yield return new TranscriptionFinishPart { Text = result.Text, Segments = result.Segments, Language = result.Language,
-            DurationInSeconds = result.DurationInSeconds, ProviderMetadata = result.ProviderMetadata };
+            DurationInSeconds = result.DurationInSeconds, ProviderMetadata = result.ProviderMetadata, Usage = result.Usage };
     }
 
     internal static (string Mime, string Extension) FileType(string type) => type.Trim().ToLowerInvariant() switch
