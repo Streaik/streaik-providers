@@ -56,7 +56,7 @@ internal sealed class SystemOneProvider(IHttpClientFactory clients, IProviderCre
         return payload;
     }
 
-    private static void ValidateImages(JsonElement images)
+    internal static void ValidateImages(JsonElement images)
     {
         if (images.GetArrayLength() > 4) throw new ProviderRequestException("System One accepts at most four images.");
         var total = 0;

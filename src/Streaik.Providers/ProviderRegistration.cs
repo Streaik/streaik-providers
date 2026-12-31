@@ -109,6 +109,8 @@ public static class ProviderServiceCollectionExtensions
                 SystemOneModels.SystemOneModelsProvider.Id => configuration["SYSTEMONE_API_KEY"],
                 SiemaAIProvider.Id => configuration["SIEMA_API_KEY"],
                 GeluAIProvider.Id => configuration["GELU_API_KEY"],
+                LLMKiwiProvider.Id => configuration["LLM_KIWI_API_KEY"],
+                HostinUzProvider.Id => configuration["HZV_KEY"],
                 SawtakArabiProvider.Id => configuration["SAWTAK_API_KEY"],
                 GenZiAIProvider.Id => configuration["GENZI_API_KEY"],
                 "broadrouter" => configuration["BROADNET_API_KEY"],

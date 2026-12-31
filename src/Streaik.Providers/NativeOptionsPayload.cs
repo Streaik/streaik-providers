@@ -4,6 +4,19 @@ namespace Streaik.Providers;
 
 internal static class NativeOptionsPayload
 {
+    internal static void IncludeUsage(Dictionary<string, JsonElement> body)
+    {
+        var options = body.GetValueOrDefault("stream_options");
+        if (options.ValueKind is JsonValueKind.Null or JsonValueKind.Undefined)
+            NativeMediaOptions.Set(body, "stream_options", new { include_usage = true });
+        else if (options.ValueKind == JsonValueKind.Object && !options.TryGetProperty("include_usage", out _))
+        {
+            var fields = options.EnumerateObject().ToDictionary(p => p.Name, p => p.Value);
+            NativeMediaOptions.Set(fields, "include_usage", true);
+            NativeMediaOptions.Set(body, "stream_options", fields);
+        }
+    }
+
     private static readonly HashSet<string> Controls = new(StringComparer.OrdinalIgnoreCase)
     {
         "model", "stream", "store", "background", "previous_response_id", "conversation", "input", "messages",

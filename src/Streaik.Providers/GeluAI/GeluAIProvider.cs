@@ -32,21 +32,8 @@ internal sealed class GeluAIProvider(IHttpClientFactory clients, IProviderCreden
     {
         var body = NativeOptionsPayload.Build(request, Id, Json, stream, mediaOptions: true, legacyMetadata: true);
         if (body.Remove("max_tokens", out var cap)) body.TryAdd("max_completion_tokens", cap);
-        if (stream) IncludeUsage(body);
+        if (stream) NativeOptionsPayload.IncludeUsage(body);
         return body;
-    }
-
-    internal static void IncludeUsage(Dictionary<string, JsonElement> body)
-    {
-        var options = body.GetValueOrDefault("stream_options");
-        if (options.ValueKind is JsonValueKind.Null or JsonValueKind.Undefined)
-            NativeMediaOptions.Set(body, "stream_options", new { include_usage = true });
-        else if (options.ValueKind == JsonValueKind.Object && !options.TryGetProperty("include_usage", out _))
-        {
-            var fields = options.EnumerateObject().ToDictionary(p => p.Name, p => p.Value);
-            NativeMediaOptions.Set(fields, "include_usage", true);
-            NativeMediaOptions.Set(body, "stream_options", fields);
-        }
     }
 }
 
@@ -59,7 +46,7 @@ public sealed class GeluAICompletions(IHttpClientFactory clients, IProviderCrede
             throw new ProviderRequestException("Gelu text completions require a model and a non-empty string prompt.");
         var body = request.EnumerateObject().ToDictionary(p => p.Name, p => p.Value);
         NativeMediaOptions.Set(body, "stream", stream);
-        if (stream) GeluAIProvider.IncludeUsage(body);
+        if (stream) NativeOptionsPayload.IncludeUsage(body);
         return body;
     }
 
