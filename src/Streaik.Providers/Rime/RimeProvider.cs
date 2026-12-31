@@ -17,7 +17,7 @@ public static class RimeRegistration
     }
 }
 
-internal sealed class RimeProvider(IHttpClientFactory clients, IProviderCredentials credentials)
+internal sealed partial class RimeProvider(IHttpClientFactory clients, IProviderCredentials credentials)
     : IModelListingProvider, ISpeechProvider, IStreamingSpeechEventsProvider, IChatAudioRoutingProvider
 {
     private const string Id = "rime";
@@ -31,7 +31,7 @@ internal sealed class RimeProvider(IHttpClientFactory clients, IProviderCredenti
     };
 
     public bool IsSpeechModel(string model) => model.Split('/', 2)[0].ToLowerInvariant() is "coda" or "mistv3";
-    public bool IsTranscriptionModel(string model) => false;
+    public bool IsTranscriptionModel(string model) => model == TranscriptionModel;
 
     public async IAsyncEnumerable<Model> ListModelsAsync([EnumeratorCancellation] CancellationToken ct)
     {
@@ -41,6 +41,8 @@ internal sealed class RimeProvider(IHttpClientFactory clients, IProviderCredenti
             Description = "Conversational text-to-speech with a dedicated speech inference engine." };
         yield return new() { Id = "mistv3", OwnedBy = "Rime", Name = "mistv3", Type = "speech", Tags = ["model:mistv3", "tts", "base"],
             Description = "Low-latency text-to-speech with inline pronunciation control." };
+        yield return new() { Id = TranscriptionModel, OwnedBy = "Rime", Name = "Rime speech-to-text", Type = "transcription", Tags = ["stt"],
+            Description = "Speech-to-text in 13 languages with written, verbatim, and tagged modes." };
         using var client = clients.CreateClient(Id);
         // Discovery is public; do not send the user's API key.
         var root = await NativeHttp.GetAsync<JsonElement>(client, "data/voices/all-v2.json", _ => { }, ct);
