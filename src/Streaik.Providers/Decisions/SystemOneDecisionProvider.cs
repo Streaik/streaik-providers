@@ -153,7 +153,7 @@ internal abstract class SystemOneDecisionProvider(IHttpClientFactory clients, IP
 
         var key = MediaHttp.RequiredKey(credentials, id);
         using var client = CreateClient();
-        var (raw, upstream) = await PostDecisionAsync(client, payload, key, outbound, ct);
+        var (raw, upstream) = await PostDecisionAsync(request, client, payload, key, outbound, ct);
         var safe = NativeMediaOptions.SafeResult(raw, key);
         var safeHeaders = NativeHttp.SafeResponseMetadataHeaders(upstream);
         foreach (var header in upstream)
@@ -187,6 +187,10 @@ internal abstract class SystemOneDecisionProvider(IHttpClientFactory clients, IP
     protected virtual bool ForwardDirectHeaders => false;
     protected virtual string ResolveResponseModel(JsonElement result, string requestedModel) => RequiredModel(result);
     protected virtual bool AdditionalResponseHeader(string name) => DirectResult && name.Equals("Inference-Id", StringComparison.OrdinalIgnoreCase);
+
+    protected virtual Task<(JsonElement Body, Dictionary<string, string?> Headers)> PostDecisionAsync(DecisionRequest request,
+        HttpClient client, JsonElement payload, string key, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
+        => PostDecisionAsync(client, payload, key, headers, ct);
 
     protected virtual Task<(JsonElement Body, Dictionary<string, string?> Headers)> PostDecisionAsync(HttpClient client, JsonElement payload,
         string key, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
