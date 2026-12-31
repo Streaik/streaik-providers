@@ -73,6 +73,12 @@ internal abstract class CompatibleGatewayAudio(IHttpClientFactory clients, IProv
         using var client = CreateClient();
         using var message = NativeHttp.Post("audio/speech", payload, Bearer(key), headers, Json, "text/event-stream");
         using var upstream = await NativeHttp.SendAsync(client, message, ct, errorCode: NativeErrorCode);
+        await foreach (var part in ReadSpeechEventsAsync(upstream, ProviderId, key, payload, ct)) yield return part;
+    }
+
+    internal static async IAsyncEnumerable<StreamingSpeechPart> ReadSpeechEventsAsync(HttpResponseMessage upstream, string provider,
+        string key, Dictionary<string, JsonElement> payload, [EnumeratorCancellation] CancellationToken ct)
+    {
         if (upstream.Content.Headers.ContentType?.MediaType != "text/event-stream") throw new IOException("The provider did not return speech events.");
         yield return new SpeechStreamStartPart();
         await foreach (var frame in NativeHttp.ReadSseAsync<JsonElement>(upstream, Json, part => String(part, "type") is "speech.audio.done" or "error", ct))
@@ -84,10 +90,10 @@ internal abstract class CompatibleGatewayAudio(IHttpClientFactory clients, IProv
                     var fields = ToObject(safe);
                     fields.Remove("audio");
                     yield return new SpeechAudioPart { Audio = audio, AudioFormat = new() { Type = NativeMediaOptions.StringOption(payload, "response_format") ?? "mp3" },
-                        ProviderMetadata = NativeMediaOptions.Metadata(ProviderId, fields) };
+                        ProviderMetadata = NativeMediaOptions.Metadata(provider, fields) };
                     break;
                 case "speech.audio.done":
-                    yield return new SpeechFinishPart { ProviderMetadata = NativeMediaOptions.Metadata(ProviderId, safe),
+                    yield return new SpeechFinishPart { ProviderMetadata = NativeMediaOptions.Metadata(provider, safe),
                         Usage = NativeUsage(safe) is { ValueKind: JsonValueKind.Object } usage ? new()
                         {
                             InputTokens = ProviderModelJson.ReadInt32(usage, "input_tokens"), OutputTokens = ProviderModelJson.ReadInt32(usage, "output_tokens"),

@@ -6,12 +6,13 @@ namespace Streaik.Providers;
 
 internal abstract class CompatibleNativeGatewayText(IHttpClientFactory clients, IProviderCredentials credentials, string id,
     bool preserveBatchTranscriptDetails = false, bool messagesApiKeyOnly = false, Func<System.Text.Json.JsonElement, decimal?>? transcriptUsageCost = null,
-    Func<HttpResponseMessage, decimal?>? transcriptCost = null, Action<Dictionary<string, System.Text.Json.JsonElement>>? transcriptFields = null)
+    Func<HttpResponseMessage, decimal?>? transcriptCost = null, Action<Dictionary<string, System.Text.Json.JsonElement>>? transcriptFields = null,
+    string? translationPath = null, Action<object, HttpResponseMessage>? observe = null)
     : CompatibleGatewayAudio(clients, credentials, id, preserveBatchTranscriptDetails: preserveBatchTranscriptDetails,
-        transcriptUsageCost: transcriptUsageCost, transcriptCost: transcriptCost, transcriptFields: transcriptFields), IResponsesProvider, IMessagesProvider
+        transcriptUsageCost: transcriptUsageCost, transcriptCost: transcriptCost, transcriptFields: transcriptFields, translationPath: translationPath), IResponsesProvider, IMessagesProvider
 {
     private readonly BearerTextEndpoints text = new(clients, credentials, id, messagesPath: "messages",
-        defaultAnthropicVersion: "2023-06-01", providerOptionsEnvelope: true, legacyMetadata: true, messagesApiKeyOnly: messagesApiKeyOnly);
+        defaultAnthropicVersion: "2023-06-01", providerOptionsEnvelope: true, legacyMetadata: true, messagesApiKeyOnly: messagesApiKeyOnly, observe: observe);
 
     public Task<ResponseResult> CreateResponseAsync(ResponseRequest request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
         => text.CreateResponseAsync(request, headers, ct);

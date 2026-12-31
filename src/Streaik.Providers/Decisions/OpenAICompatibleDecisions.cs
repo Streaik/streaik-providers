@@ -9,8 +9,13 @@ public static class OpenAICompatibleDecisions
 {
     internal static async Task<OpenAIDecisionResponse> DecideAsync(HttpClient client, string path, string key,
         OpenAIDecisionRequest request, IReadOnlyDictionary<string, string> headers, CancellationToken ct,
-        Action<OpenAIDecisionRequest, JsonElement?>? validate = null, Func<JsonElement, JsonElement>? normalize = null)
-        => ReadResult((await SendAsync(client, path, key, request, null, headers, ct, validate, normalize)).Normalized);
+        Action<OpenAIDecisionRequest, JsonElement?>? validate = null, Func<JsonElement, JsonElement>? normalize = null,
+        Action<Dictionary<string, string?>>? observeHeaders = null)
+    {
+        var result = await SendAsync(client, path, key, request, null, headers, ct, validate, normalize);
+        observeHeaders?.Invoke(result.Headers);
+        return ReadResult(result.Normalized);
+    }
 
     internal static async Task<JsonElement> DecideNativeAsync(HttpClient client, string path, string key,
         OpenAIDecisionRequest request, IReadOnlyDictionary<string, string> headers, CancellationToken ct,
@@ -20,10 +25,12 @@ public static class OpenAICompatibleDecisions
 
     internal static async Task<DecisionResponse> DecideAsync(HttpClient client, string path, string key, string provider,
         DecisionRequest request, IReadOnlyDictionary<string, string> headers, CancellationToken ct,
-        Action<OpenAIDecisionRequest, JsonElement?>? validate = null, Func<JsonElement, JsonElement>? normalize = null, bool sanitizeMetadata = false)
+        Action<OpenAIDecisionRequest, JsonElement?>? validate = null, Func<JsonElement, JsonElement>? normalize = null, bool sanitizeMetadata = false,
+        Action<Dictionary<string, string?>>? observeHeaders = null)
     {
         var native = DecisionRequests.ToOpenAI(request, provider, out var rawInput);
         var (normalized, body, upstreamHeaders) = await SendAsync(client, path, key, native, rawInput, headers, ct, validate, normalize);
+        observeHeaders?.Invoke(upstreamHeaders);
         var result = ReadResult(normalized);
         var answers = request.Questions.Zip(result.Answers).ToDictionary(x => x.First.Key,
             x => MapAnswer(x.First.Value, x.Second), StringComparer.Ordinal);

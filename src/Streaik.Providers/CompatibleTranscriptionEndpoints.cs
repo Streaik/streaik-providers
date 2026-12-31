@@ -179,6 +179,7 @@ internal sealed class CompatibleTranscriptionEndpoints(IHttpClientFactory client
                         ProviderMetadata = includeResponseMetadata || billedCost is not null ? Metadata(response, metadata) : null,
                         Usage = includeResponseMetadata ? TranscriptionJson.Usage(metadata) : null };
                     if (!requireStreamSentinel) { yield return finish; yield break; }
+                    if (Property(metadata, "segments").ValueKind == JsonValueKind.Array) finish.Segments = ReadSegments(metadata);
                     if (streamedSegments is { Count: > 0 })
                     {
                         var native = metadata.EnumerateObject().ToDictionary(field => field.Name, field => field.Value);
