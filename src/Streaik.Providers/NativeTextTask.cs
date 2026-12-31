@@ -29,7 +29,8 @@ internal static class NativeTextTask
 
     internal static ChatCompletionUpdate Completed(ChatCompletion result)
     {
-        var message = result.Choices.Single().Message;
+        var choice = result.Choices.Single();
+        var message = choice.Message;
         var fields = message.AdditionalProperties;
         if (message.Annotations is { } annotations)
         {
@@ -37,6 +38,7 @@ internal static class NativeTextTask
             fields["annotations"] = JsonSerializer.SerializeToElement(annotations, Json);
         }
         return new() { Id = result.Id, Model = result.Model, Created = result.Created, Usage = result.Usage, AdditionalProperties = result.AdditionalProperties,
-            Choices = [new() { Index = 0, FinishReason = "stop", Delta = new() { Role = "assistant", Content = message.Content, AdditionalProperties = fields } }] };
+            Choices = [new() { Index = 0, FinishReason = string.IsNullOrEmpty(choice.FinishReason) ? "stop" : choice.FinishReason,
+                Delta = new() { Role = "assistant", Content = message.Content, AdditionalProperties = fields } }] };
     }
 }
