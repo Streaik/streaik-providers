@@ -4,6 +4,7 @@ using System.Net.Http.Headers;
 using System.Runtime.CompilerServices;
 using System.Text.Json;
 using Microsoft.Extensions.DependencyInjection;
+using Streaik.ChatCompletions.Models;
 using Streaik.OpenAI.Models;
 using Streaik.Vercel.Models;
 using static Streaik.Providers.MediaHttp;
@@ -22,7 +23,7 @@ public static class BytezRegistration
 
 internal sealed class BytezProvider(IHttpClientFactory clients, IProviderCredentials credentials)
     : CompatibleChatProvider(clients, credentials, Id, "openai/v1/"), INativeChatOptionsProvider,
-      IImageProvider, IStreamingImagesProvider, ISpeechProvider, IVideoProvider, IEmbeddingMetadataProvider
+      IImageProvider, IStreamingImagesProvider, ISpeechProvider, IVideoProvider, IEmbeddingMetadataProvider, ITranscriptionProvider
 {
     internal const string Id = "bytez";
     internal const string Assets = "bytez-assets";
@@ -39,10 +40,104 @@ internal sealed class BytezProvider(IHttpClientFactory clients, IProviderCredent
     private static readonly HashSet<string> EmbeddingFields = new(StringComparer.OrdinalIgnoreCase)
         { "model", "text", "input", "encoding_format", "user", "dimensions", "params", "normalize", "truncate" };
 
-    public override IAsyncEnumerable<Model> ListModelsAsync(CancellationToken ct)
-        => StaticModelListing.ListAsync(Id, ConfiguredApiKey(), ct);
+    private static readonly (string Task, string Type)[] Tasks =
+    [
+        ("chat", "language"), ("translation", "language"), ("automatic-speech-recognition", "transcription"),
+        ("text-to-speech", "speech"), ("text-to-audio", "music"), ("text-to-image", "image"),
+        ("text-to-video", "video"), ("feature-extraction", "embedding")
+    ];
+    // Providers are scoped. Never share a private catalog or task selection between credentials.
+    private readonly HashSet<string> translations = new(StringComparer.Ordinal);
+    internal bool IsTranslation(string model) => translations.Contains(model);
+
+    private static Action<HttpRequestHeaders> NativeAuth(string key)
+        => headers => headers.TryAddWithoutValidation("Authorization", key);
+
+    public override async IAsyncEnumerable<Model> ListModelsAsync([EnumeratorCancellation] CancellationToken ct)
+    {
+        var key = ConfiguredApiKey();
+        if (string.IsNullOrWhiteSpace(key)) yield break;
+        using var client = CreateClient();
+        async Task<JsonElement> List(string path)
+        {
+            var raw = await NativeHttp.GetAsync<JsonElement>(client, "list/" + path, NativeAuth(key), ct);
+            if (Property(raw, "error").ValueKind is not (JsonValueKind.Null or JsonValueKind.Undefined)
+                || Property(raw, "output").ValueKind != JsonValueKind.Array)
+                throw new IOException("Bytez returned an invalid discovery result.");
+            return Property(raw, "output");
+        }
+        var available = (await List("tasks")).EnumerateArray().Where(t => t.ValueKind == JsonValueKind.String)
+            .Select(t => t.GetString()).ToHashSet(StringComparer.Ordinal);
+        var seen = new HashSet<(string, string)>();
+        foreach (var (task, type) in Tasks)
+        {
+            if (!available.Contains(task)) continue;
+            foreach (var item in (await List("models?task=" + task)).EnumerateArray())
+            {
+                ct.ThrowIfCancellationRequested();
+                if (String(item, "task") != task || String(item, "modelId") is not { } model || !ValidModel(model) || !seen.Add((model, type))) continue;
+                if (task == "translation") translations.Add(model);
+                yield return new Model { Id = model, Name = model, OwnedBy = Id, Type = type, Tags = task == "translation" ? ["translate"] : null };
+            }
+        }
+    }
 
     protected override Action<HttpRequestHeaders> ChatAuth() => headers => headers.Authorization = new("Key", ApiKey());
+
+    public override async Task<ChatCompletion> CompleteChatAsync(ChatCompletionOptions request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
+    {
+        if (!IsTranslation(request.Model)) return await base.CompleteChatAsync(request, headers, ct);
+        NativeTextTask.Validate(request);
+        var text = NativeTextTask.Text(request.Messages.LastOrDefault(m => m.Role == "user")?.Content
+            ?? throw new ProviderRequestException("Bytez translation requires user text."));
+        if (string.IsNullOrWhiteSpace(text)) throw new ProviderRequestException("Bytez translation requires nonempty text.");
+        var payload = NativeMediaOptions.Read(Id, request.AdditionalProperties, InferenceFields, legacyMetadata: true);
+        NativeMediaOptions.Set(payload, "text", text);
+        var (raw, output) = await RunAsync(request.Model, payload, headers, ct);
+        return NativeTextTask.Result(request.Model, Id, output, raw);
+    }
+
+    public override async IAsyncEnumerable<ChatCompletionUpdate> StreamChatAsync(ChatCompletionOptions request,
+        IReadOnlyDictionary<string, string> headers, [EnumeratorCancellation] CancellationToken ct)
+    {
+        if (IsTranslation(request.Model)) yield return NativeTextTask.Completed(await CompleteChatAsync(request, headers, ct));
+        else await foreach (var part in base.StreamChatAsync(request, headers, ct)) yield return part;
+    }
+
+    public async Task<TranscriptionResponse> TranscribeAsync(string model, Stream audio, string mediaType, string fileName,
+        string? language, IReadOnlyDictionary<string, JsonElement>? options, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
+    {
+        if (!MediaTypeHeaderValue.TryParse(mediaType, out var parsed) || parsed.MediaType is not { } mime
+            || !mime.StartsWith("audio/", StringComparison.OrdinalIgnoreCase)) throw new ProviderRequestException("Bytez requires audio.");
+        var data = await BoundedBase64Async(audio, AudioLimit, ct);
+        return await TranscribeInputAsync(model, "base64", $"data:{mime};base64,{data}", options, headers, ct);
+    }
+
+    internal Task<TranscriptionResponse> TranscribeUrlAsync(string model, string url, IReadOnlyDictionary<string, JsonElement>? options,
+        IReadOnlyDictionary<string, string> headers, CancellationToken ct)
+    {
+        _ = PublicMediaDelivery.RequirePublicHttpsUri(url);
+        return TranscribeInputAsync(model, "url", url, options, headers, ct);
+    }
+
+    private async Task<TranscriptionResponse> TranscribeInputAsync(string model, string field, string input,
+        IReadOnlyDictionary<string, JsonElement>? options, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
+    {
+        var payload = new Dictionary<string, JsonElement>(StringComparer.OrdinalIgnoreCase);
+        if (options?.TryGetValue("params", out var parameters) == true) payload["params"] = parameters;
+        NativeMediaOptions.Set(payload, field, input);
+        var (raw, output) = await RunAsync(model, payload, headers, ct);
+        return new() { Text = output, ProviderMetadata = Metadata(raw) };
+    }
+
+    internal async Task<(IEnumerable<object> Audio, Dictionary<string, JsonElement> Metadata)> MusicAsync(string model, string prompt,
+        Dictionary<string, JsonElement>? options, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
+    {
+        var (raw, output) = await InferAsync(model, prompt, NativeMediaOptions.ReadScoped(Id, options, InferenceFields), headers, ct);
+        var (data, mimeType) = await DownloadAsync(output, "audio/mpeg", AudioLimit, ct);
+        if (!mimeType.StartsWith("audio/", StringComparison.OrdinalIgnoreCase)) throw new IOException("Bytez returned a non-audio asset.");
+        return ([new { type = "audio", data, mimeType }], Metadata(raw));
+    }
 
     public async Task<OpenAIImagesResponse> GenerateImageAsync(OpenAIImageGenerationRequest request,
         IReadOnlyDictionary<string, string> headers, CancellationToken ct)
@@ -104,9 +199,7 @@ internal sealed class BytezProvider(IHttpClientFactory clients, IProviderCredent
         };
         if (inputs.Length == 0 || inputs.Any(string.IsNullOrWhiteSpace))
             throw new ProviderRequestException("Bytez embeddings require at least one non-empty input string.");
-        if (string.IsNullOrEmpty(request.Model) || request.Model.Split('/').Any(segment => segment is "" or "." or ".."
-            || segment.Any(c => !char.IsAsciiLetterOrDigit(c) && c is not ('.' or '_' or '-'))))
-            throw new ProviderRequestException("Invalid Bytez model ID.");
+        if (!ValidModel(request.Model)) throw new ProviderRequestException("Invalid Bytez model ID.");
 
         var options = NativeMediaOptions.Read(Id, request.AdditionalProperties, EmbeddingFields);
         using var client = CreateClient();
@@ -117,7 +210,7 @@ internal sealed class BytezProvider(IHttpClientFactory clients, IProviderCredent
         {
             var payload = new Dictionary<string, JsonElement>(options, StringComparer.OrdinalIgnoreCase);
             NativeMediaOptions.Set(payload, "text", inputs[i]);
-            var (body, upstream) = await NativeHttp.PostJsonAsync(client, request.Model, payload, ChatAuth(), headers, Json, ct);
+            var (body, upstream) = await NativeHttp.PostJsonAsync(client, request.Model, payload, NativeAuth(ApiKey()), headers, Json, ct);
             if (Property(body, "error").ValueKind is not (JsonValueKind.Undefined or JsonValueKind.Null))
                 throw new ProviderRequestException(String(body, "error") ?? "Bytez returned an embeddings error.");
             var vector = Property(body, "output");
@@ -174,18 +267,26 @@ internal sealed class BytezProvider(IHttpClientFactory clients, IProviderCredent
         IReadOnlyDictionary<string, string> headers, CancellationToken ct)
     {
         if (string.IsNullOrWhiteSpace(text)) throw new ProviderRequestException("Bytez requires text input.");
-        // IDs are paths under the fixed inference base, not arbitrary URLs or traversal segments.
-        if (string.IsNullOrEmpty(model) || model.Split('/').Any(segment => segment is "" or "." or ".."
-            || segment.Any(c => !char.IsAsciiLetterOrDigit(c) && c is not ('.' or '_' or '-'))))
-            throw new ProviderRequestException("Invalid Bytez model ID.");
         payload["text"] = JsonSerializer.SerializeToElement(text);
+        var result = await RunAsync(model, payload, headers, ct);
+        _ = PublicMediaDelivery.RequirePublicHttpsUri(result.Output);
+        return result;
+    }
+
+    private static bool ValidModel(string model) => !string.IsNullOrEmpty(model) && model.Split('/').All(segment => segment is not ("" or "." or "..")
+        && segment.All(c => char.IsAsciiLetterOrDigit(c) || c is '.' or '_' or '-'));
+
+    private async Task<(JsonElement Raw, string Output)> RunAsync(string model, Dictionary<string, JsonElement> payload,
+        IReadOnlyDictionary<string, string> headers, CancellationToken ct)
+    {
+        if (!ValidModel(model)) throw new ProviderRequestException("Invalid Bytez model ID.");
         using var client = CreateClient();
-        var (raw, _) = await NativeHttp.PostJsonAsync(client, model, payload, ChatAuth(), headers, Json, ct);
+        var key = ApiKey();
+        var (raw, _) = await NativeHttp.PostJsonAsync(client, model, payload, NativeAuth(key), headers, Json, ct);
         if (Property(raw, "error").ValueKind is not (JsonValueKind.Undefined or JsonValueKind.Null))
             throw new IOException("Bytez reported an inference error.");
-        var output = String(raw, "output") ?? throw new JsonException("Bytez did not return an asset URL.");
-        _ = PublicMediaDelivery.RequirePublicHttpsUri(output);
-        return (raw, output);
+        var output = String(raw, "output") ?? throw new JsonException("Bytez did not return a string output.");
+        return (NativeMediaOptions.SafeResult(raw, key), output);
     }
 
     private async Task<(string Data, string Mime)> DownloadAsync(string output, string defaultMime, int limit, CancellationToken ct)

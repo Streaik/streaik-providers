@@ -1,6 +1,7 @@
 using System.Runtime.CompilerServices;
 using System.Text.Json;
 using Microsoft.Extensions.DependencyInjection;
+using Streaik.Messages;
 using Streaik.OpenAI.Models;
 using Streaik.Responses;
 using Streaik.Responses.Streaming;
@@ -13,15 +14,21 @@ public static class DarkbloomRegistration
     public static IServiceCollection AddDarkbloom(this IServiceCollection services)
     {
         ProviderServiceCollectionExtensions.AddClient(services, DarkbloomProvider.Id, "https://api.darkbloom.dev/v1/");
-        return services.AddProvider<DarkbloomProvider>(DarkbloomProvider.Id);
+        return services.AddProvider<DarkbloomProvider>(DarkbloomProvider.Id, "anthropic-version", "anthropic-beta");
     }
 }
 
 internal sealed class DarkbloomProvider(IHttpClientFactory clients, IProviderCredentials credentials)
-    : CompatibleChatProvider(clients, credentials, Id), IResponsesProvider, INativeChatOptionsProvider
+    : CompatibleChatProvider(clients, credentials, Id), IResponsesProvider, IMessagesProvider, INativeChatOptionsProvider
 {
     internal const string Id = "darkbloom";
-    private readonly BearerTextEndpoints text = new(clients, credentials, Id);
+    private readonly BearerTextEndpoints text = new(clients, credentials, Id, defaultAnthropicVersion: "2023-06-01", providerOptionsEnvelope: true);
+
+    public Task<MessagesResponse> CreateMessageAsync(MessagesRequest request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
+        => text.CreateMessageAsync(request, headers, ct);
+
+    public IAsyncEnumerable<MessageStreamPart> StreamMessageAsync(MessagesRequest request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
+        => throw new ProviderRequestException("Darkbloom does not document native Messages streaming. Use the Chat Completions bridge.", 422);
 
     public Task<ResponseResult> CreateResponseAsync(ResponseRequest request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
         => text.CreateResponseAsync(request, headers, ct);

@@ -21,7 +21,7 @@ internal class BearerTextEndpoints(IHttpClientFactory clients, IProviderCredenti
 
     public IAsyncEnumerable<ResponseStreamPart> StreamResponseAsync(ResponseRequest request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
         => StreamAsync<ResponseRequest, ResponseStreamPart>(responsesPath, request, headers, ResponseJson.Default,
-            part => part.Type is "response.completed" or "response.failed" or "response.incomplete" or "error", ct);
+            part => part.Type is "response.completed" or "response.failed" or "response.incomplete" or "response.cancelled" or "error", ct);
 
     public Task<MessagesResponse> CreateMessageAsync(MessagesRequest request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
         => PostAsync<MessagesRequest, MessagesResponse>(messagesPath, request, headers, MessagesJson.Default, ct);
