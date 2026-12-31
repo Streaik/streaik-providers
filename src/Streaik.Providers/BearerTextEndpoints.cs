@@ -13,7 +13,8 @@ internal class BearerTextEndpoints(IHttpClientFactory clients, IProviderCredenti
     string? messagesClient = null, bool messagesApiKeyOnly = false, bool fixedAnthropicVersion = false,
     Action<string, Dictionary<string, JsonElement>>? prepare = null, IReadOnlySet<string>? scopedMessageOverrides = null,
     IReadOnlySet<string>? scopedResponseOverrides = null, Action<object, HttpResponseMessage>? observe = null,
-    Func<JsonElement, string?>? errorCode = null, bool requireTerminalEvent = false)
+    Func<JsonElement, string?>? errorCode = null, bool requireTerminalEvent = false,
+    Action<string, HttpResponseMessage>? observeComment = null)
     : IResponsesProvider, IMessagesProvider, INativeChatOptionsProvider
 {
     public Task<ResponseResult> CreateResponseAsync(ResponseRequest request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
@@ -44,7 +45,7 @@ internal class BearerTextEndpoints(IHttpClientFactory clients, IProviderCredenti
         using var client = CreateClient(path == messagesPath ? messagesClient : null);
         await foreach (var part in NativeHttp.StreamAsync<Dictionary<string, JsonElement>, TEvent>(client, prefix + path,
             Payload(path, request, json, true), Auth(path, headers), RequestHeaders(path, headers), json, terminal, ct,
-            observe: observe, errorCode: errorCode))
+            observe: observe, errorCode: errorCode, observeComment: observeComment))
         {
             yield return part;
             if (requireTerminalEvent && terminal(part)) yield break;

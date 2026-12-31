@@ -28,11 +28,13 @@ internal abstract class CompatibleChatEmbeddingProvider(IHttpClientFactory clien
         var endpoint = await RouteChatAsync(request, payload, ct);
         await foreach (var part in NativeHttp.StreamAsync<Dictionary<string, JsonElement>, ChatCompletionUpdate>(client, endpoint,
             payload, ChatAuthFor(request.Model), headers, Json,
-            part => part.AdditionalProperties?.ContainsKey("error") == true, ct, observe: ObserveTextResponse, errorCode: NativeErrorCode)) yield return part;
+            part => part.AdditionalProperties?.ContainsKey("error") == true, ct, observe: ObserveTextResponse, errorCode: NativeErrorCode,
+            observeComment: ObserveChatComment)) yield return part;
     }
 
     protected virtual Action<System.Net.Http.Headers.HttpRequestHeaders> ChatAuthFor(string model) => ChatAuth();
     protected virtual Func<JsonElement, string?>? NativeErrorCode => null;
+    protected virtual Action<string, HttpResponseMessage>? ObserveChatComment => null;
 
     protected virtual Dictionary<string, JsonElement> ChatPayload(ChatCompletionOptions request, bool stream)
         => NativeOptionsPayload.Build(request, ProviderId, Json, stream);

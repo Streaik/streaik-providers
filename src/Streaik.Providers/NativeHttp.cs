@@ -60,11 +60,12 @@ internal static class NativeHttp
     public static async IAsyncEnumerable<TEvent> StreamAsync<TRequest, TEvent>(HttpClient client, string path, TRequest body,
         Action<HttpRequestHeaders> auth, IReadOnlyDictionary<string, string> headers, JsonSerializerOptions json,
         Func<TEvent, bool> terminal, [EnumeratorCancellation] CancellationToken ct, Func<bool>? endOnKeepaliveOrEof = null,
-        Action<object, HttpResponseMessage>? observe = null, Func<JsonElement, string?>? errorCode = null)
+        Action<object, HttpResponseMessage>? observe = null, Func<JsonElement, string?>? errorCode = null,
+        Action<string, HttpResponseMessage>? observeComment = null)
     {
         using var request = Post(path, body, auth, headers, json, "text/event-stream");
         using var response = await SendAsync(client, request, ct, errorCode: errorCode);
-        await foreach (var part in ReadSseAsync(response, json, terminal, ct, endOnKeepaliveOrEof))
+        await foreach (var part in ReadSseAsync(response, json, terminal, ct, endOnKeepaliveOrEof, observeComment))
         {
             if (part is not null) observe?.Invoke(part, response);
             yield return part;
@@ -72,7 +73,8 @@ internal static class NativeHttp
     }
 
     internal static async IAsyncEnumerable<TEvent> ReadSseAsync<TEvent>(HttpResponseMessage response, JsonSerializerOptions json,
-        Func<TEvent, bool> terminal, [EnumeratorCancellation] CancellationToken ct, Func<bool>? endOnKeepaliveOrEof = null)
+        Func<TEvent, bool> terminal, [EnumeratorCancellation] CancellationToken ct, Func<bool>? endOnKeepaliveOrEof = null,
+        Action<string, HttpResponseMessage>? observeComment = null)
     {
         if (response.Content.Headers.ContentType?.MediaType != "text/event-stream")
             throw new HttpRequestException("Expected an upstream event stream.");
@@ -81,7 +83,12 @@ internal static class NativeHttp
         var data = new List<string>();
         while (await reader.ReadLineAsync(ct) is { } line)
         {
-            if (line.StartsWith(':') && data.Count == 0 && endOnKeepaliveOrEof?.Invoke() == true) yield break;
+            if (line.StartsWith(':'))
+            {
+                if (data.Count == 0 && endOnKeepaliveOrEof?.Invoke() == true) yield break;
+                observeComment?.Invoke(line[1..].TrimStart(), response);
+                continue;
+            }
             if (line.StartsWith("data:", StringComparison.Ordinal)) { data.Add(line[5..].TrimStart(' ')); continue; }
             if (line.Length != 0 || data.Count == 0) continue;
             var payload = string.Join('\n', data);

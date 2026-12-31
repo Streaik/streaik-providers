@@ -1,7 +1,6 @@
 using System.Globalization;
 using System.Runtime.CompilerServices;
 using System.Text.Json;
-using Microsoft.AspNetCore.Http;
 using Streaik.OpenAI.Models;
 using Streaik.Vercel.Models;
 using static Streaik.Providers.MediaHttp;
@@ -9,31 +8,37 @@ using static Streaik.Providers.MediaHttp;
 namespace Streaik.Providers.CanRouter;
 
 internal sealed partial class CanRouterProvider : IImageProvider, IStreamingImagesProvider, IStreamingSpeechProvider,
-    ITranscriptionProvider, INativeAudioTranscriptionProvider, IVideoProvider
+    IStreamingTranscriptionProvider, IVideoProvider
 {
-    private const string VideoPath = "v1/videos/generations";
+    private const string VideoPath = "videos/generations";
     private static readonly HashSet<string> VideoControls = new(StringComparer.OrdinalIgnoreCase) { "model", "prompt", "seconds", "duration" };
 
     public async Task<OpenAIImagesResponse> GenerateImageAsync(OpenAIImageGenerationRequest request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
     {
         using var client = CreateClient();
-        var body = NativeOptionsPayload.Build(request, Id, Json);
-        body.Remove("stream");
-        body.Remove("partial_images");
-        var raw = await NativeHttp.PostAsync<Dictionary<string, JsonElement>, JsonElement>(client, "v1/images/generations", body, Bearer(ApiKey()), headers, Json, ct);
-        return CompatibleImageGeneration.ReadResult(raw, Id, request.OutputFormat ?? "png");
+        using var delivery = CreateClient(Assets);
+        return await CompatibleImageGeneration.GenerateInlineByDefaultAsync(client, delivery, Id, ApiKey(), request, headers, ct,
+            requestDefaultFormat: false);
     }
 
     public async Task<OpenAIImagesResponse> EditImageAsync(OpenAIImageEditRequest request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
     {
         using var client = CreateClient();
-        var options = NativeOptionsPayload.Build(request, Id, Json);
+        var options = NativeOptionsPayload.Build(request, Id, Json, mediaOptions: true, legacyMetadata: true);
         options.Remove("stream");
         options.Remove("partial_images");
-        using var content = request.ImageFiles is { Length: > 0 } || request.MaskFile is not null
-            ? EditForm(request, options) : (HttpContent)JsonContent.Create(options, options: Json);
-        var raw = await JsonAsync<JsonElement>(client, HttpMethod.Post, "v1/images/edits", content, "Bearer", ApiKey(), headers, ct);
-        return CompatibleImageGeneration.ReadResult(raw, Id, request.OutputFormat ?? "png");
+        if (request.ImageFiles is not { Length: > 0 } && request.Images?.Any() != true)
+            throw new ProviderRequestException("Image editing requires at least one image.");
+        using var content = EditForm(request, options);
+        var key = ApiKey();
+        var raw = await JsonAsync<JsonElement>(client, HttpMethod.Post, "images/edits", content, "Bearer", key, headers, ct);
+        var result = CompatibleImageGeneration.ReadResult(NativeMediaOptions.SafeResult(raw, key), Id, request.OutputFormat ?? "png", wrapProviderMetadata: true);
+        if (NativeMediaOptions.StringOption(options, "response_format") != "url" || request.Stream == true)
+        {
+            using var delivery = CreateClient(Assets);
+            await CompatibleImageGeneration.InlineImagesAsync(delivery, result, ct);
+        }
+        return result;
     }
 
     private static MultipartFormDataContent EditForm(OpenAIImageEditRequest request, Dictionary<string, JsonElement> options)
@@ -42,6 +47,8 @@ internal sealed partial class CanRouterProvider : IImageProvider, IStreamingImag
         try
         {
             var fields = ToObject(options);
+            fields.Remove("image");
+            fields.Remove("image[]");
             fields.Remove("images");
             fields.Remove("mask");
             AddFields(form, fields);
@@ -68,24 +75,23 @@ internal sealed partial class CanRouterProvider : IImageProvider, IStreamingImag
         yield return await CompatibleImageGeneration.CompleteAsStreamAsync(delivery, await EditImageAsync(request, headers, ct), true, ct);
     }
 
-    public async Task<HttpResponseMessage> SpeakAsync(AudioSpeechRequest request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
+    protected override void PrepareSpeech(AudioSpeechRequest request, Dictionary<string, JsonElement> body)
     {
-        using var client = CreateClient();
-        request.Voice ??= "alloy";
-        var body = NativeOptionsPayload.Build(request, Id, Json);
-        body.Remove("stream_format"); // The gateway frames CanRouter's binary response for streaming callers.
-        return await MediaHttp.SendAsync(client, HttpMethod.Post, "v1/audio/speech", JsonContent.Create(body, options: Json), "Bearer", ApiKey(), headers, ct);
+        if (!body.ContainsKey("voice")) NativeMediaOptions.Set(body, "voice", "alloy");
     }
 
     public Task<HttpResponseMessage> SpeakStreamingAsync(AudioSpeechRequest request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
         => SpeakAsync(request, headers, ct);
 
-    public Task<TranscriptionResponse> TranscribeAsync(string model, Stream audio, string mediaType, string fileName, string? language,
-        IReadOnlyDictionary<string, JsonElement>? options, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
-        => _transcription.TranscribeAsync(model, audio, mediaType, fileName, language, options, headers, ct);
+    protected override bool NativeTranscriptStreaming => true;
 
-    public Task<HttpResponseMessage> TranscribeNativeAsync(string model, IFormCollection request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
-        => _transcription.NativeAsync(model, request, headers, ct);
+    public override Task<TranscriptionResponse> TranscribeAsync(string model, Stream audio, string mediaType, string fileName, string? language,
+        IReadOnlyDictionary<string, JsonElement>? options, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
+        => base.TranscribeAsync(model, audio, mediaType, fileName, model.EndsWith("/translate", StringComparison.OrdinalIgnoreCase) ? null : language,
+            options, headers, ct);
+
+    public IAsyncEnumerable<StreamingTranscriptionPart> StreamTranscriptionAsync(StreamingTranscriptionRequest request,
+        IReadOnlyDictionary<string, string> headers, CancellationToken ct) => Transcriptions.StreamAsync(request, headers, ct);
 
     public async Task<VideoOperationStartResult> StartVideoAsync(VideoRequest request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
     {
@@ -94,7 +100,9 @@ internal sealed partial class CanRouterProvider : IImageProvider, IStreamingImag
         payload["prompt"] = request.Prompt;
         if (request.Duration is { } duration) payload["seconds"] = duration.ToString(CultureInfo.InvariantCulture);
         using var client = CreateClient();
-        var (body, upstream) = await NativeHttp.PostJsonAsync(client, VideoPath, payload, Bearer(ApiKey()), headers, Json, ct);
+        var key = ApiKey();
+        var (raw, upstream) = await NativeHttp.PostJsonAsync(client, VideoPath, payload, Bearer(key), headers, Json, ct);
+        var body = NativeMediaOptions.SafeResult(raw, key);
         var id = String(body, "id");
         if (!ValidOperation(id)) throw new JsonException("CanRouter returned no valid video operation ID.");
         return new() { Operation = id!, ProviderMetadata = NativeMediaOptions.Metadata(Id, body),
@@ -107,11 +115,12 @@ internal sealed partial class CanRouterProvider : IImageProvider, IStreamingImag
         if (!ValidOperation(operation)) throw new ProviderRequestException("Invalid CanRouter video operation ID.");
         using var client = CreateClient();
         using var response = await MediaHttp.SendAsync(client, HttpMethod.Get, $"{VideoPath}/{Uri.EscapeDataString(operation)}", null, "Bearer", ApiKey(), headers, ct);
-        var body = await NativeHttp.ReadAsync<JsonElement>(response, Json, ct);
+        var body = NativeMediaOptions.SafeResult(await NativeHttp.ReadAsync<JsonElement>(response, Json, ct), ApiKey());
         var metadata = NativeMediaOptions.Metadata(Id, body);
         var info = new HeaderResponseData { ModelId = String(body, "model") ?? Id, Timestamp = DateTime.UtcNow,
             Headers = NativeHttp.SafeResponseMetadataHeaders(response) };
         var status = String(body, "status")?.ToLowerInvariant();
+        if (string.IsNullOrWhiteSpace(status)) throw new JsonException("Missing CanRouter video status.");
         if (status is "failed" or "error" or "cancelled" or "canceled")
             return new VideoOperationErrorResult { Error = $"CanRouter video generation ended with status '{status}'.", Response = info, ProviderMetadata = metadata };
         if (status is not ("completed" or "succeeded"))
@@ -120,6 +129,7 @@ internal sealed partial class CanRouterProvider : IImageProvider, IStreamingImag
             return new VideoOperationErrorResult { Error = "CanRouter completed the video without a result URL.", Response = info, ProviderMetadata = metadata };
         using var delivery = CreateClient(Assets);
         var (data, mime) = await PublicMediaDelivery.DownloadAsync(delivery, url, "video/mp4", 20 * 1024 * 1024, ct);
+        if (data.Length == 0) throw new IOException("CanRouter returned an empty video.");
         return new VideoOperationCompletedResult { Videos = [new() { Type = "base64", Data = data, MediaType = mime }],
             Response = info, ProviderMetadata = metadata };
     }
