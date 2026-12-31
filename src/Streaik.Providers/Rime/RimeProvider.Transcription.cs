@@ -28,15 +28,21 @@ internal sealed partial class RimeProvider : ITranscriptionProvider, IStreamingT
         await foreach (var part in StreamTranscriptionAsync(model, pcm, native, false, ct))
             switch (part)
             {
-                case TranscriptionResponseMetadataPart { Body: { } body }: started = body; break;
+                case TranscriptionResponseMetadataPart { Body: JsonElement body }:
+                    started = body;
+                    break;
                 case TranscriptionErrorPart { Error: { } error }: throw new ProviderRequestException($"Rime transcription failed: {error}", 502);
                 case TranscriptionFinishPart finish:
                     text.Append(finish.Text);
                     done = finish.ProviderMetadata![Id];
                     break;
             }
-        return new() { Text = text.ToString(), DurationInSeconds = pcm.Length / 32000d,
-            ProviderMetadata = NativeMediaOptions.Metadata(Id, new { started, done }) };
+        return new()
+        {
+            Text = text.ToString(),
+            DurationInSeconds = pcm.Length / 32000d,
+            ProviderMetadata = NativeMediaOptions.Metadata(Id, new { started, done })
+        };
     }
 
     public IAsyncEnumerable<StreamingTranscriptionPart> StreamTranscriptionAsync(StreamingTranscriptionRequest request,
