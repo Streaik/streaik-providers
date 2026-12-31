@@ -41,7 +41,7 @@ internal abstract class CompatibleInferenceProvider(IHttpClientFactory clients, 
     protected virtual string TranscriptionPath(IReadOnlyDictionary<string, JsonElement> fields) => "audio/transcriptions";
     protected virtual IReadOnlySet<string> TranscriptionQueryFields => NoQueryFields;
 
-    public async Task<TranscriptionResponse> TranscribeAsync(string model, Stream audio, string mediaType, string fileName,
+    public virtual async Task<TranscriptionResponse> TranscribeAsync(string model, Stream audio, string mediaType, string fileName,
         string? language, IReadOnlyDictionary<string, JsonElement>? options, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
     {
         var fields = NativeMediaOptions.Read(ProviderId, options, AudioFields, legacyMetadata: true);
@@ -97,16 +97,17 @@ internal abstract class CompatibleInferenceProvider(IHttpClientFactory clients, 
     }
 
     protected virtual bool ModelLessReranker => false;
+    protected virtual bool LocalTopN => false;
 
     public async Task<RerankingResponse> RerankAsync(RerankingRequest request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
     {
         using var client = CreateClient();
-        return await RerankAsync(client, ProviderId, ApiKey(), request, headers, ct, ModelLessReranker);
+        return await RerankAsync(client, ProviderId, ApiKey(), request, headers, ct, ModelLessReranker, localTopN: LocalTopN);
     }
 
     internal static async Task<RerankingResponse> RerankAsync(HttpClient client, string provider, string key,
         RerankingRequest request, IReadOnlyDictionary<string, string> headers, CancellationToken ct, bool modelLess = false,
-        Func<JsonElement, string?>? errorCode = null, bool allowDocumentObjects = false)
+        Func<JsonElement, string?>? errorCode = null, bool allowDocumentObjects = false, bool localTopN = false)
     {
         var documents = request.Documents?.Values ?? default;
         if (documents.ValueKind != JsonValueKind.Array || documents.GetArrayLength() == 0 || Array(documents).Any(x =>
@@ -120,12 +121,13 @@ internal abstract class CompatibleInferenceProvider(IHttpClientFactory clients, 
         if (!modelLess)
         {
             NativeMediaOptions.Set(body, "model", request.Model);
-            if (request.TopN is { } n) NativeMediaOptions.Set(body, "top_n", n);
+            if (!localTopN && request.TopN is { } n) NativeMediaOptions.Set(body, "top_n", n);
         }
         var (raw, responseHeaders) = await NativeHttp.PostJsonAsync(client, "rerank", body, Bearer(key), headers, Json, ct, errorCode: errorCode);
         var results = modelLess ? raw : Property(raw, "results");
         if (results.ValueKind != JsonValueKind.Array) throw new JsonException($"Missing {provider} reranking results.");
-        var ranking = Array(results).Take(request.TopN ?? int.MaxValue).Select(item => new RerankingRanking
+        var ordered = localTopN ? Array(results).OrderByDescending(item => item.GetProperty("relevance_score").GetDouble()) : Array(results);
+        var ranking = ordered.Take(request.TopN ?? int.MaxValue).Select(item => new RerankingRanking
         {
             Index = item.GetProperty("index").GetInt32(), RelevanceScore = item.GetProperty(modelLess ? "score" : "relevance_score").GetDouble()
         }).ToArray();
