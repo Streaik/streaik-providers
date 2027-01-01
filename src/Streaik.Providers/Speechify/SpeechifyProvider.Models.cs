@@ -12,11 +12,13 @@ internal sealed partial class SpeechifyProvider
         if (string.IsNullOrWhiteSpace(credentials.GetApiKey(Id))) yield break;
         using var client = clients.CreateClient(Id);
         var auth = Bearer();
+        yield return new() { Id = DictationModel, Name = "Homer 1.0 dictation", OwnedBy = Id, Type = "transcription",
+            Description = "English speech-to-text over the dictation WebSocket, formatted for the field it is inserted into." };
         var catalog = await NativeHttp.GetAsync<JsonElement>(client, "v1/audio/models", auth, ct);
         var models = new Dictionary<string, Model>(StringComparer.OrdinalIgnoreCase);
         foreach (var item in Items(catalog, "models", "data"))
         {
-            if (Clean(item, "id") is not { } id) continue;
+            if (Clean(item, "id") is not { } id || id.Equals(DictationModel, StringComparison.OrdinalIgnoreCase)) continue;
             var tags = Languages(item).ToList();
             if (Property(item, "default").ValueKind == JsonValueKind.True) tags.Add("default");
             if (Property(item, "recommended").ValueKind == JsonValueKind.True) tags.Add("recommended");
