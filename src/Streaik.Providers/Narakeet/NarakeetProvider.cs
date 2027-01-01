@@ -19,8 +19,8 @@ public static class NarakeetProviderRegistration
     }
 }
 
-internal sealed class NarakeetProvider(IHttpClientFactory clients, IProviderCredentials credentials)
-    : IModelListingProvider, IStreamingSpeechProvider, IChatAudioRoutingProvider
+internal sealed partial class NarakeetProvider(IHttpClientFactory clients, IProviderCredentials credentials)
+    : IModelListingProvider, IStreamingSpeechProvider, IChatAudioRoutingProvider, IVideoProvider
 {
     internal const string Id = "narakeet";
     internal const string DeliveryClient = "narakeet-media-delivery";
@@ -39,7 +39,8 @@ internal sealed class NarakeetProvider(IHttpClientFactory clients, IProviderCred
         using var client = clients.CreateClient(Id);
         var voices = await NativeHttp.GetAsync<JsonElement>(client, "voices", headers => headers.Add(KeyHeader, key), ct);
         if (voices.ValueKind != JsonValueKind.Array) throw new JsonException("Expected a Narakeet voice array.");
-        var seen = new HashSet<string>(StringComparer.Ordinal);
+        var seen = new HashSet<string>(StringComparer.Ordinal) { VideoModel };
+        yield return new() { Id = VideoModel, Name = "Narakeet Markdown to Video", OwnedBy = "Narakeet", Type = "video" };
         foreach (var voice in voices.EnumerateArray())
         {
             if (String(voice, "name") is not { } name || string.IsNullOrWhiteSpace(name))
