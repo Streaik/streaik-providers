@@ -31,7 +31,8 @@ internal sealed partial class IsaacusProvider(IHttpClientFactory clients, IProvi
         foreach (var id in Models)
         {
             ct.ThrowIfCancellationRequested();
-            yield return new() { Id = id, Name = id, OwnedBy = "Isaacus", Type = id.EndsWith("-embedder", StringComparison.Ordinal) ? "embedding" : "reranking" };
+            yield return new() { Id = id, Name = id, OwnedBy = "Isaacus", Type = id.EndsWith("-embedder", StringComparison.Ordinal) ? "embedding"
+                : id.EndsWith("-classifier", StringComparison.Ordinal) ? "decision" : "reranking" };
         }
     }
 
