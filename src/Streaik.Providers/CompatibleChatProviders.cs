@@ -13,6 +13,18 @@ namespace Streaik.Providers;
 
 public static class CompatibleChatProviderRegistration
 {
+    public static IServiceCollection AddPrimeIntellect(this IServiceCollection services)
+    {
+        services.AddMemoryCache();
+        return Add<PrimeIntellectProvider>(services, PrimeIntellectProvider.Id, "https://api.pinference.ai/api/v1/");
+    }
+
+    public static IServiceCollection AddRadiance(this IServiceCollection services)
+        => Add<RadianceProvider>(services, RadianceProvider.Id, "https://api.radiance.cloud/v1/");
+
+    public static IServiceCollection AddRoutePlex(this IServiceCollection services)
+        => Add<RoutePlexProvider>(services, RoutePlexProvider.Id, "https://api.routeplex.com/v1/");
+
     public static IServiceCollection AddSolheim(this IServiceCollection services)
         => Add<Solheim>(services, "solheim", "https://api.solheim.ai/v1/");
 
