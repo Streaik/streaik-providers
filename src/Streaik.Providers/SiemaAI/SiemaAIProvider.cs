@@ -26,7 +26,7 @@ public static class SiemaAIRegistration
 internal sealed class SiemaAIProvider(IHttpClientFactory clients, IProviderCredentials credentials)
     : CompatibleChatEmbeddingProvider(clients, credentials, Id, ""), IDecisionsProvider
 {
-    internal const string Id = "siema_ai";
+    internal const string Id = "siemaai";
     internal DirectSystemOneProvider DecisionAdapter { get; } = new DecisionsAdapter(clients, credentials);
     protected override Func<JsonElement, string?> NativeErrorCode => body => String(Property(body, "error"), "code");
 
@@ -75,7 +75,7 @@ internal sealed class SiemaAIProvider(IHttpClientFactory clients, IProviderCrede
                 foreach (var choice in part.Choices) finished[choice.Index] = !string.IsNullOrEmpty(choice.FinishReason);
             yield return part;
         }
-        if (finished.Count == 0 || finished.ContainsValue(false)) throw new IOException("Incomplete siema_ai completion.");
+        if (finished.Count == 0 || finished.ContainsValue(false)) throw new IOException("Incomplete siemaai completion.");
     }
 
     internal static decimal? Cost(JsonElement micros) => micros.ValueKind == JsonValueKind.Number && micros.TryGetInt64(out var value)

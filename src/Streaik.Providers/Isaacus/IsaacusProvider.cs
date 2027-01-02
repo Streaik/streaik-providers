@@ -67,7 +67,7 @@ internal sealed partial class IsaacusProvider(IHttpClientFactory clients, IProvi
             var count = Math.Min(BatchSize, texts.Length - offset);
             payload["texts"] = Element(texts.AsSpan(offset, count).ToArray());
             var (root, upstream) = await NativeHttp.PostJsonAsync(client, "embeddings", payload, auth, headers, Json, ct);
-            responseHeaders = upstream;
+            responseHeaders = NativeHttp.SafeResponseMetadataHeaders(upstream);
             batches.Add(root);
             tokens = checked(tokens + InputTokens(root));
             var embeddings = Property(root, "embeddings");
@@ -116,7 +116,7 @@ internal sealed partial class IsaacusProvider(IHttpClientFactory clients, IProvi
                 { Index = Index(item, texts.Length, seen), RelevanceScore = FiniteFloat(Property(item, "score")) }).ToArray(),
             ProviderMetadata = new() { [Id] = root },
             Response = new() { Id = String(root, "id"), ModelId = request.Model, Timestamp = DateTime.UtcNow, Body = root,
-                Headers = upstream.Where(pair => pair.Value is not null).ToDictionary(pair => pair.Key, pair => pair.Value!, StringComparer.OrdinalIgnoreCase) }
+                Headers = NativeHttp.SafeResponseMetadataHeaderValues(upstream) }
         };
     }
 

@@ -67,7 +67,7 @@ internal sealed partial class CartesiaProvider
         using var response = await NativeHttp.SendAsync(client, outgoing, ct);
         if (response.Content.Headers.ContentType?.MediaType != "text/event-stream") throw new IOException("Expected Cartesia speech events.");
         yield return new SpeechStreamStartPart { Warnings = settings.Warnings };
-        yield return new SpeechResponseMetadataPart { ModelId = request.Model, Timestamp = DateTime.UtcNow, Headers = SafeHeaders(response) };
+        yield return new SpeechResponseMetadataPart { ModelId = request.Model, Timestamp = DateTime.UtcNow, Headers = NativeHttp.SafeResponseMetadataHeaders(response) };
         var format = new AudioFormat { Type = "audio/pcm", Rate = settings.Rate };
         var heardAudio = false;
         await foreach (var frame in NativeHttp.ReadSseAsync<JsonElement>(response, Json, part => String(part, "type") is "done" or "error", ct))

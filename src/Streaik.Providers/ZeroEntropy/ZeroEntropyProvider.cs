@@ -70,7 +70,7 @@ internal sealed class ZeroEntropyProvider(IHttpClientFactory clients, IProviderC
         }).ToArray();
         var usage = Property(Property(root, "usage"), "total_tokens");
         var tokens = usage.ValueKind == JsonValueKind.Number && usage.TryGetInt32(out var tokenCount) ? tokenCount : 0;
-        return (new() { Model = request.Model, Data = data, Usage = new() { PromptTokens = tokens, TotalTokens = tokens } }, root, responseHeaders);
+        return (new() { Model = request.Model, Data = data, Usage = new() { PromptTokens = tokens, TotalTokens = tokens } }, root, NativeHttp.SafeResponseMetadataHeaders(responseHeaders));
     }
 
     public async Task<RerankingResponse> RerankAsync(RerankingRequest request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
@@ -104,7 +104,7 @@ internal sealed class ZeroEntropyProvider(IHttpClientFactory clients, IProviderC
             }).ToArray(),
             ProviderMetadata = NativeMediaOptions.Metadata(Id, NativeMediaOptions.SafeResult(root, key)),
             Response = new() { Id = String(root, "id"), ModelId = request.Model, Timestamp = DateTime.UtcNow, Body = root,
-                Headers = responseHeaders.Where(pair => pair.Value is not null).ToDictionary(pair => pair.Key, pair => pair.Value!, StringComparer.OrdinalIgnoreCase) }
+                Headers = NativeHttp.SafeResponseMetadataHeaderValues(responseHeaders) }
         };
     }
 

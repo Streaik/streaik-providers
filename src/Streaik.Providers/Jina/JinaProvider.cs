@@ -227,7 +227,7 @@ internal sealed class JinaProvider(IHttpClientFactory clients, IProviderCredenti
             Model = String(root, "model") ?? request.Model,
             Data = data,
             Usage = new() { PromptTokens = prompt ?? total ?? 0, TotalTokens = total ?? prompt ?? 0 }
-        }, root, responseHeaders);
+        }, root, NativeHttp.SafeResponseMetadataHeaders(responseHeaders));
     }
 
     public async Task<RerankingResponse> RerankAsync(RerankingRequest request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
@@ -273,7 +273,7 @@ internal sealed class JinaProvider(IHttpClientFactory clients, IProviderCredenti
                 ModelId = request.Model,
                 Timestamp = DateTime.UtcNow,
                 Body = root,
-                Headers = responseHeaders.Where(pair => pair.Value is not null).ToDictionary(pair => pair.Key, pair => pair.Value!, StringComparer.OrdinalIgnoreCase)
+                Headers = NativeHttp.SafeResponseMetadataHeaderValues(responseHeaders)
             }
         };
     }

@@ -169,7 +169,7 @@ internal sealed partial class CartesiaProvider(IHttpClientFactory clients, IProv
             StartSecond = Number(word, "start") ?? 0, EndSecond = Number(word, "end") ?? Number(word, "start") ?? 0 })
             .Where(word => !string.IsNullOrWhiteSpace(word.Text)).ToArray();
         return new() { Text = text, Language = String(body, "language"), Segments = words, DurationInSeconds = Number(body, "duration"),
-            ProviderMetadata = Metadata(body), Response = new() { Timestamp = DateTime.UtcNow, Headers = SafeHeaders(response), Body = body } };
+            ProviderMetadata = Metadata(body), Response = new() { Timestamp = DateTime.UtcNow, Headers = NativeHttp.SafeResponseMetadataHeaders(response), Body = body } };
     }
 
     public async Task<HttpResponseMessage> TranscribeNativeAsync(string model, IFormCollection request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
@@ -213,9 +213,5 @@ internal sealed partial class CartesiaProvider(IHttpClientFactory clients, IProv
         => names.Where(fields.ContainsKey).Select(name => fields[name]).FirstOrDefault();
     private static string? Option(IReadOnlyDictionary<string, JsonElement> fields, string name) => Field(fields, name) is { ValueKind: JsonValueKind.String } value ? value.GetString() : null;
     private static double? Number(JsonElement body, string name) => Property(body, name) is { ValueKind: JsonValueKind.Number } value && value.TryGetDouble(out var number) && double.IsFinite(number) ? number : null;
-    private static Dictionary<string, string> SafeHeaders(HttpResponseMessage response) => response.Headers.Concat(response.Content.Headers)
-        .Where(header => !header.Key.Equals("Set-Cookie", StringComparison.OrdinalIgnoreCase))
-        .GroupBy(header => header.Key, StringComparer.OrdinalIgnoreCase)
-        .ToDictionary(group => group.Key, group => string.Join(", ", group.SelectMany(header => header.Value)), StringComparer.OrdinalIgnoreCase);
     private static Dictionary<string, JsonElement> Metadata(JsonElement body) => new() { [Id] = body };
 }

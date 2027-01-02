@@ -13,6 +13,7 @@ public static class ImageRouterRegistration
     public static IServiceCollection AddImageRouter(this IServiceCollection services)
     {
         ProviderServiceCollectionExtensions.AddClient(services, ImageRouterProvider.Id, "https://api.imagerouter.io/");
+        PublicMediaDelivery.AddClient(services, ImageRouterProvider.Assets);
         return services.AddProvider<ImageRouterProvider>(ImageRouterProvider.Id);
     }
 }
@@ -20,6 +21,7 @@ public static class ImageRouterRegistration
 public sealed class ImageRouterProvider(IHttpClientFactory clients, IProviderCredentials credentials) : IImageProvider, IVideoProvider, IModelListingProvider
 {
     public const string Id = "imagerouter";
+    internal const string Assets = "imagerouter-assets";
 
     public async IAsyncEnumerable<Model> ListModelsAsync([EnumeratorCancellation] CancellationToken ct)
     {
@@ -107,11 +109,21 @@ public sealed class ImageRouterProvider(IHttpClientFactory clients, IProviderCre
         else if (HasData(root))
         {
             var videos = new List<VideoOperationVideoData>();
+            using var assets = clients.CreateClient(Assets);
+            var remaining = NativeVideoMedia.InlineLimit;
             foreach (var item in Array(Property(root, "data")))
             {
-                if (String(item, "b64_json") is { Length: > 0 } b64) videos.Add(new() { Type = "base64", Data = b64, MediaType = "video/mp4" });
-                else if (Uri.TryCreate(String(item, "url"), UriKind.Absolute, out var url) && url.Scheme == Uri.UriSchemeHttps && url.UserInfo == "")
-                    videos.Add(new() { Type = "url", Url = url.AbsoluteUri, MediaType = "video/mp4" });
+                var data = String(item, "b64_json");
+                var mime = "video/mp4";
+                if (string.IsNullOrEmpty(data))
+                {
+                    if (String(item, "url") is not { Length: > 0 } url) continue;
+                    (data, mime) = await PublicMediaDelivery.DownloadAsync(assets, url, mime, remaining, ct);
+                }
+                if (!System.Buffers.Text.Base64.IsValid(data, out var size) || size == 0)
+                    throw new JsonException("ImageRouter returned invalid video data.");
+                if ((remaining -= size) < 0) throw new ProviderRequestException("Video exceeds the gateway's inline size limit.", 413);
+                videos.Add(new() { Type = "base64", Data = data, MediaType = mime });
             }
             result = videos.Count > 0 ? new VideoOperationCompletedResult { Videos = videos }
                 : new VideoOperationErrorResult { Error = "ImageRouter returned no playable video." };

@@ -35,23 +35,41 @@ internal static class NativeHttp
         using var request = Post(path, body, auth, headers, json, "application/json");
         using var response = await SendAsync(client, request, ct, errorText, errorCode);
         var result = await ReadAsync<JsonElement>(response, json, ct);
-        var responseHeaders = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase);
-        foreach (var (name, values) in response.Headers.Concat(response.Content.Headers))
-            if (!name.Equals("Set-Cookie", StringComparison.OrdinalIgnoreCase)) responseHeaders[name] = string.Join(", ", values);
-        return (result, responseHeaders);
+        // Adapters still need native billing headers internally. Only expose allowlisted metadata to callers.
+        return (result, ResponseHeaders(response, request));
     }
 
-    internal static Dictionary<string, string?> SafeResponseMetadataHeaders(Dictionary<string, string?> headers)
-        => headers.Where(pair => pair.Key.ToLowerInvariant() is "content-type" or "date" or "retry-after" or "request-id"
+    private static Dictionary<string, string?> ResponseHeaders(HttpResponseMessage response, HttpRequestMessage? request)
+    {
+        var credentials = request?.Headers.Where(header => ProviderErrorText.IsCredentialHeader(header.Key)
+                && !header.Key.Equals("Idempotency-Key", StringComparison.OrdinalIgnoreCase))
+            .SelectMany(header => header.Value).SelectMany(ProviderErrorText.CredentialValues)
+            .Where(value => !string.IsNullOrWhiteSpace(value)).ToArray() ?? [];
+        var responseHeaders = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (name, values) in response.Headers.Concat(response.Content.Headers))
+        {
+            if (name.Equals("Set-Cookie", StringComparison.OrdinalIgnoreCase) || name.Equals("Authorization", StringComparison.OrdinalIgnoreCase)
+                || name.Equals("Proxy-Authorization", StringComparison.OrdinalIgnoreCase) || name.Equals("Cookie", StringComparison.OrdinalIgnoreCase)
+                || name.Equals("X-Api-Key", StringComparison.OrdinalIgnoreCase)) continue;
+            var value = string.Join(", ", values);
+            if (!credentials.Any(secret => value.Contains(secret, StringComparison.Ordinal))) responseHeaders[name] = value;
+        }
+        return responseHeaders;
+    }
+
+    private static bool PublicHeader(string name) => name.ToLowerInvariant() is "content-type" or "date" or "retry-after" or "request-id"
             or "x-request-id" or "x-nebius-request-id" or "x-nomic-request-id" or "x-correlation-id"
             or "x-goog-request-id" or "x-mistral-request-id" or "openai-processing-ms" or "openai-version"
-            || pair.Key.StartsWith("x-ratelimit-", StringComparison.OrdinalIgnoreCase))
+            or "x-ratelimit-limit" or "x-ratelimit-remaining" or "x-ratelimit-reset"
+            or "x-ratelimit-limit-requests" or "x-ratelimit-remaining-requests" or "x-ratelimit-reset-requests"
+            or "x-ratelimit-limit-tokens" or "x-ratelimit-remaining-tokens" or "x-ratelimit-reset-tokens";
+
+    internal static Dictionary<string, string?> SafeResponseMetadataHeaders(Dictionary<string, string?> headers)
+        => headers.Where(pair => PublicHeader(pair.Key))
             .ToDictionary(pair => pair.Key, pair => pair.Value, StringComparer.OrdinalIgnoreCase);
 
     internal static Dictionary<string, string> SafeResponseMetadataHeaders(HttpResponseMessage response)
-        => SafeResponseMetadataHeaderValues(response.Headers.Concat(response.Content.Headers)
-                .GroupBy(header => header.Key, StringComparer.OrdinalIgnoreCase)
-                .ToDictionary(group => group.Key, group => (string?)string.Join(", ", group.SelectMany(header => header.Value)), StringComparer.OrdinalIgnoreCase));
+        => SafeResponseMetadataHeaderValues(ResponseHeaders(response, response.RequestMessage));
 
     internal static Dictionary<string, string> SafeResponseMetadataHeaderValues(Dictionary<string, string?> headers)
         => SafeResponseMetadataHeaders(headers).Where(pair => pair.Value is not null)

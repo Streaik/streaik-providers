@@ -68,27 +68,44 @@ internal sealed class RayaProvider(IHttpClientFactory clients, IProviderCredenti
     {
         var body = SpeechBody(request, false);
         using var client = clients.CreateClient(Id);
-        using var outgoing = NativeHttp.Post("v1/text-to-speech", body, Auth(Key()), headers, Json, "audio/*");
+        var key = Key();
+        using var outgoing = NativeHttp.Post("v1/text-to-speech", body, Auth(key), headers, Json, "audio/*");
         using var upstream = await NativeHttp.SendAsync(client, outgoing, ct);
-        var metadata = AudioHeaders(upstream);
-        var content = upstream.Content;
-        upstream.Content = null;
-        var result = new SpeechProviderResponse(content, Metadata(Id, new
+        var configured = body.GetValueOrDefault("output_format");
+        var encoding = Header(upstream, "X-Audio-Format") ?? String(configured, "encoding");
+        var contentType = upstream.Content.Headers.ContentType?.MediaType?.ToLowerInvariant();
+        var format = contentType switch
         {
-            audioFormat = Codec(metadata.GetValueOrDefault("X-Audio-Format")),
-            sampleRate = int.TryParse(metadata.GetValueOrDefault("X-Audio-Sample-Rate"), out var rate) ? rate : (int?)null,
-            channels = 1
-        })) { ResponseHeaders = metadata };
-        foreach (var header in metadata) result.Headers.TryAddWithoutValidation(header.Key, header.Value);
-        return result;
+            "audio/wav" or "audio/x-wav" or "audio/wave" => "wav",
+            "audio/mpeg" or "audio/mp3" => "mp3",
+            _ => Codec(encoding) ?? (contentType == "audio/pcm" ? "pcm" : throw new JsonException("Unknown Raya speech format."))
+        };
+        var mime = format switch
+        {
+            "wav" => "audio/wav", "mp3" => "audio/mpeg", "pcm" => "audio/pcm", "float32" => "audio/pcm-f32le",
+            "g711_alaw" => "audio/pcma", "g711_ulaw" => "audio/basic", _ => throw new JsonException("Unknown Raya codec.")
+        };
+        var rate = SampleRate(upstream, configured);
+        upstream.Content.Headers.ContentType = new(mime);
+        var safe = HttpSpeechAudio.Headers(upstream, key);
+        if (rate is { } hz && format is not ("wav" or "mp3"))
+        {
+            safe["X-Sample-Rate"] = hz.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            upstream.Content.Headers.ContentType.Parameters.Add(new("rate", safe["X-Sample-Rate"]));
+        }
+        return HttpSpeechAudio.Take(upstream, Id, safe, format, rate, Codec(encoding) is null ? null : encoding);
     }
 
-    internal static Dictionary<string, string> AudioHeaders(HttpResponseMessage response)
+    private static string? Header(HttpResponseMessage response, string name)
+        => response.Headers.TryGetValues(name, out var values) ? values.FirstOrDefault() : null;
+
+    private static int? SampleRate(HttpResponseMessage response, JsonElement configured)
     {
-        var result = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var field in new[] { "X-Audio-Format", "X-Audio-Sample-Rate", "X-Audio-Channels" })
-            if (response.Headers.TryGetValues(field, out var values) && values.FirstOrDefault() is { } value) result[field] = value;
-        return result;
+        if (Header(response, "X-Audio-Channels") is not (null or "1")) throw new JsonException("Expected mono Raya audio.");
+        var value = Header(response, "X-Audio-Sample-Rate") ?? Property(configured, "sample_rate").ToString();
+        if (string.IsNullOrEmpty(value)) return null;
+        return int.TryParse(value, out var rate) && rate is 8000 or 16000 or 22050 or 24000
+            ? rate : throw new JsonException("Invalid Raya sample rate.");
     }
 
     private static string? Codec(string? encoding) => encoding switch
@@ -163,10 +180,10 @@ internal sealed class RayaProvider(IHttpClientFactory clients, IProviderCredenti
         using var outgoing = NativeHttp.Post("v1/text-to-speech/stream", fields, Auth(Key()), headers, Json, "text/event-stream");
         using var response = await NativeHttp.SendAsync(client, outgoing, ct);
         var configured = fields.GetValueOrDefault("output_format");
-        var encoding = Header("X-Audio-Format") ?? String(configured, "encoding") ?? "pcm_f32le";
-        var rate = int.TryParse(Header("X-Audio-Sample-Rate"), out var sampleRate) ? sampleRate
-            : Property(configured, "sample_rate").ValueKind == JsonValueKind.Number ? Property(configured, "sample_rate").GetInt32() : 24000;
+        var encoding = Header(response, "X-Audio-Format") ?? String(configured, "encoding") ?? "pcm_f32le";
+        var rate = SampleRate(response, configured) ?? 24000;
         var codec = Codec(encoding) ?? throw new JsonException("Raya returned an unknown audio encoding.");
+        yield return new SpeechStreamStartPart { Warnings = [] };
         var audio = false;
         await foreach (var (eventName, data) in NativeHttp.ReadNamedSseAsync(response, ct))
         {
@@ -193,7 +210,6 @@ internal sealed class RayaProvider(IHttpClientFactory clients, IProviderCredenti
         }
         throw new IOException("Raya speech stream ended without a completed audio result.");
 
-        string? Header(string name) => response.Headers.TryGetValues(name, out var values) ? values.FirstOrDefault() : null;
     }
 
     public async Task<TranscriptionResponse> TranscribeAsync(string model, Stream audio, string mediaType, string fileName,

@@ -123,7 +123,7 @@ internal sealed class VoyageAIProvider(IHttpClientFactory clients, IProviderCred
             { Index = item.GetProperty("index").GetInt32(), RelevanceScore = item.GetProperty("relevance_score").GetDouble() }).ToArray(),
             ProviderMetadata = NativeMediaOptions.Metadata(Id, NativeMediaOptions.SafeResult(root, key)),
             Response = new() { Id = String(root, "id"), ModelId = request.Model, Timestamp = DateTime.UtcNow, Body = root,
-                Headers = responseHeaders.Where(pair => pair.Value is not null).ToDictionary(pair => pair.Key, pair => pair.Value!, StringComparer.OrdinalIgnoreCase) }
+                Headers = NativeHttp.SafeResponseMetadataHeaderValues(responseHeaders) }
         };
     }
 

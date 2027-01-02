@@ -1,5 +1,7 @@
 using System.Net.Http.Headers;
 using System.Runtime.CompilerServices;
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Microsoft.Extensions.Caching.Memory;
@@ -83,7 +85,7 @@ internal sealed partial class PerplexityProvider(IHttpClientFactory clients, IPr
     {
         var key = RequiredKey(credentials, Id);
         // Keep account-specific discovery separate; only cache successful feeds.
-        var cacheKey = (Id, agent, key);
+        var cacheKey = (Id, agent, Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(key))));
         try
         {
             return await cache.GetOrCreateAsync(cacheKey, async entry =>

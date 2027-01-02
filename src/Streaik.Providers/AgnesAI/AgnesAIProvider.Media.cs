@@ -228,7 +228,7 @@ internal sealed partial class AgnesAIProvider
 
     private static HeaderResponseData Info(string model, Dictionary<string, string?> headers) => new()
         { ModelId = $"{Id}/{model}", Timestamp = DateTime.UtcNow,
-            Headers = headers.Where(pair => pair.Value is not null).ToDictionary(pair => pair.Key, pair => pair.Value!, StringComparer.OrdinalIgnoreCase) };
+            Headers = NativeHttp.SafeResponseMetadataHeaderValues(headers) };
 
     private async Task<(string Data, string Mime)> DownloadAsync(string url, string fallback, int limit, CancellationToken ct)
     {

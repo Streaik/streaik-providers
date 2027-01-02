@@ -113,7 +113,7 @@ internal sealed partial class BriaProvider
     private static HeaderResponseData Response(string model, Dictionary<string, string?> headers) => new()
     {
         ModelId = model, Timestamp = DateTime.UtcNow,
-        Headers = headers.Where(x => x.Value is not null).ToDictionary(x => x.Key, x => x.Value!, StringComparer.OrdinalIgnoreCase)
+        Headers = NativeHttp.SafeResponseMetadataHeaderValues(headers)
     };
 
     private static bool IsVideo(VideoFile file) => file.MediaType?.StartsWith("video/", StringComparison.OrdinalIgnoreCase) == true

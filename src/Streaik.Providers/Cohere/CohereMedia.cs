@@ -79,7 +79,7 @@ internal sealed partial class CohereProvider : IEmbeddingMetadataProvider, IRera
         var count = 0;
         foreach (var section in new[] { "billed_units", "tokens" })
             if (Int(Property(meta, section), "input_tokens") is { } tokens) { count = tokens; break; }
-        return (new() { Model = request.Model, Data = data, Usage = new() { PromptTokens = count, TotalTokens = count } }, body, upstream);
+        return (new() { Model = request.Model, Data = data, Usage = new() { PromptTokens = count, TotalTokens = count } }, body, NativeHttp.SafeResponseMetadataHeaders(upstream));
     }
 
     private static List<string> ReadEmbeddingTypes(JsonNode? value)
@@ -129,7 +129,7 @@ internal sealed partial class CohereProvider : IEmbeddingMetadataProvider, IRera
                 ModelId = request.Model,
                 Timestamp = DateTime.UtcNow,
                 Body = raw,
-                Headers = HeaderValues(upstream)
+                Headers = NativeHttp.SafeResponseMetadataHeaderValues(upstream)
             }
         };
     }
@@ -181,8 +181,7 @@ internal sealed partial class CohereProvider : IEmbeddingMetadataProvider, IRera
                 ModelId = model,
                 Timestamp = DateTime.UtcNow,
                 Body = raw,
-                Headers = HeaderValues(response.Headers.Concat(response.Content.Headers)
-                .Select(h => KeyValuePair.Create<string, string?>(h.Key, string.Join(", ", h.Value))))
+                Headers = NativeHttp.SafeResponseMetadataHeaders(response)
             }
         };
     }
@@ -218,11 +217,4 @@ internal sealed partial class CohereProvider : IEmbeddingMetadataProvider, IRera
         return new() { Content = content };
     }
 
-    private static Dictionary<string, string> HeaderValues(IEnumerable<KeyValuePair<string, string?>> headers)
-    {
-        var result = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var (name, value) in headers)
-            if (value is not null && !name.Equals("Set-Cookie", StringComparison.OrdinalIgnoreCase)) result[name] = value;
-        return result;
-    }
 }

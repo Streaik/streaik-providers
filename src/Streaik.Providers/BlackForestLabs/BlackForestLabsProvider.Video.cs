@@ -24,7 +24,7 @@ internal sealed partial class BlackForestLabsProvider
             Warnings = warnings,
             ProviderMetadata = Metadata(body),
             Response = new() { ModelId = model, Timestamp = DateTime.UtcNow,
-                Headers = responseHeaders.Where(pair => pair.Value is not null).ToDictionary(pair => pair.Key, pair => pair.Value!, StringComparer.OrdinalIgnoreCase) }
+                Headers = NativeHttp.SafeResponseMetadataHeaderValues(responseHeaders) }
         };
     }
 
