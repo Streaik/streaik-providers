@@ -13,6 +13,15 @@ namespace Streaik.Providers;
 
 public static class CompatibleChatProviderRegistration
 {
+    public static IServiceCollection AddNRPNautilus(this IServiceCollection services)
+        => Add<NRPNautilus>(services, "nrpnautilus", "https://ellm.nrp-nautilus.io/v1/");
+
+    public static IServiceCollection AddOmniaKey(this IServiceCollection services)
+        => Add<OmniaKey>(services, "omniakey", "https://omniakey.com/v1/", "anthropic-version", "anthropic-beta");
+
+    public static IServiceCollection AddOpenLimits(this IServiceCollection services)
+        => Add<OpenLimits>(services, "openlimits", "https://openlimits.app/v1/", "anthropic-version", "anthropic-beta");
+
     public static IServiceCollection AddPrimeIntellect(this IServiceCollection services)
     {
         services.AddMemoryCache();
@@ -214,6 +223,32 @@ public static class CompatibleChatProviderRegistration
     {
         ProviderServiceCollectionExtensions.AddClient(services, id, address);
         return services.AddProvider<T>(id, headers);
+    }
+
+    private sealed class NRPNautilus(IHttpClientFactory clients, IProviderCredentials credentials)
+        : PublicCatalogChatProvider(clients, credentials, "nrpnautilus");
+
+    private abstract class ScopedTextProvider(IHttpClientFactory clients, IProviderCredentials credentials, string id)
+        : CompatibleTextProvider(clients, credentials, id, "messages", nativeOptionEnvelopes: true, errorCode: OpenAIErrorCode), INativeChatOptionsProvider
+    {
+        public bool UsesScopedChatOptions => true;
+        protected override bool AcceptChatOptionEnvelopes => true;
+        protected override string ReadModelType(JsonElement model) => "language";
+    }
+
+    private sealed class OmniaKey(IHttpClientFactory clients, IProviderCredentials credentials)
+        : ScopedTextProvider(clients, credentials, "omniakey");
+
+    private sealed class OpenLimits(IHttpClientFactory clients, IProviderCredentials credentials)
+        : ScopedTextProvider(clients, credentials, "openlimits")
+    {
+        protected override bool HasPublicCatalog => true;
+
+        protected override async Task<JsonElement> FetchModelsAsync(string key, CancellationToken ct)
+        {
+            using var client = CreateClient();
+            return await NativeHttp.GetAsync<JsonElement>(client, "models", static _ => { }, ct);
+        }
     }
 
     private sealed class DeepSeek(IHttpClientFactory clients, IProviderCredentials credentials)
