@@ -142,7 +142,7 @@ internal sealed partial class CartesiaProvider
         var volume = NumberOption(options, "volume");
         if (speed is < 0.6 or > 1.5 || volume is < 0.5 or > 2.0)
             throw new ProviderRequestException("Cartesia requires speed 0.6–1.5 and volume 0.5–2.0.");
-        if (model.StartsWith("sonic-3", StringComparison.Ordinal))
+        if (model.StartsWith("sonic-3", StringComparison.Ordinal) || model == "sonic-preview")
         {
             if (speed is { } s) config["speed"] = s;
             if (volume is { } v) config["volume"] = v;
