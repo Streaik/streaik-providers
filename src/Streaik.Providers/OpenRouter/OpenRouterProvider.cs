@@ -27,7 +27,6 @@ public sealed partial class OpenRouterProvider(IHttpClientFactory clients, IProv
       IImageProvider, IStreamingImagesProvider, ISpeechProvider, ITranscriptionProvider, IVideoProvider, INativeChatOptionsProvider
 {
     public const string Id = "openrouter";
-    private static readonly ProviderModelDiscovery Discovery = ProviderModelDiscovery.Read(Id);
 
     public Task<ChatCompletion> CompleteChatAsync(ChatCompletionOptions request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
         => PostAsync<ChatCompletionOptions, ChatCompletion>("v1/chat/completions", request, headers, ct);
@@ -90,10 +89,10 @@ public sealed partial class OpenRouterProvider(IHttpClientFactory clients, IProv
             { continue; }
             foreach (var item in Array(Property(root, "data")))
             {
-                if (String(item, "id") is not { Length: > 0 } id || Discovery.Excludes(id)) continue;
+                if (String(item, "id") is not { Length: > 0 } id || id.EndsWith(":batch", StringComparison.OrdinalIgnoreCase)) continue;
                 var context = Property(item, "context_length");
                 var limit = Property(Property(item, "top_provider"), "max_completion_tokens");
-                foreach (var type in Discovery.LanguageOnly(id) ? ["language"] : ModelTypes(item))
+                foreach (var type in ModelTypes(id, item))
                     if (seen.Add((id, type)))
                         yield return new Model { Id = id, Name = String(item, "name") ?? id, Type = type, Description = String(item, "description"),
                             Created = ProviderModelJson.ReadCreated(item),
@@ -103,8 +102,10 @@ public sealed partial class OpenRouterProvider(IHttpClientFactory clients, IProv
         }
     }
 
-    private static IEnumerable<string> ModelTypes(JsonElement item)
+    private static IEnumerable<string> ModelTypes(string id, JsonElement item)
     {
+        // Auto routers advertise image output but are only selectable for language requests.
+        if (id.ToLowerInvariant() is "openrouter/auto" or "openrouter/auto-code" or "openrouter/auto-beta") return ["language"];
         if (String(item, "type")?.Trim() is { Length: > 0 } explicitType && !explicitType.Equals("model", StringComparison.OrdinalIgnoreCase))
             return [explicitType];
         var architecture = Property(item, "architecture");

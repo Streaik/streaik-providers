@@ -3,6 +3,7 @@ using System.Net.Http.Headers;
 using System.Runtime.CompilerServices;
 using System.Text.Json;
 using System.Text;
+using System.Text.RegularExpressions;
 using Streaik.OpenAI.Models;
 using static Streaik.Providers.MediaHttp;
 
@@ -14,7 +15,6 @@ internal sealed class MoonshotProvider(IHttpClientFactory clients, IProviderCred
     internal const string Id = "moonshot";
     internal const string AgentPrefix = "agent/";
     private const string Version = "2026-09-01-beta";
-    private static readonly ProviderModelDiscovery Discovery = ProviderModelDiscovery.Read(Id);
 
     protected override ModelPricing? Pricing(JsonElement model)
         => Property(model, "pricing") is { ValueKind: JsonValueKind.Object } pricing
@@ -30,11 +30,13 @@ internal sealed class MoonshotProvider(IHttpClientFactory clients, IProviderCred
             {
                 var model = models.Current;
                 if (model.Id.StartsWith(AgentPrefix, StringComparison.Ordinal)) continue;
-                if (Discovery.MatchLanguageFamily(model.Id) is { } family &&
+                if (Regex.IsMatch(model.Id, @"^kimi(?:[.-]|$)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant) &&
                     model.Type.Trim().ToLowerInvariant() is "" or "model" or "unknown" or "other" or "language")
                 {
                     model.Type = "language";
-                    model.ContextWindow ??= family.ContextWindow;
+                    // Moonshot documents a 1M context for K3, not a maximum output length.
+                    if (Regex.IsMatch(model.Id, @"^kimi-k3(?:[.-]|$)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant))
+                        model.ContextWindow ??= 1_048_576;
                 }
                 yield return model;
             }
