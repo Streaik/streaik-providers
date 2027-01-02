@@ -24,7 +24,7 @@ public static class OpenRouterRegistration
 
 public sealed partial class OpenRouterProvider(IHttpClientFactory clients, IProviderCredentials credentials)
     : IChatCompletionsProvider, IResponsesProvider, IMessagesProvider, IModelListingProvider, IEmbeddingsProvider, IRerankingProvider, IDecisionsProvider,
-      IImageProvider, IStreamingImagesProvider, ISpeechProvider, ITranscriptionProvider, IVideoProvider
+      IImageProvider, IStreamingImagesProvider, ISpeechProvider, ITranscriptionProvider, IVideoProvider, INativeChatOptionsProvider
 {
     public const string Id = "openrouter";
 
