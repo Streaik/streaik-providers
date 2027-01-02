@@ -14,6 +14,7 @@ internal sealed class MoonshotProvider(IHttpClientFactory clients, IProviderCred
     internal const string Id = "moonshot";
     internal const string AgentPrefix = "agent/";
     private const string Version = "2026-09-01-beta";
+    private static readonly ProviderModelDiscovery Discovery = ProviderModelDiscovery.Read(Id);
 
     protected override ModelPricing? Pricing(JsonElement model)
         => Property(model, "pricing") is { ValueKind: JsonValueKind.Object } pricing
@@ -29,8 +30,12 @@ internal sealed class MoonshotProvider(IHttpClientFactory clients, IProviderCred
             {
                 var model = models.Current;
                 if (model.Id.StartsWith(AgentPrefix, StringComparison.Ordinal)) continue;
-                if (model.Id is "kimi-k2.6" or "kimi-k2.7-code" or "kimi-k2.7-code-highspeed" or "kimi-k3" or "kimi-k3.1-pro")
+                if (Discovery.MatchLanguageFamily(model.Id) is { } family &&
+                    model.Type.Trim().ToLowerInvariant() is "" or "model" or "unknown" or "other" or "language")
+                {
                     model.Type = "language";
+                    model.ContextWindow ??= family.ContextWindow;
+                }
                 yield return model;
             }
 

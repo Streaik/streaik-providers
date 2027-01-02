@@ -27,6 +27,7 @@ public sealed partial class OpenRouterProvider(IHttpClientFactory clients, IProv
       IImageProvider, IStreamingImagesProvider, ISpeechProvider, ITranscriptionProvider, IVideoProvider, INativeChatOptionsProvider
 {
     public const string Id = "openrouter";
+    private static readonly ProviderModelDiscovery Discovery = ProviderModelDiscovery.Read(Id);
 
     public Task<ChatCompletion> CompleteChatAsync(ChatCompletionOptions request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
         => PostAsync<ChatCompletionOptions, ChatCompletion>("v1/chat/completions", request, headers, ct);
@@ -89,10 +90,10 @@ public sealed partial class OpenRouterProvider(IHttpClientFactory clients, IProv
             { continue; }
             foreach (var item in Array(Property(root, "data")))
             {
-                if (String(item, "id") is not { Length: > 0 } id) continue;
+                if (String(item, "id") is not { Length: > 0 } id || Discovery.Excludes(id)) continue;
                 var context = Property(item, "context_length");
                 var limit = Property(Property(item, "top_provider"), "max_completion_tokens");
-                foreach (var type in ModelTypes(item))
+                foreach (var type in Discovery.LanguageOnly(id) ? ["language"] : ModelTypes(item))
                     if (seen.Add((id, type)))
                         yield return new Model { Id = id, Name = String(item, "name") ?? id, Type = type, Description = String(item, "description"),
                             Created = ProviderModelJson.ReadCreated(item),
