@@ -14,7 +14,18 @@ internal abstract partial class RouterChatTransport
     // Echoed application metadata is not evidence of settlement. Reserve the gateway cost for the receipt.
     private JsonElement TrustedMetadata(JsonElement raw)
     {
-        if (this is not (EndpointRouterProvider or AuroraProvider or SoniloProvider)) return raw;
+        if (this is not (StatelessTextRouterProvider or EndpointRouterProvider or AuroraProvider or SoniloProvider)) return raw;
+        if (this is StatelessTextRouterProvider && String(raw, "type") is { } type)
+        {
+            var key = type == "message_start" ? "message" : "response";
+            var gateway = Property(Property(Property(raw, key), "metadata"), "gateway");
+            if (Property(gateway, "cost").ValueKind != JsonValueKind.Undefined)
+            {
+                var frame = JsonObject.Create(raw)!;
+                frame[key]!["metadata"]!["gateway"]!.AsObject().Remove("cost");
+                raw = JsonSerializer.SerializeToElement(frame, Json);
+            }
+        }
         if (Property(Property(Property(raw, "metadata"), "gateway"), "cost").ValueKind == JsonValueKind.Undefined) return raw;
         var clean = JsonObject.Create(raw)!;
         clean["metadata"]!["gateway"]!.AsObject().Remove("cost");

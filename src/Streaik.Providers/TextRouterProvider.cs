@@ -40,7 +40,7 @@ internal abstract partial class RouterChatTransport(IHttpClientFactory clients, 
     protected static HashSet<string> Strings(JsonElement row, string name) => Array(Property(row, name))
         .Where(x => x.ValueKind == JsonValueKind.String).Select(x => x.GetString()!).ToHashSet(StringComparer.Ordinal);
     protected static string? ErrorCode(JsonElement raw) => String(Property(raw, "error"), "code");
-    private static int? Count(JsonElement row, string name) => Property(row, name) is { ValueKind: JsonValueKind.Number } value
+    protected static int? Count(JsonElement row, string name) => Property(row, name) is { ValueKind: JsonValueKind.Number } value
         && value.TryGetInt32(out var n) && n >= 0 ? n : null;
 
     protected virtual IEnumerable<string> ModelIds(JsonElement row, string model) => [model];
@@ -119,6 +119,8 @@ internal abstract partial class RouterChatTransport(IHttpClientFactory clients, 
     {
         var body = NativeOptionsPayload.Build(request, ProviderId, json, stream, mediaOptions: true, legacyMetadata: true,
             scopedOverrides: path == "chat/completions" ? ChatOverrides : null);
+        if (path == "responses" && this is StatelessTextRouterProvider)
+            StatelessTextRouterProvider.PrepareResponse(body);
         if (path == "responses" && this is PowerspringProvider or HackrouterProvider or SoniloProvider &&
             (body.GetValueOrDefault("background").ValueKind == JsonValueKind.True || body.GetValueOrDefault("store").ValueKind == JsonValueKind.True
             || new[] { "previous_response_id", "conversation", "prompt" }.Any(k => body.GetValueOrDefault(k).ValueKind is not (JsonValueKind.Null or JsonValueKind.Undefined))))
@@ -143,6 +145,12 @@ internal abstract partial class RouterChatTransport(IHttpClientFactory clients, 
         {
             path = "completions";
             HopscotchLabsProvider.PrepareCompletion(body);
+            if (this is ViaProvider)
+            {
+                if (stream || body["prompt"].ValueKind != JsonValueKind.String)
+                    throw new ProviderRequestException("VIA text completions require a non-streaming string prompt.", 422);
+                body.Remove("stream");
+            }
         }
         return NativeHttp.Post(path, body, ChatAuth(), headers, json, stream ? "text/event-stream" : "application/json");
     }
@@ -191,7 +199,7 @@ internal abstract partial class RouterChatTransport(IHttpClientFactory clients, 
             {
                 pending = raw;
                 done = true;
-                if (this is not HopscotchLabsProvider || type == "message_stop") break;
+                if (this is not ViaProvider && (this is not HopscotchLabsProvider || type == "message_stop")) break;
                 continue;
             }
             if (path == "chat/completions")
@@ -224,6 +232,11 @@ internal abstract partial class RouterChatTransport(IHttpClientFactory clients, 
         TPart Parse(JsonElement raw) => raw.Deserialize<TPart>(json) ?? throw new JsonException("Missing stream event.");
         void Observe(string line)
         {
+            if (this is ViaProvider && line.StartsWith(ViaProvider.CostComment, StringComparison.Ordinal))
+            {
+                counts = JsonSerializer.SerializeToElement(line[ViaProvider.CostComment.Length..]);
+                return;
+            }
             const string prefix = "x-hopscotch-usage ";
             if (this is not HopscotchLabsProvider || !line.StartsWith(prefix, StringComparison.Ordinal)) return;
             try

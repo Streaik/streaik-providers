@@ -108,6 +108,7 @@ public static class ProviderServiceCollectionExtensions
             {
                 SystemOneModels.SystemOneModelsProvider.Id => configuration["SYSTEMONE_API_KEY"],
                 LaunchablesProvider.Id => configuration["LAUNCHABLES_API_TOKEN"],
+                WebvinesProvider.Id => configuration["WEBVINES_AI_KEY"],
                 SiemaAIProvider.Id => configuration["SIEMA_API_KEY"],
                 GeluAIProvider.Id => configuration["GELU_API_KEY"],
                 LLMKiwiProvider.Id => configuration["LLM_KIWI_API_KEY"],
