@@ -193,7 +193,7 @@ internal sealed class JigsawStackProvider(IHttpClientFactory clients, IProviderC
         {
             var (raw, upstream) = await NativeHttp.PostJsonAsync(client, "ai/transcribe", fields, h => h.Add("x-api-key", apiKey), headers, Json, ct);
             body = raw;
-            responseHeaders = NativeHttp.SafeResponseMetadataHeaders(upstream);
+            responseHeaders = NativeHttp.SafeResponseMetadataHeaderValues(upstream);
         }
         else
         {

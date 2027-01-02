@@ -116,8 +116,8 @@ internal sealed class CommandCodeProvider(IHttpClientFactory clients, IProviderC
         protected override async Task ValidateModelAsync(string model, CancellationToken ct)
         {
             if (Decisions.Contains(model)) return;
-            using var client = clients.CreateClient(Id);
-            var body = await NativeHttp.GetAsync<JsonElement>(client, "models", NativeHttp.Bearer(RequiredKey(credentials, Id)), ct);
+            using var client = CreateClient();
+            var body = await NativeHttp.GetAsync<JsonElement>(client, "models", NativeHttp.Bearer(GetRequiredApiKey()), ct);
             if (!MediaHttp.Array(Property(body, "data")).Any(item => String(item, "id") == model && Routes(item).Decision))
                 throw new ProviderRequestException("Select a CommandCode System One model.", 422);
         }

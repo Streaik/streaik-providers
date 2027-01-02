@@ -30,6 +30,7 @@ internal abstract class SystemOneDecisionProvider(IHttpClientFactory clients, IP
     protected virtual string DecisionPath => "v1/systemone";
     protected string ProviderId => id;
     protected HttpClient CreateClient() => clients.CreateClient(id);
+    protected string GetRequiredApiKey() => MediaHttp.RequiredKey(credentials, id);
 
     public virtual IAsyncEnumerable<Model> ListModelsAsync(CancellationToken ct) => StaticModelListing.ListAsync(id, credentials.GetApiKey(id), ct);
 
@@ -151,7 +152,7 @@ internal abstract class SystemOneDecisionProvider(IHttpClientFactory clients, IP
         }
         else if (!DirectResult) outbound["Idempotency-Key"] = Guid.NewGuid().ToString("N");
 
-        var key = MediaHttp.RequiredKey(credentials, id);
+        var key = GetRequiredApiKey();
         using var client = CreateClient();
         var (raw, upstream) = await PostDecisionAsync(request, client, payload, key, outbound, ct);
         var safe = NativeMediaOptions.SafeResult(raw, key);

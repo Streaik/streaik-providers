@@ -27,7 +27,7 @@ internal sealed partial class JassieAIProvider : IImageModelRoutingProvider, IVi
     public bool IsTranscriptionModel(string model) => false;
 
     public Task<OpenAIImagesResponse> GenerateImageAsync(OpenAIImageGenerationRequest request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
-        => ImageAsync(request.Model, request.Prompt, request.Size, request.ResponseFormat, request.N, request.AdditionalProperties, [], headers, ct);
+        => ImageAsync(request.Model, request.Prompt, request.Size, request.N, request.AdditionalProperties, [], headers, ct);
 
     public async Task<OpenAIImagesResponse> EditImageAsync(OpenAIImageEditRequest request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
     {
@@ -39,10 +39,10 @@ internal sealed partial class JassieAIProvider : IImageModelRoutingProvider, IVi
             await using var stream = file.OpenReadStream();
             images.Add($"data:{file.ContentType};base64,{await BoundedBase64Async(stream, ImageLimit, ct)}");
         }
-        return await ImageAsync(request.Model, request.Prompt, request.Size, null, request.N, request.AdditionalProperties, images, headers, ct);
+        return await ImageAsync(request.Model, request.Prompt, request.Size, request.N, request.AdditionalProperties, images, headers, ct);
     }
 
-    private async Task<OpenAIImagesResponse> ImageAsync(string model, string prompt, string? size, string? format, int? count,
+    private async Task<OpenAIImagesResponse> ImageAsync(string model, string prompt, string? size, int? count,
         IReadOnlyDictionary<string, JsonElement>? options, List<string> images, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
     {
         if (count is > 1) throw new ProviderRequestException("JassieAI returns one image per request.");
@@ -63,22 +63,16 @@ internal sealed partial class JassieAIProvider : IImageModelRoutingProvider, IVi
         var result = await StartJobAsync(api, path, payload, key, headers, ct);
         if (asyncImage) result = await WaitAsync(api, path, result, "succeeded", TimeSpan.FromSeconds(3), key, ct);
         var url = Asset(result, "imageUrl");
-        OpenAIImageData image;
-        string? mime = null;
-        if (format == "url") image = new() { Url = url };
-        else
-        {
-            var (bytes, mediaType) = await DownloadAsync(url, "image/png", ImageLimit, ct);
-            mime = mediaType;
-            image = new() { B64Json = bytes };
-        }
+        var (base64, mime) = await DownloadAsync(url, "image/png", ImageLimit, ct);
+        var metadata = ToObject(SafeResult(result, key, url));
+        metadata.Remove("imageUrl");
         return new()
         {
-            Created = DateTimeOffset.UtcNow.ToUnixTimeSeconds(), Data = [image],
+            Created = DateTimeOffset.UtcNow.ToUnixTimeSeconds(), Data = [new() { B64Json = base64 }],
             Size = Property(result, "width") is { ValueKind: JsonValueKind.Number } actualWidth
                 && Property(result, "height") is { ValueKind: JsonValueKind.Number } actualHeight ? $"{actualWidth}x{actualHeight}" : null,
             OutputFormat = mime switch { "image/png" => "png", "image/jpeg" => "jpeg", "image/webp" => "webp", _ => null },
-            AdditionalProperties = Metadata(Id, SafeResult(result, key, url))
+            AdditionalProperties = Metadata(Id, metadata)
         };
     }
 
