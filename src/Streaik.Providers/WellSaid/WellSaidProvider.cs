@@ -23,7 +23,7 @@ internal sealed class WellSaidProvider(IHttpClientFactory clients, IProviderCred
     internal const string Id = "wellsaid";
     private static readonly HashSet<string> Reserved = new(StringComparer.OrdinalIgnoreCase)
     {
-        "text", "speaker_id", "model", "input", "voice", "response_format", "stream_format", "stream", "providerOptions",
+        "text", "speaker_id", "input", "voice", "response_format", "stream_format", "stream", "providerOptions",
         "providerMetadata", Id, "authorization", "api-key", "api_key", "apiKey", "x-api-key", "headers"
     };
 
@@ -58,8 +58,14 @@ internal sealed class WellSaidProvider(IHttpClientFactory clients, IProviderCred
         if (string.IsNullOrWhiteSpace(request.Input)) throw new ProviderRequestException("WellSaid requires text input.");
         if (request.Speed is not null and not 1d || request.Instructions is not null)
             throw new ProviderRequestException("WellSaid does not support standard speed or instructions; use native provider options.");
-        if (request.ResponseFormat is { } format && !format.Equals("mp3", StringComparison.OrdinalIgnoreCase))
-            throw new ProviderRequestException("WellSaid only supports MP3 audio.");
+        var fileFormat = request.ResponseFormat?.ToLowerInvariant() switch
+        {
+            null => null,
+            "mp3" => "mp3",
+            "wav" => "wav",
+            "pcm" or "s16le" => "s16le",
+            _ => throw new ProviderRequestException("WellSaid supports mp3, wav and pcm (s16le) audio.")
+        };
 
         var payload = new Dictionary<string, JsonElement>(StringComparer.Ordinal);
         var options = request.AdditionalProperties;
@@ -73,16 +79,26 @@ internal sealed class WellSaidProvider(IHttpClientFactory clients, IProviderCred
         }
         payload["text"] = JsonSerializer.SerializeToElement(request.Input);
         payload["speaker_id"] = JsonSerializer.SerializeToElement(speakerId);
+        if (fileFormat is not null)
+        {
+            var configs = payload.TryGetValue("audio_configs", out var existing) && existing.ValueKind == JsonValueKind.Object
+                ? existing.EnumerateObject().ToDictionary(p => p.Name, p => p.Value) : new Dictionary<string, JsonElement>();
+            configs["file_format"] = JsonSerializer.SerializeToElement(fileFormat);
+            payload["audio_configs"] = JsonSerializer.SerializeToElement(configs);
+        }
 
         using var client = clients.CreateClient(Id);
         using var message = new HttpRequestMessage(HttpMethod.Post, "stream") { Content = JsonContent.Create(payload) };
         var key = RequiredKey(credentials, Id);
         message.Headers.Add("X-Api-Key", key);
-        message.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("audio/mpeg"));
+        message.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("audio/*"));
+        NativeHttp.ApplyHeaders(message, headers);
         using var response = await NativeHttp.SendAsync(client, message, ct);
-        if (!string.Equals(response.Content.Headers.ContentType?.MediaType, "audio/mpeg", StringComparison.OrdinalIgnoreCase)
+        var mediaType = response.Content.Headers.ContentType?.MediaType;
+        if (mediaType is null || !(mediaType.StartsWith("audio/", StringComparison.OrdinalIgnoreCase)
+            || mediaType.Equals("application/octet-stream", StringComparison.OrdinalIgnoreCase))
             || response.Content.Headers.ContentLength == 0)
-            throw new JsonException("Expected a non-empty WellSaid MP3 response.");
+            throw new JsonException("Expected a non-empty WellSaid audio response.");
         var responseHeaders = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase);
         foreach (var (name, values) in response.Headers.Concat(response.Content.Headers)) responseHeaders[name] = string.Join(", ", values);
         var safe = NativeHttp.SafeResponseMetadataHeaders(responseHeaders);
