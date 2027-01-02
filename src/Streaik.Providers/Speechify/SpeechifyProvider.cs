@@ -26,8 +26,8 @@ internal sealed partial class SpeechifyProvider(IHttpClientFactory clients, IPro
     internal const string SdkStreamClient = "speechify-stream";
     private const int MaxBase64Length = ((25 * 1024 * 1024 + 2) / 3) * 4;
 
-    public bool IsSpeechModel(string model) => !string.IsNullOrWhiteSpace(model);
-    public bool IsTranscriptionModel(string model) => false;
+    public bool IsSpeechModel(string model) => !string.IsNullOrWhiteSpace(model) && !IsTranscriptionModel(model);
+    public bool IsTranscriptionModel(string model) => model.Equals(DictationModel, StringComparison.OrdinalIgnoreCase);
 
     public Task<HttpResponseMessage> SpeakAsync(AudioSpeechRequest request, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
         => SpeakBufferedAsync(Plan(request, stream: false), headers, ct);

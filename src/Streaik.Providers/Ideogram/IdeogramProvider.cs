@@ -26,11 +26,21 @@ internal sealed class IdeogramProvider(IHttpClientFactory clients, IProviderCred
     private const int PreciseEditMediaLimit = 50 * 1024 * 1024;
     private const string V3 = "ideogram-v3", V4 = "ideogram-v4", V45 = "ideogram-v4.5", V46 = "ideogram-v4.6";
     private const string Transparent = V3 + "/generate-transparent", Reframe = V3 + "/reframe", Replace = V3 + "/replace-background", Upscale = "upscale";
+    private const string RemoveBackground = "remove-background", UpscalePrefix = "upscale-";
+    private static readonly (string Suffix, string Name)[] UpscaleModels =
+    [
+        ("auto", "Auto"), ("topaz-standard-2", "Topaz Standard 2"), ("topaz-text-refine", "Topaz Text Refine"), ("topaz-wonder-3-5", "Topaz Wonder 3.5"),
+        ("topaz-wonder-4", "Topaz Wonder 4"), ("topaz-bloom-2", "Topaz Bloom 2"), ("topaz-redefine", "Topaz Redefine"), ("nano-banana-pro", "Nano Banana Pro")
+    ];
     private static readonly (string Id, string Name)[] Models =
     [
         (V46, "Ideogram 4.6"), (V45, "Ideogram 4.5"), (V4, "Ideogram 4.0"), (V3, "Ideogram 3.0"), (Transparent, "Ideogram 3.0 Generate (Transparent Background)"),
-        (Reframe, "Ideogram 3.0 Reframe"), (Replace, "Ideogram 3.0 Replace Background"), (Upscale, "Upscale")
+        (Reframe, "Ideogram 3.0 Reframe"), (Replace, "Ideogram 3.0 Replace Background"), (Upscale, "Upscale"),
+        (RemoveBackground, "Ideogram Remove Background"),
+        .. UpscaleModels.Select(item => (UpscalePrefix + item.Suffix, "Upscale " + item.Name))
     ];
+    private static bool IsImageTool(string model) => model == RemoveBackground
+        || model.StartsWith(UpscalePrefix, StringComparison.Ordinal) && UpscaleModels.Any(item => item.Suffix == model[UpscalePrefix.Length..]);
     private static readonly string[] ReferenceFields = ["style_reference_images", "character_reference_images", "character_reference_images_mask"];
 
     public async IAsyncEnumerable<Model> ListModelsAsync([EnumeratorCancellation] CancellationToken ct)
@@ -63,8 +73,11 @@ internal sealed class IdeogramProvider(IHttpClientFactory clients, IProviderCred
     {
         var mask = maskUpload is not null || maskReference is not null;
         var count = uploads.Length + references.Length;
+        var tool = IsImageTool(model);
         var endpoint = (model, count > 0, mask) switch
         {
+            (_, true, _) when tool => model == RemoveBackground ? "v2/image/remove-background/ideogram-1" : "v2/image/upscale/" + model[UpscalePrefix.Length..],
+            (_, false, _) when tool => throw new ProviderRequestException("Ideogram image tools require an input image."),
             (V46, false, false) => "v2/image/generate/ideogram-4-6",
             (V46, true, false) => "v2/image/remix/ideogram-4-6",
             (V46, true, true) => "v2/image/precise-edit/ideogram-4-6",
@@ -81,7 +94,7 @@ internal sealed class IdeogramProvider(IHttpClientFactory clients, IProviderCred
             (V4, true, true) => throw new ProviderRequestException("Ideogram 4.0 does not provide a masked edit endpoint; use Ideogram 3.0, 4.5, or 4.6."),
             _ => throw new ProviderRequestException("The Ideogram model does not support the supplied inputs.")
         };
-        var mediaLimit = endpoint == "v2/image/precise-edit/ideogram-4-6" ? PreciseEditMediaLimit : MediaLimit;
+        var mediaLimit = endpoint == "v2/image/precise-edit/ideogram-4-6" || tool && model != RemoveBackground ? PreciseEditMediaLimit : MediaLimit;
         var key = RequiredKey(credentials, Id);
         var fields = Options(extensions);
         var warnings = new List<object>();
@@ -126,6 +139,15 @@ internal sealed class IdeogramProvider(IHttpClientFactory clients, IProviderCred
             Drop("aspect_ratio", "Use a supported resolution for Ideogram 4.0.");
             if (count == 0) Drop("image_weight", "Image weight applies only to remix.");
         }
+        if (tool)
+        {
+            Drop("num_images", "Ideogram image tools return one image.");
+            Drop("resolution", "Ideogram image tools keep the source aspect ratio.");
+            Drop("size", "Ideogram image tools keep the source aspect ratio.");
+            Drop("style_type", "Ideogram image tools do not use style_type.");
+            Drop("aspect_ratio", "Ideogram image tools keep the source aspect ratio.");
+            Drop("json_prompt", "Ideogram image tools do not accept structured prompts.");
+        }
         if (model == Transparent) Drop("resolution", "Use an aspect ratio for transparent generation.");
         if (model == Reframe && (fields["resolution"] is not JsonValue resolution || !resolution.TryGetValue<string>(out var dimensions)
             || string.IsNullOrWhiteSpace(dimensions))) throw new ProviderRequestException("Ideogram reframe requires a resolution.");
@@ -143,6 +165,12 @@ internal sealed class IdeogramProvider(IHttpClientFactory clients, IProviderCred
             CheckCount(upscale["num_images"], stream);
             fields.Remove("resolution");
             fields["image_request"] = upscale;
+        }
+        else if (tool)
+        {
+            if (stream == true) throw new ProviderRequestException("Ideogram image tools do not support streaming.");
+            if (model == RemoveBackground) { if (!string.IsNullOrWhiteSpace(prompt)) Ignore("prompt", "Background removal does not use a prompt."); }
+            else if (!string.IsNullOrWhiteSpace(prompt) && fields["prompt"] is null) fields["prompt"] = prompt;
         }
         else
         {
@@ -166,7 +194,7 @@ internal sealed class IdeogramProvider(IHttpClientFactory clients, IProviderCred
         foreach (var field in ReferenceFields)
         {
             if (!fields.Remove(field, out var value)) continue;
-            if (model is V4 or Transparent or Upscale || v3Edit) { Ignore(field, "The selected Ideogram operation does not accept reference images."); continue; }
+            if (model is V4 or Transparent or Upscale || tool || v3Edit) { Ignore(field, "The selected Ideogram operation does not accept reference images."); continue; }
             if (value is JsonArray array)
                 foreach (var reference in array) AddReference(form, field, reference);
             else AddReference(form, field, value);

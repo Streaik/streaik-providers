@@ -18,11 +18,12 @@ public static class HumeAIProviderRegistration
     }
 }
 
-internal sealed class HumeAIProvider(IHttpClientFactory clients, IProviderCredentials credentials)
-    : IModelListingProvider, ISpeechProvider, IStreamingSpeechEventsProvider, IChatAudioRoutingProvider
+internal sealed partial class HumeAIProvider(IHttpClientFactory clients, IProviderCredentials credentials)
+    : IModelListingProvider, ISpeechProvider, IStreamingSpeechEventsProvider, IChatAudioRoutingProvider, IDecisionsProvider
 {
     private const string Id = "humeai";
     private const string Octave = "octave";
+    private const string AudioDecisions = "audio-decisions";
     private const int MaxAudio = 25 * 1024 * 1024;
     private static readonly HashSet<string> Reserved = new(StringComparer.OrdinalIgnoreCase)
         { "model", "input", "voice", "instructions", "speed", "response_format", "stream", "stream_format", "utterances", "X-Hume-Api-Key" };
@@ -35,6 +36,7 @@ internal sealed class HumeAIProvider(IHttpClientFactory clients, IProviderCreden
     {
         if (credentials.GetApiKey(Id) is not { Length: > 0 } key || string.IsNullOrWhiteSpace(key)) yield break;
         yield return new Model { Id = Octave, Type = "speech", OwnedBy = "HumeAI", Name = "HumeAI Octave 2" };
+        yield return new Model { Id = AudioDecisions, Type = "decision", OwnedBy = "HumeAI", Name = "HumeAI Audio Decisions" };
         using var client = clients.CreateClient(Id);
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var provider in new[] { "HUME_AI", "CUSTOM_VOICE" })
